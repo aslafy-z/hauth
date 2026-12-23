@@ -347,14 +347,14 @@ function signInAt(h, to) {
 // that need no address, as [name, what a tap does].
 function addressForm(clis, start, shortcuts = []) {
   closeTerm();
-  sheetName.textContent = shortcuts.length ? "Add a site" : clis.length > 1 ? "Your own server" : clis[0] === "gh" ? "GitHub Enterprise" : "Your own GitLab";
+  sheetName.textContent = shortcuts.length ? "Add a site" : clis.length > 1 ? "Your own server" : clis[0] === "gh" ? "GitHub Enterprise" : "GitLab Self-Managed";
   sheetBody.textContent = "";
   for (const [name, go] of shortcuts) sheetBody.append(actionBtn(name, "wide", go));
   if (shortcuts.length) sheetBody.append(el("p", "k", "Or your own server"));
   const to = { cli: clis[0], host: "", method: "" };
   const form = el("form", "remote-form");
   if (clis.length > 1) {
-    form.append(choice("What does it run?", [["glab", "GitLab"], ["gh", "GitHub Enterprise"]], to.cli, (v) => { to.cli = v; }));
+    form.append(choice("What does it run?", [["glab", "GitLab Self-Managed"], ["gh", "GitHub Enterprise"]], to.cli, (v) => { to.cli = v; }));
   }
   const address = textInput("site-address", "git.example.com");
   address.inputMode = "url";
@@ -437,7 +437,7 @@ function renderDetail(h) {
   }
   for (const m of hosts.length < 2 ? methods.slice(1) : []) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id, again)));
   if ((methods.length || h.can_install) && h.default_host) {
-    menu.append(menuItem(h.name === "gh" ? "GitHub Enterprise" : "Your own GitLab", "Sign in to another server", async () => {
+    menu.append(menuItem(h.name === "gh" ? "GitHub Enterprise" : "GitLab Self-Managed", "Sign in to another server", async () => {
       const cli = state.selected;
       state.selected = null;
       state.remote = "new"; // keeps background refreshes from redrawing the form

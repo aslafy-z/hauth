@@ -259,7 +259,7 @@ function renderRemotes() {
   }
   const more = el("button", "row more");
   more.type = "button";
-  more.append(el("span", "name", "Your own GitLab or GitHub"), el("span"), icon("chevron"));
+  more.append(el("span", "name", "GitLab Self-Managed or GitHub Enterprise"), el("span"), icon("chevron"));
   more.addEventListener("click", () => ownSite(first, more));
   sharedListEl.append(more);
 }
@@ -357,7 +357,7 @@ function renderRemoteSheet() {
       for (const [cli, host] of Object.entries(SITES)) {
         menu.append(menuItem(`Sign in to ${NAMES[cli]}`, "Lets it push code", () => signInToSite(r, { cli, host })));
       }
-      menu.append(menuItem("Your own GitLab or GitHub", "Sign in to another server", async () => ownSite(r, state.returnFocus)));
+      menu.append(menuItem("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", async () => ownSite(r, state.returnFocus)));
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
@@ -563,11 +563,11 @@ function projectPicker(picked, onChange) {
     if (data.sites && !text) {
       const missing = Object.entries(SITES).filter(([, host]) => !data.sites.some((s) => s.host === host)).map(([cli]) => cli);
       if (data.sites.length) {
-        connect("Add a site", missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : "Your own GitLab or GitHub",
+        connect("Add a site", missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : "GitLab Self-Managed or GitHub Enterprise",
           () => addressForm(["glab", "gh"], own, missing.map((cli) => [NAMES[cli], () => signInOnServer(cli)])));
       } else {
         for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, `Sign in to ${NAMES[cli]} on the server`, () => signInOnServer(cli));
-        connect("Your own GitLab or GitHub", "Sign in to another server", () => addressForm(["glab", "gh"], own));
+        connect("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", () => addressForm(["glab", "gh"], own));
       }
     }
     list.hidden = !list.childElementCount;

@@ -359,7 +359,7 @@ func newLoginInsideCmd(f *rootFlags) *cobra.Command {
 }
 
 func signInFlags(cmd *cobra.Command, to *remote.SignIn) {
-	cmd.Flags().StringVar(&to.Host, "host", "", "your own GitHub Enterprise or GitLab server")
+	cmd.Flags().StringVar(&to.Host, "host", "", "GitHub Enterprise or GitLab Self-Managed server")
 	cmd.Flags().StringVar(&to.Method, "method", "", "login method id (default: the first one)")
 }
 

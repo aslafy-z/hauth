@@ -74,7 +74,7 @@ There are two places to sign in, each on the page:
 - **The server**, to list your repositories and clone them, private ones included: "New agent" offers it under your folders.
 - **Your sandboxed agents**, so that they can push: "Accounts for your agents".
 
-GitHub and GitLab take one tap and a code. For GitHub Enterprise or a GitLab of your own, tap "Your own GitLab or GitHub" and give its address. You can be signed in to several at once. A GitLab older than 17.9, or whose administrator removed `glab` from its applications, does not offer the sign-in with a code: use an access token, which the page helps you create. A token can also have fewer rights than you, which is the way to limit what agents may do. From a terminal:
+GitHub and GitLab take one tap and a code. For GitLab Self-Managed or GitHub Enterprise, tap "GitLab Self-Managed or GitHub Enterprise" and give its address. You can be signed in to several at once. A GitLab older than 17.9, or whose administrator removed `glab` from its applications, does not offer the sign-in with a code: use an access token, which the page helps you create. A token can also have fewer rights than you, which is the way to limit what agents may do. From a terminal:
 
 ```sh
 hauth login glab
