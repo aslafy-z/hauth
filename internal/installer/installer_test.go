@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestKnownAndBinaryFor(t *testing.T) {
@@ -402,5 +403,27 @@ func TestInstallAllJoinsErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %v does not mention %s", err, want)
 		}
+	}
+}
+
+// The page asks for every CLI's state: one that hangs must not hold it up.
+func TestInstalledDoesNotWaitForHungCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the time limit")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nsleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withBinDir(t)
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	start := time.Now()
+	for range 2 {
+		if !Installed("agy") {
+			t.Error("a CLI that does not tell its version counts as missing")
+		}
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s", took)
 	}
 }

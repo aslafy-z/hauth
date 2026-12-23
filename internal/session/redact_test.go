@@ -1,6 +1,7 @@
 package session
 
 import (
+	"math/rand"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,31 @@ func TestStreamRedactorPassthrough(t *testing.T) {
 	out.Write(r.Flush())
 	if out.String() != "Paste code: " {
 		t.Fatalf("plain prompt mangled: %q", out.String())
+	}
+}
+
+// A real token holds letters that could begin another one.
+func TestStreamRedactorHidesRandomTokens(t *testing.T) {
+	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+	r := rand.New(rand.NewSource(1))
+	for range 2000 {
+		secret := []byte("sk-ant-oat01-")
+		for range 90 {
+			secret = append(secret, letters[r.Intn(len(letters))])
+		}
+		in := "token: " + string(secret) + "\r\ndone\r\n"
+		cut := 7 + r.Intn(len(secret))
+		var split, typed []byte
+		a, b := NewStreamRedactor(), NewStreamRedactor()
+		split = append(append(a.Write([]byte(in[:cut])), a.Write([]byte(in[cut:]))...), a.Flush()...)
+		for i := range in {
+			typed = append(typed, b.Write([]byte(in[i:i+1]))...)
+		}
+		typed = append(typed, b.Flush()...)
+		for _, out := range [][]byte{split, typed} {
+			if want := "token: " + redactedMark + "\r\ndone\r\n"; string(out) != want {
+				t.Fatalf("%q came out as %q", in, out)
+			}
+		}
 	}
 }

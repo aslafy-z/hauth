@@ -408,7 +408,7 @@ const TOOL_HINTS = {
 function over(s) {
   if (s.state === "running") return false;
   if (s.tool === "connect") return s.state === "canceled";
-  if (s.tool === "shell") return s.state !== "failed" || Date.now() - s.shownAt > 5000;
+  if (s.tool === "shell") return s.state !== "failed" || (s.endedAt ||= Date.now()) - s.shownAt > 5000;
   return s.state === "succeeded";
 }
 

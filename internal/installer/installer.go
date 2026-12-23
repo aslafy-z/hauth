@@ -173,8 +173,15 @@ func Installed(harness string) bool {
 
 var (
 	versionNumber = regexp.MustCompile(`\d+(\.\d+)+`)
-	recentCache   sync.Map // path and file times -> bool
+	recentCache   sync.Map // path and file times -> verdict
 )
+
+// verdict is kept for long only when the CLI is known to be recent: the file
+// may be a wrapper that stays the same when the CLI behind it is updated.
+type verdict struct {
+	recent bool
+	until  time.Time
+}
 
 // recent reports whether the CLI at path is at least s.Since. One that does
 // not tell its version gets the benefit of the doubt.
@@ -187,18 +194,24 @@ func (s spec) recent(path string) bool {
 		return false
 	}
 	key := fmt.Sprint(path, info.Size(), info.ModTime().UnixNano())
-	if known, ok := recentCache.Load(key); ok {
-		return known.(bool)
+	if known, ok := recentCache.Load(key); ok && time.Now().Before(known.(verdict).until) {
+		return known.(verdict).recent
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "--version").Output()
-	if err != nil {
-		return true
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.WaitDelay = time.Second // a child of a script may keep the output open
+	out, err := cmd.Output()
+	version := ""
+	if err == nil {
+		version = versionNumber.FindString(string(out))
 	}
-	version := versionNumber.FindString(string(out))
 	ok := version == "" || !older(version, s.Since)
-	recentCache.Store(key, ok)
+	keep := time.Minute
+	if ok && version != "" {
+		keep = 24 * time.Hour
+	}
+	recentCache.Store(key, verdict{ok, time.Now().Add(keep)})
 	return ok
 }
 
