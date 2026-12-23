@@ -36,7 +36,7 @@ Do not put it behind a public reverse proxy: whoever opens the page can run comm
 
 <img src="screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="600" />
 
-Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub repositories (sign in to GitHub first), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change what it can do". From a terminal:
+Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub or GitLab repositories (see [below](#github-gitlab-and-your-own-servers)), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change what it can do". From a terminal:
 
 ```sh
 hauth remote add claude https://github.com/you/shop --in container --access full
@@ -67,13 +67,30 @@ All sandboxes of a server share one home directory, so you sign in once for all 
 - `ask`: Claude asks on your phone before each sensitive action.
 - `full`: it never asks. In a sandbox this risks the project, the sandboxes' shared logins and whatever those give access to. On the host it risks everything your user can touch.
 
+### GitHub, GitLab and your own servers
+
+There are two places to sign in, each on the page:
+
+- **The server**, to list your repositories and clone them, private ones included: "New agent" offers it under your folders.
+- **Your sandboxed agents**, so that they can push: "Accounts for your agents".
+
+GitHub and GitLab take one tap and a code. For GitHub Enterprise or a GitLab of your own, tap "Your own GitLab or GitHub" and give its address. You can be signed in to several at once. A GitLab older than 17.9, or whose administrator removed `glab` from its applications, does not offer the sign-in with a code: use an access token, which the page helps you create. A token can also have fewer rights than you, which is the way to limit what agents may do. From a terminal:
+
+```sh
+hauth login glab
+hauth login glab --host gitlab.example.com
+hauth login gh --host github.example.com --method token
+```
+
+Only `https://` addresses work, and only servers at the root of their address, not under a path such as `example.com/gitlab`. A server whose certificate comes from an authority of your own is accepted once this host trusts that authority (`update-ca-certificates` or your distribution's equivalent). Containers get it from the host when they are created: for an agent that exists already, change one of its settings to have its container made again. In a cluster, it has to be in the image.
+
 ### Agents that start others
 
 An agent in a container can be allowed to start others: tick "Can start other agents", or add it with `--can-start-agents`. Then ask it, for example, "start an agent on shop to update its dependencies, and one on blog to fix its feed".
 
 <img src="screenshots/start-others.png" alt="What an agent sees, whether it asks first, and the box that lets it start other agents" width="280" />
 
-- It picks among the projects the page offers you, a `https://github.com/` repository, or a new folder in `~/projects`. A project that already has an agent is refused. Large files (Git LFS) are left out of what is downloaded this way: the agent can fetch them itself.
+- It picks among the projects the page offers you, a repository of github.com, gitlab.com or a site this server is signed in to, or a new folder in `~/projects`. A project that already has an agent is refused. Large files (Git LFS) are left out of what is downloaded this way: the agent can fetch them itself.
 - What it starts runs in a container too, asks you first if it does, and cannot start others. It has five at most.
 - Each one shows on the page as "started by" it, and in the Claude app. It can follow and stop those it started, not yours.
 - Claude gives a first task to an agent that never asks only after you have accepted its warning once: open the terminal of a sandboxed agent and run `claude --dangerously-skip-permissions`. Until then, an agent started this way asks you before sensitive actions while it works on that task.

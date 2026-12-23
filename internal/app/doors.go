@@ -25,7 +25,7 @@ const (
 	keepList   = time.Minute
 )
 
-// projectList is what GitHub and the disk last said, for agents that ask over
+// projectList is what the sites and the disk last said, for agents that ask over
 // and over.
 type projectList struct {
 	mu   sync.Mutex
@@ -40,8 +40,8 @@ func (l *projectList) get(ctx context.Context, a *App) kiosk.ProjectsView {
 		return l.view
 	}
 	// Whoever asks may go away before the end; the others still get it all.
-	view := a.Projects(context.WithoutCancel(ctx))
-	if view.Error == "" {
+	view := a.Projects(context.WithoutCancel(ctx), true)
+	if view.Error == "" || len(view.Online) > 0 {
 		l.view, l.at = view, time.Now()
 	}
 	return view
@@ -170,7 +170,7 @@ func (a *App) doorTools(parent string) []mcp.Tool {
 	return []mcp.Tool{
 		{
 			Name:        "list_projects",
-			Description: "List the projects on this server, and the user's on GitHub, that an agent could work on.",
+			Description: "List the projects on this server, and the user's on GitHub or GitLab, that an agent could work on.",
 			InputSchema: object(nil, map[string]any{"search": text("Only projects whose name contains this.")}),
 			Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
 				var args struct {
@@ -188,7 +188,7 @@ func (a *App) doorTools(parent string) []mcp.Tool {
 				"It cannot see this conversation or this project: put everything it needs in the task. " +
 				fmt.Sprintf("At most %d at a time. Only use it when the user asked for other agents, or agreed to it.", remote.MaxChildren),
 			InputSchema: object([]string{"project"}, map[string]any{
-				"project": text("A name from list_projects, a https://github.com/ repository, or a plain name for a new empty project."),
+				"project": text("A name from list_projects, the https:// address of a repository, or a plain name for a new empty project."),
 				"task":    text("What it should do, as a complete message. Without it, the agent waits for the user."),
 			}),
 			Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -269,8 +269,8 @@ func (a *App) projectsFor(ctx context.Context, search string) (string, error) {
 	for _, p := range all.Folders {
 		add(p.Name, project{Project: p.Name, On: "server", HasAgent: busy[p.Dir]})
 	}
-	for _, p := range all.GitHub {
-		add(p.Name, project{Project: p.Repo, On: "GitHub"})
+	for _, p := range all.Online {
+		add(p.Name, project{Project: p.Repo, On: p.Host})
 	}
 	return toJSON(found)
 }

@@ -29,6 +29,9 @@ type FileEntry struct {
 	Mode     uint32 `json:"mode"`
 	Size     int64  `json:"size"`
 	Identity bool   `json:"identity"`
+	// IdentitySHA256 is the hash of what tells who is signed in, for files
+	// that also hold other things.
+	IdentitySHA256 string `json:"identity_sha256,omitempty"`
 }
 
 // Manifest describes a bundle.
@@ -48,6 +51,9 @@ type Bundle struct {
 // Filter optionally rewrites or excludes a file before it enters a bundle.
 // Returning ok=false excludes the file.
 type Filter func(rel string, content []byte) (out []byte, ok bool)
+
+// Reader optionally reduces an identity file to what tells who is signed in.
+type Reader func(rel string, content []byte) []byte
 
 // ExpandGlobs resolves credential path globs (relative to home) to existing
 // regular files, returned as sorted slash-separated relative paths.
@@ -120,9 +126,9 @@ func MatchesPattern(rel string, patterns []string) bool {
 }
 
 // Pack builds a bundle from the files matching paths under home. identity
-// patterns mark which files participate in source detection. filter may be
-// nil.
-func Pack(home, harness, instance string, paths, identity []string, filter Filter) (Bundle, error) {
+// patterns mark which files participate in source detection. filter and read
+// may be nil.
+func Pack(home, harness, instance string, paths, identity []string, filter Filter, read Reader) (Bundle, error) {
 	rels, err := ExpandGlobs(home, paths)
 	if err != nil {
 		return Bundle{}, err
@@ -151,6 +157,10 @@ func Pack(home, harness, instance string, paths, identity []string, filter Filte
 			Mode:     0o600, // credential material: owner-only, always
 			Size:     int64(len(content)),
 			Identity: MatchesPattern(rel, identity),
+		}
+		if entry.Identity && read != nil {
+			sum := sha256.Sum256(read(rel, content))
+			entry.IdentitySHA256 = hex.EncodeToString(sum[:])
 		}
 		man.Files = append(man.Files, entry)
 		hdr := &tar.Header{
@@ -281,17 +291,27 @@ func (m Manifest) IdentityHash() string {
 // exists under home with the same hash, and no identity-classified file
 // present on disk contradicts it. identityPatterns are the adapter's
 // IdentityPaths, used to notice identity files that exist locally but are
-// absent from the manifest.
-func (m Manifest) IdentityMatchesLocal(home string, identityPatterns []string) bool {
-	inManifest := map[string]string{}
+// absent from the manifest. read is the one given to Pack.
+func (m Manifest) IdentityMatchesLocal(home string, identityPatterns []string, read Reader) bool {
+	inManifest := map[string]FileEntry{}
 	for _, f := range m.Files {
 		if f.Identity {
-			inManifest[f.Path] = f.SHA256
+			inManifest[f.Path] = f
 		}
 	}
 	for rel, want := range inManifest {
 		abs := filepath.Join(home, filepath.FromSlash(rel))
-		if HashFile(abs) != want {
+		if HashFile(abs) == want.SHA256 {
+			continue
+		}
+		if read == nil || want.IdentitySHA256 == "" {
+			return false
+		}
+		content, err := os.ReadFile(abs)
+		if err != nil {
+			return false
+		}
+		if sum := sha256.Sum256(read(rel, content)); hex.EncodeToString(sum[:]) != want.IdentitySHA256 {
 			return false
 		}
 	}

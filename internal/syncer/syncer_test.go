@@ -1,6 +1,7 @@
 package syncer_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -278,5 +279,45 @@ func TestWatchPushesOnChange(t *testing.T) {
 		case <-deadline:
 			t.Fatal("watcher never reported the change")
 		}
+	}
+}
+
+// notedAdapter keeps notes in the file that says who is signed in, after "#".
+type notedAdapter struct{ *fakeAdapter }
+
+func (notedAdapter) Identity(_ string, content []byte) []byte {
+	login, _, _ := bytes.Cut(content, []byte("#"))
+	return login
+}
+
+func TestNotesAreNotAnotherLogin(t *testing.T) {
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	a := notedAdapter{&fakeAdapter{name: "noted", policy: adapter.RefreshRotating}}
+	adapter.Register(a)
+	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	put := func(ws *workspace, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(ws.credPath(a.fakeAdapter)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(ws.credPath(a.fakeAdapter), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(one, "login#1")
+	if err := one.sync.Adopt(ctx, a.name); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	put(two, "login#2")
+	if src, _ := source.Resolve(a, two.home, two.state); src != adapter.SourceStore {
+		t.Errorf("a note: %v", src)
+	}
+	put(two, "other#1")
+	if src, _ := source.Resolve(a, two.home, two.state); src != adapter.SourceFileExternal {
+		t.Errorf("another login: %v", src)
 	}
 }

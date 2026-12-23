@@ -61,6 +61,8 @@ type Config struct {
 	Home     string
 	StateDir string
 	Runner   Runner
+	// Answers tells whether a server can be reached; replaced in tests.
+	Answers func(ctx context.Context, host string) bool
 }
 
 // Complete fills zero fields with defaults.
@@ -75,6 +77,9 @@ func (c Config) Complete() Config {
 	}
 	if c.Runner == nil {
 		c.Runner = ExecRunner
+	}
+	if c.Answers == nil {
+		c.Answers = answers
 	}
 	return c
 }

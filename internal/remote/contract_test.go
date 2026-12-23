@@ -3,7 +3,7 @@
 // These tests run the real vendor CLIs, without any account, to notice when a
 // release changes a command hauth depends on. They run daily in CI:
 //
-//	go run ./cmd/hauth install claude codex opencode gh --force
+//	go run ./cmd/hauth install claude codex opencode gh glab --force
 //	go test -tags contract -run Contract ./internal/remote
 package remote
 
@@ -88,12 +88,17 @@ func TestContractCommands(t *testing.T) {
 		{"opencode", "serve", "--service", "--hostname", "--port"},
 		{"opencode", "pair", "--url"},
 		{"gh", "auth", "git-credential"},
-		{"gh", "auth", "setup-git"},
+		{"gh", "auth", "setup-git", "--hostname"},
+		{"gh", "auth", "login", "--with-token", "--hostname", "--git-protocol"},
+		{"gh", "api", "--hostname"},
+		{"glab", "auth", "git-credential"},
+		{"glab", "auth", "login", "--stdin", "--hostname", "--api-protocol", "--git-protocol", "--setup-git-credential-helper"},
+		{"glab", "api"},
 	}
-	for _, name := range []string{"claude", "codex", "gh"} {
-		am, ok := loginMethod(name)
-		if !ok {
-			t.Fatalf("%s has no login method", name)
+	for _, name := range []string{"claude", "codex", "gh", "glab"} {
+		am, err := loginMethod(SignIn{CLI: name})
+		if err != nil {
+			t.Fatal(err)
 		}
 		cmds = append(cmds, am.Argv)
 	}
@@ -123,10 +128,10 @@ func TestContractClaudeStatus(t *testing.T) {
 
 // The sign-in link has to be recognized in what the CLI really prints.
 func TestContractSignInLinks(t *testing.T) {
-	for _, name := range []string{"claude", "codex", "gh"} {
+	for _, name := range []string{"claude", "codex", "gh", "glab"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			am, _ := loginMethod(name)
+			am, _ := loginMethod(SignIn{CLI: name})
 			am.Argv = append([]string{lookVendor(t, name)}, am.Argv[1:]...)
 			found := make(chan string, 1)
 			var mu sync.Mutex

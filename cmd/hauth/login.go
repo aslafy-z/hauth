@@ -11,11 +11,13 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/session"
+	"github.com/aslafy-z/hauth/internal/source"
 )
 
 func newLoginCmd(f *rootFlags) *cobra.Command {
 	var (
 		method  string
+		host    string
 		noStore bool
 	)
 	cmd := &cobra.Command{
@@ -36,7 +38,7 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown harness %q (known: %s)", harness, knownHarnesses())
 			}
-			m, err := pickMethod(ad, method)
+			m, err := adapter.FindMethod(ad, host, method)
 			if err != nil {
 				return err
 			}
@@ -44,6 +46,7 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&method, "method", "", "login method id (default: the harness's first method)")
+	cmd.Flags().StringVar(&host, "host", "", "your own GitHub Enterprise (gh) or GitLab (glab) server")
 	cmd.Flags().BoolVar(&noStore, "no-store", false, "do not push the result to the store")
 	return cmd
 }
@@ -57,29 +60,6 @@ func knownHarnesses() string {
 		names += ad.Name()
 	}
 	return names
-}
-
-func pickMethod(ad adapter.Adapter, id string) (adapter.Method, error) {
-	methods := ad.Methods()
-	if len(methods) == 0 {
-		return adapter.Method{}, fmt.Errorf("harness %q has no login methods", ad.Name())
-	}
-	if id == "" {
-		return methods[0], nil
-	}
-	for _, m := range methods {
-		if m.ID == id {
-			return m, nil
-		}
-	}
-	ids := ""
-	for i, m := range methods {
-		if i > 0 {
-			ids += ", "
-		}
-		ids += m.ID
-	}
-	return adapter.Method{}, fmt.Errorf("harness %q has no method %q (available: %s)", ad.Name(), id, ids)
 }
 
 // lockedWriter serializes writes: session output and detection events reach
@@ -112,6 +92,16 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		},
 		OnOutput: func(p []byte) { _, _ = out.Write(p) },
 	}
+	if a, ok := adapter.Get(harness); ok {
+		// Tokens that another machine keeps fresh are not this one's to renew.
+		held := true
+		if e.syncer != nil && !noStore {
+			held, _, _ = e.syncer.Leases().EnsureHolder(ctx, harness)
+		}
+		if held {
+			adapter.RenewOthers(ctx, a, m.Site)
+		}
+	}
 	s, err := session.Start(ctx, harness, m, opts)
 	if err != nil {
 		return err
@@ -138,7 +128,13 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		if err := e.syncer.Adopt(context.WithoutCancel(ctx), harness); err != nil {
 			return fmt.Errorf("login succeeded but store push failed: %w", err)
 		}
-		fmt.Fprintln(out, "credentials pushed to the store")
+		said := "credentials pushed to the store"
+		if a, ok := adapter.Get(harness); ok {
+			if src, _ := source.Resolve(a, e.home, e.stateDir); src == adapter.SourceFileExternal {
+				said = "this login stays on this machine: its file has no token to share"
+			}
+		}
+		fmt.Fprintln(out, said)
 	}
 	return nil
 }

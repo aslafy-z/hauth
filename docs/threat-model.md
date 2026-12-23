@@ -47,13 +47,13 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 **In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach.
 
 - The project folder is writable. Whatever a person later runs from it on the host (`npm install`, git hooks, an editor's tasks) runs with their rights. hauth itself never runs git in a folder that a sandbox holds: it clones next to it and moves the result into place.
-- The shared home means shared logins: one compromised sandbox can use, or replace, the Claude and GitHub logins of all of them, and plant files that the others run. Sign the sandboxes in to GitHub with an account or token limited to what they need.
+- The shared home means shared logins: one compromised sandbox can use, or replace, the Claude, GitHub and GitLab logins of all of them, and plant files that the others run. Sign the sandboxes in to GitHub and GitLab with an account or token limited to what they need.
 - The network is open: the agent can send out what it can read, and reach the machines the server can reach. Filter on the server's network if that matters.
 - A kernel flaw ends the isolation. SELinux confinement is off for these containers, since the project keeps its own label.
 - A sandboxed agent's folder may not contain another agent's folder or be inside one: the outer agent could swap the inner folder for a link to any place of the host.
 
 - The Claude login comes with the connectors of the claude.ai account (mail, calendar, files): an agent can use those too. Disconnect the ones it should not reach, or sign the sandboxes in with another account.
-- With "Can start other agents", off by default, it can open an agent on any of your projects, on the server or on your GitHub. hauth checks each request on the host: the right belongs to the socket that only this container has, what it starts has no more rights than it, cannot start others, and five at most exist at a time. Since sandboxes share a home, count on it, and on every other sandbox while it exists, reaching what those agents see.
+- With "Can start other agents", off by default, it can open an agent on any of your projects, on the server or on the sites it is signed in to. hauth checks each request on the host: the right belongs to the socket that only this container has, what it starts has no more rights than it, cannot start others, and five at most exist at a time. Since sandboxes share a home, count on it, and on every other sandbox while it exists, reaching what those agents see.
 
 **In a micro-VM**: the same, with its own kernel between the agent and the host's. Experimental.
 

@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,15 +13,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
 // Project is something an agent can work on: a repository on this host, or
-// one on GitHub that would be cloned.
+// one of a site that would be cloned.
 type Project struct {
 	Name    string    `json:"name"`
 	Dir     string    `json:"dir,omitempty"`  // absolute folder on this host
 	Repo    string    `json:"repo,omitempty"` // address to clone
+	Host    string    `json:"host,omitempty"` // site it comes from
 	Private bool      `json:"private,omitempty"`
 	Updated time.Time `json:"updated,omitzero"`
 }
@@ -30,9 +35,6 @@ const (
 	projectDepth = 3
 	projectLimit = 200
 )
-
-// ErrNoGitHub means there is no GitHub login on this host to list with.
-var ErrNoGitHub = errors.New("not signed in to GitHub on this host")
 
 // Folders lists the git repositories a few levels below the home directory
 // and the plain folders of ~/projects, last used first.
@@ -93,45 +95,117 @@ func lastUsed(dir string) time.Time {
 	return last
 }
 
-// GitHub lists the repositories of this host's GitHub login, last pushed
-// first, leaving out those already in folders.
-func (m *Manager) GitHub(ctx context.Context, folders []Project) ([]Project, error) {
-	gh, err := m.lookPath("gh")
-	if err != nil {
-		return nil, ErrNoGitHub
+// Online lists the repositories of the sites this host is signed in to, last
+// changed first, leaving out those already in folders. Sites that do not
+// answer are in the error; the others are listed all the same.
+func (m *Manager) Online(ctx context.Context, folders []Project) ([]Project, error) {
+	sites := m.Sites()
+	lists, errs := make([][]Project, len(sites)), make([]error, len(sites))
+	var wg sync.WaitGroup
+	for _, c := range siteCLIs {
+		wg.Go(func() {
+			for i, s := range sites {
+				if s.CLI != c.name {
+					continue
+				}
+				if lists[i], errs[i] = m.projectsOn(ctx, s); errs[i] != nil {
+					errs[i] = fmt.Errorf("%s: %w", s.Host, errs[i])
+				}
+			}
+		})
 	}
-	if _, _, code, err := m.cfg.Runner(ctx, gh, "auth", "token", "--hostname", "github.com"); err != nil || code != 0 {
-		return nil, ErrNoGitHub
+	wg.Wait()
+	here := map[string]bool{}
+	for _, f := range folders {
+		here[originOf(f.Dir)] = true
 	}
-	out, stderr, code, err := m.cfg.Runner(ctx, gh, "api",
-		"user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator,organization_member")
+	all := slices.DeleteFunc(slices.Concat(lists...), func(p Project) bool { return here[repoKey(p.Repo)] })
+	slices.SortStableFunc(all, func(a, b Project) int { return b.Updated.Compare(a.Updated) })
+	return all, errors.Join(errs...)
+}
+
+func (m *Manager) projectsOn(ctx context.Context, s Site) ([]Project, error) {
+	bin, err := m.lookPath(s.CLI)
 	if err != nil {
 		return nil, err
 	}
-	if code != 0 {
-		return nil, fmt.Errorf("GitHub: %s", strings.TrimSpace(stderr))
+	query := "user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator,organization_member"
+	if s.CLI == "glab" {
+		query = "projects?membership=true&archived=false&simple=true&order_by=last_activity_at&per_page=100"
 	}
+	out, err := m.ask(ctx, s, bin, query)
+	if err != nil {
+		return nil, err
+	}
+	// Each of the two fills its own names.
 	var repos []struct {
 		FullName string    `json:"full_name"`
 		CloneURL string    `json:"clone_url"`
 		Private  bool      `json:"private"`
 		Archived bool      `json:"archived"`
 		PushedAt time.Time `json:"pushed_at"`
+
+		Path         string    `json:"path_with_namespace"`
+		HTTPURL      string    `json:"http_url_to_repo"`
+		Visibility   string    `json:"visibility"`
+		LastActivity time.Time `json:"last_activity_at"`
 	}
 	if err := json.Unmarshal([]byte(out), &repos); err != nil {
-		return nil, fmt.Errorf("unexpected answer from GitHub: %w", err)
-	}
-	here := map[string]bool{}
-	for _, f := range folders {
-		here[originOf(f.Dir)] = true
+		return nil, fmt.Errorf("unexpected answer: %w", err)
 	}
 	var list []Project
 	for _, r := range repos {
-		if !r.Archived && !here[repoKey(r.CloneURL)] {
-			list = append(list, Project{Name: r.FullName, Repo: r.CloneURL, Private: r.Private, Updated: r.PushedAt})
+		p := Project{Name: r.FullName, Repo: r.CloneURL, Host: s.Host, Private: r.Private, Updated: r.PushedAt}
+		if s.CLI == "glab" {
+			p = Project{Name: r.Path, Repo: r.HTTPURL, Host: s.Host, Private: r.Visibility == "private", Updated: r.LastActivity}
+		}
+		if _, err := repoName(p.Repo); err == nil && !r.Archived {
+			list = append(list, p)
 		}
 	}
 	return list, nil
+}
+
+// ask reads one address of a site's API.
+func (m *Manager) ask(ctx context.Context, s Site, bin, query string) (string, error) {
+	unlock, err := common.LockCLI(ctx, m.cfg.Home, s.CLI)
+	if err != nil {
+		return "", errors.New("no answer")
+	}
+	defer unlock()
+	if ctx.Err() != nil {
+		return "", errors.New("no answer")
+	}
+	// Not stopped when the page that asked goes away: the CLI may be about to
+	// write a token that works once.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), common.PerHost)
+	defer cancel()
+	argv := []string{bin, "api", "--hostname", s.Host, query}
+	if s.CLI == "glab" {
+		// Its --hostname takes no port.
+		argv = []string{"env", "GITLAB_HOST=" + s.Host, bin, "api", query}
+	}
+	out, stderr, code, err := m.cfg.Runner(ctx, argv[0], argv[1:]...)
+	if err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil {
+		return "", errors.New("no answer")
+	}
+	if code != 0 {
+		return "", errors.New(cmp.Or(errorLine(stderr), "no answer"))
+	}
+	return out, nil
+}
+
+// errorLine is what a CLI said went wrong. glab puts a title above it.
+func errorLine(stderr string) string {
+	for line := range strings.Lines(stderr) {
+		if line = strings.TrimSpace(line); line != "" && line != "ERROR" {
+			return line
+		}
+	}
+	return ""
 }
 
 // repoKey reduces the ways to write a repository's address to one.
@@ -193,8 +267,10 @@ func (m *Manager) cloneDir(repo, dir string) (string, error) {
 		return "", err
 	}
 	names := []string{name}
-	if owner := filepath.Base(filepath.Dir(u.Path)); owner != "/" && owner != "." && !strings.HasPrefix(owner, ".") {
-		names = append(names, owner+"-"+name)
+	if owners := strings.Trim(filepath.Dir(u.Path), "/"); owners != "" && owners != "." && !strings.HasPrefix(owners, ".") {
+		// Groups of GitLab have groups in them.
+		full := strings.ReplaceAll(owners, "/", "-") + "-" + name
+		names = append(names, filepath.Base(owners)+"-"+name, full, strings.ReplaceAll(u.Host, ":", "-")+"-"+full)
 	}
 	for _, n := range names {
 		dir := filepath.Join(m.cfg.Home, "projects", n)
@@ -204,7 +280,7 @@ func (m *Manager) cloneDir(repo, dir string) (string, error) {
 		}
 		return dir, nil
 	}
-	return "", fmt.Errorf("~/projects already has other folders named %s", strings.Join(names, " and "))
+	return "", fmt.Errorf("~/projects already has other folders named %s", strings.Join(slices.Compact(names), ", "))
 }
 
 // needsClone reports whether the project folder still has to be filled.
@@ -270,11 +346,22 @@ func settle(staging, dir string) error {
 }
 
 func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Writer) error {
+	u, err := parseRepo(s.Repo)
+	if err != nil {
+		return err
+	}
 	args := []string{"clone", "--", s.Repo, dir}
-	if gh, err := m.lookPath("gh"); err == nil {
+	for _, site := range m.Sites() {
+		bin, err := m.lookPath(site.CLI)
+		if err != nil || !strings.EqualFold(site.Host, u.Host) {
+			continue
+		}
+		// A token about to end is renewed here, under the lock, rather than by
+		// the helper. When this fails, git says what is wrong.
+		_, _ = m.ask(ctx, site, bin, "user")
 		// Private repositories, without changing the user's git settings.
-		helper := "credential.https://github.com.helper="
-		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(gh, "'", `'\''`) + "' auth git-credential"}, args...)
+		helper := "credential.https://" + u.Host + ".helper="
+		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(bin, "'", `'\''`) + "' auth git-credential"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
@@ -285,7 +372,7 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not clone %s (if it is private, sign in to GitHub first): %w", s.Repo, err)
+		return fmt.Errorf("could not clone %s (if it is private, sign in to %s first): %w", s.Repo, u.Host, err)
 	}
 	return nil
 }

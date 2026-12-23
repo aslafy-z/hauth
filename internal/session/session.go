@@ -186,6 +186,9 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		}
 	}()
 
+	if m.Page != "" {
+		s.handleEvent(adapter.Event{Kind: adapter.EventURL, URL: m.Page})
+	}
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -219,8 +222,10 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 	return s, nil
 }
 
-func (s *Session) Harness() string  { return s.harness }
-func (s *Session) MethodID() string { return s.method.ID }
+func (s *Session) Harness() string { return s.harness }
+
+// Method is what the session runs.
+func (s *Session) Method() adapter.Method { return s.method }
 
 // Write sends raw bytes to the pty.
 func (s *Session) Write(input string) error {

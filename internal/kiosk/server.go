@@ -158,13 +158,14 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("POST /api/harness/{name}/login", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
+			Host   string `json:"host"`
 			Method string `json:"method"`
 		}
 		if err := decodeBody(r, &body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		id, err := s.ctrl.StartLogin(r.Context(), r.PathValue("name"), body.Method)
+		id, err := s.ctrl.StartLogin(r.Context(), r.PathValue("name"), body.Host, body.Method)
 		if err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
@@ -174,6 +175,14 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("POST /api/harness/{name}/logout", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.ctrl.Logout(r.Context(), r.PathValue("name")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/harness/{name}/hosts/{host}/logout", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.LogoutHost(r.Context(), r.PathValue("name"), r.PathValue("host")); err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}

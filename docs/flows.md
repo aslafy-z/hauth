@@ -11,12 +11,26 @@ One section per harness: the flow hauth drives, the env vars that short-circuit 
 
 ## gh (GitHub CLI)
 
-- Method `device`: `gh auth login --web --git-protocol https --skip-ssh-key --hostname github.com`. The CLI prints a one-time code and the `https://github.com/login/device` URL, then polls until the user approves. hauth surfaces both; no input is fed back to the CLI besides an Enter keypress when prompted to continue, or to accept `gh` as the Git credential helper. Since 2.108 the token expires within hours and `gh` renews it.
+- Method `device`: `gh auth login --web --git-protocol https --skip-ssh-key --hostname <host>`, `github.com` by default. The CLI prints a one-time code and the `https://<host>/login/device` URL, then polls until the user approves. hauth surfaces both; no input is fed back to the CLI besides an Enter keypress when prompted to continue, or to accept `gh` as the Git credential helper. Since 2.108 the token expires within hours and `gh` renews it.
+- Method `token`: the user creates a token on the site and pastes it; hauth gives it to `gh auth login --with-token`, which checks it, then runs `gh auth setup-git`.
+- Servers: github.com and any GitHub Enterprise, several at once. `gh` takes no port in their address.
 - Env short-circuit: `GH_TOKEN`, then `GITHUB_TOKEN`. When set, `gh` ignores `hosts.yml`, so the source is `env` and login is pointless while it is set.
 - Files: `~/.config/gh/hosts.yml`. Sync policy: stable.
-- Logout: `gh auth logout --hostname github.com`.
+- Logout: `gh auth logout --hostname <host>` for each server, then the file.
 - Status probe: cheap probe inspects files/env only; the expensive probe runs `gh auth status`.
 - Fixture status: the credential helper question is recorded from 2.108.0; the rest is synthetic. The daily contract test checks that the link of the current release is found.
+
+## glab (GitLab CLI)
+
+- Method `device`: `glab auth login --device --hostname <host> --api-protocol https --git-protocol https --setup-git-credential-helper`, `gitlab.com` by default, with `GLAB_NO_PROMPT`. The CLI prints a one-time code and the `https://<host>/oauth/device` URL, then polls. It needs GitLab 17.9, and the OAuth application that `glab` uses, which an instance may lack: the CLI then ends without a code and the page proposes the token.
+- Method `token`: the user creates a token on the site and pastes it. `glab auth login --stdin` stores any token and ends well even when it is wrong, so hauth first asks the server who it belongs to (`glab api user`).
+- Servers: gitlab.com and any other, several at once. `glab api --hostname` refuses a port, so hauth names the server with `GITLAB_HOST` there.
+- Env short-circuit: `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN`, for the server in `GITLAB_HOST` (or `GL_HOST`), else the default `host` of the file, which is the last one signed in to, else gitlab.com. `glab` would send such a token to any server it is asked about, so hauth leaves the ones of the file alone while it is set.
+- Files: `~/.config/glab-cli/config.yml`, which also holds settings and lists servers without a login: signed in means a token, or one in the keyring. Without any token it stays out of the store. Only the logins tell whose file it is, since `glab` also writes there when it last looked for a new version. Restoring a login replaces the whole file; settings that were there without a login are kept in `config.yml.before-hauth` (`hosts.yml.before-hauth` for `gh`).
+- Sync policy: rotating. The device flow gives a token of two hours and a refresh token that works once. `glab` (1.141) takes no lock when it renews: of several processes that do so at the same moment one succeeds and the others fail that call, then all work again. hauth makes its own calls one at a time, but it cannot hold back your agents. A sign-in is apart: `glab` writes back at its end the file it read at its start, so hauth renews the logins to the other servers just before. An access token avoids it when many agents share the login.
+- Logout: `glab auth logout --hostname <host>` for each server. The file stays, with its settings.
+- Status probe: cheap probe inspects files/env only; the expensive probe runs `glab auth status` for each server. A server that cannot be reached is unknown, not signed out.
+- Fixture status: recorded from 1.140.0 up to the wait for approval, the success line is written by hand. The daily contract test checks that the link of the current release is found.
 
 ## claude (Claude Code)
 

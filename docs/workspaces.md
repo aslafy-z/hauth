@@ -1,6 +1,6 @@
 # hauth in a cloud workspace
 
-Sign in to `gh`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as [Coder](coder.md). To run agents on a server of your own, see [server.md](server.md).
+Sign in to `gh`, `glab`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as [Coder](coder.md). To run agents on a server of your own, see [server.md](server.md).
 
 ## The page
 
@@ -13,7 +13,7 @@ A glanceable status list, and a guided login flow: open the sign-in link on any 
 
 ## The problem
 
-Interactive CLIs (`gh`, `claude`, `codex`, `opencode`, `agy`) authenticate via browser OAuth with loopback redirects and cache credentials in the user's home directory. In a cloud workspace (for example a Coder pod) this fails twice: the user's browser cannot reach the pod's loopback, and the credential cache dies with the home volume or is duplicated across workspaces.
+Interactive CLIs (`gh`, `glab`, `claude`, `codex`, `opencode`, `agy`) authenticate via browser OAuth with loopback redirects and cache credentials in the user's home directory. In a cloud workspace (for example a Coder pod) this fails twice: the user's browser cannot reach the pod's loopback, and the credential cache dies with the home volume or is duplicated across workspaces.
 
 hauth makes the browser-free flows the default, brokers the one-time URLs and codes through a loopback web UI (fronted by whatever the platform provides: a Coder app, an SSH tunnel, Tailscale), and keeps the resulting credentials in a per-user store so any workspace of that user starts authenticated.
 
@@ -74,6 +74,7 @@ Harness CLIs that are not present yet can be installed by hauth itself, with no 
 | Harness | Default method | Env short-circuit | Sync policy |
 |---|---|---|---|
 | gh | device flow (`gh auth login --web`) | `GH_TOKEN`, `GITHUB_TOKEN` | stable |
+| glab | device flow (`glab auth login --device`) | `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN` | rotating |
 | claude | paste code, fallback long-lived token | `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` | rotating |
 | codex | device auth | `OPENAI_API_KEY` | rotating |
 | opencode | provider paste flow | provider-specific | rotating |
@@ -93,7 +94,7 @@ agy      logged in (store)                     unknown   [check] [log out] [re-l
 
 Rules that follow from the source:
 
-- `env`: hauth cannot unset another process's environment, so logout is disabled with the reason shown. Where the env var beats files (gh, claude, codex), "log in anyway" is hidden too.
+- `env`: hauth cannot unset another process's environment, so logout is disabled with the reason shown. Where the env var beats files (gh, glab, claude, codex), "log in anyway" is hidden too.
 - `file-external`: files were not created by hauth. Logout warns; an explicit "adopt into store" action exists, and adoption is never automatic.
 - Re-login is logout plus the default login method as one action, so a harness never ends up half logged out.
 

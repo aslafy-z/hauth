@@ -130,10 +130,12 @@ type EnvAuthSpec struct {
 
 // Status is the resolved authentication state of one harness.
 type Status struct {
-	Source    Source
-	Detail    string // e.g. "env GH_TOKEN", "files present", "store rev 12"
-	Valid     Validity
-	Account   string // only if the CLI exposes it cheaply
+	Source  Source
+	Detail  string // e.g. "env GH_TOKEN", "files present", "store rev 12"
+	Valid   Validity
+	Account string // only if the CLI exposes it cheaply
+	// Hosts are the servers signed in to, for a Hosted adapter.
+	Hosts     []HostStatus
 	CheckedAt time.Time
 	// LoginEndsAt is when the provider ends this login however much it is
 	// used, so someone must sign in again before then. Zero when the CLI
@@ -145,6 +147,9 @@ type Status struct {
 // the default. Argv is executed in a pty by internal/session.
 type Method struct {
 	ID      string // "device", "paste_code", "token", "external_auth"
+	CLI     string // whose login it is, as FindMethod returns it
+	Site    string // the server it signs in to, for a Hosted adapter
+	Page    string // what to open first, when the command does not say
 	Title   string // human label for the kiosk
 	Argv    []string
 	Env     map[string]string // BROWSER shim, TERM, forced-remote hints
@@ -201,6 +206,21 @@ type Adapter interface {
 // file from the bundle entirely.
 type FileFilter interface {
 	FilterFile(rel string, content []byte) (out []byte, ok bool)
+}
+
+// IdentityReader is optionally implemented by adapters whose identity files
+// also hold things the CLI changes by itself. It reduces a file to what tells
+// who is signed in.
+type IdentityReader interface {
+	Identity(rel string, content []byte) []byte
+}
+
+// ReadIdentity returns the IdentityReader of a, or nil.
+func ReadIdentity(a Adapter) func(rel string, content []byte) []byte {
+	if r, ok := a.(IdentityReader); ok {
+		return r.Identity
+	}
+	return nil
 }
 
 // Env returns the ordered env var names from EnvAuth.

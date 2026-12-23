@@ -58,7 +58,20 @@ func TestChild(t *testing.T) {
 	if s, err = m.Child(boss, "https://github.com/you/site"); err != nil || s.Repo == "" {
 		t.Errorf("repository: %+v, %v", s, err)
 	}
+	if _, err = m.Child(boss, "https://gitlab.com/you/group/site"); err != nil {
+		t.Errorf("gitlab.com: %v", err)
+	}
+	own := "https://gitlab.example.com:8443/web/site"
+	if _, err = m.Child(boss, own); err == nil {
+		t.Error("a server this host is not signed in to")
+	}
+	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
+	if _, err = m.Child(boss, own); err != nil {
+		t.Errorf("a server this host is signed in to: %v", err)
+	}
 	for name, c := range map[string]struct{ parent, project string }{
+		"another port":      {boss, "https://gitlab.example.com/web/site"},
+		"plain http":        {boss, "http://gitlab.example.com:8443/web/site"},
 		"not allowed":       {plain, "shop"},
 		"unknown parent":    {"claude-ghost-1", "shop"},
 		"itself":            {boss, "boss"},

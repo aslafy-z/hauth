@@ -14,15 +14,22 @@ const connEl = $("#conn");
 const accountsEl = $("#accounts");
 
 // What people call each tool, and what it is for.
-const NAMES = { claude: "Claude", codex: "Codex", opencode: "opencode", gh: "GitHub", agy: "Antigravity" };
+const NAMES = { claude: "Claude", codex: "Codex", opencode: "opencode", gh: "GitHub", glab: "GitLab", agy: "Antigravity" };
 const ABOUT = {
   claude: "Anthropic's coding agent",
   codex: "OpenAI's coding agent",
   opencode: "Coding agent for any model",
   gh: "Get and push code",
+  glab: "Get and push code",
   agy: "Google's coding agent",
 };
 const nameOf = (name) => NAMES[name] || name;
+
+// Sites hold repositories. The vendor's own needs no address; the others, run
+// by companies and people, go by theirs.
+const SITES = { gh: "github.com", glab: "gitlab.com" };
+const siteHost = (cli, address) => (address || SITES[cli]).replace(/^https:\/\//, "").split("/")[0].toLowerCase();
+const siteName = (host) => ({ "github.com": "GitHub", "gitlab.com": "GitLab" })[host] || host;
 
 const state = {
   statuses: [],
@@ -223,7 +230,7 @@ function renderSheet() {
   const h = view(state.selected);
   if (!h) { closeSheet(); return; }
   const s = state.sessions[h.name];
-  sheetName.textContent = s && !s.install ? `Sign in to ${nameOf(h.name)}` : nameOf(h.name);
+  sheetName.textContent = s && !s.install ? `Sign in to ${s.site ? siteName(s.site) : nameOf(h.name)}` : nameOf(h.name);
   if (s) renderFlow(h, s); else renderDetail(h);
 }
 
@@ -267,18 +274,106 @@ function toastError(err, where) {
   setTimeout(() => n.remove(), 9000);
 }
 
-function startLogin(h, methodID) {
-  return api(`/api/harness/${h.name}/login`, { method: methodID }).then((r) => {
-    state.sessions[h.name] = { id: r.session_id, state: "running", input: methodInput(h, methodID) };
+// follow opens the sheet of a command whose session started, unless the person
+// went elsewhere meanwhile.
+function follow(h) {
+  const from = [state.selected, state.remote].join();
+  return () => {
+    if ([state.selected, state.remote].join() !== from) { render(); return false; }
+    state.remote = null;
+    state.selected = h.name;
     renderSheet();
+    return true;
+  };
+}
+
+function startLogin(h, methodID, host) {
+  const show = follow(h);
+  return api(`/api/harness/${h.name}/login`, { method: methodID, host }).then((r) => {
+    putSession(h.name, {
+      id: r.session_id, state: "running", input: methodInput(h, methodID),
+      site: h.default_host && siteHost(h.name, host), method: methodID,
+    });
+    show();
     // Backfill from HarnessView in case early events raced the stream.
     setTimeout(refreshSoon, 900);
   });
 }
 
+function signInWithToken(h, s) {
+  if (!state.remote) return startLogin(h, "token", s.site);
+  const r = state.remotes.remotes.find((x) => x.id === h.name);
+  return remoteSession(r, "site", { cli: s.cli, host: s.site, method: "token" });
+}
+
 function methodInput(h, id) {
   const m = (h.methods || []).find((m) => m.id === id) || (h.methods || [])[0];
   return m ? m.input : "none";
+}
+
+// install gets a command. then is the sign-in it is for, { host, method }.
+function install(h, then) {
+  const show = follow(h);
+  return api(`/api/harness/${h.name}/install`).then((r) => {
+    putSession(h.name, { id: r.session_id, state: "running", install: true, input: "none", then });
+    if (show()) toggleTerm(true);
+  });
+}
+
+// signInOnServer is the one tap that signs this server in to GitHub or GitLab,
+// getting the command it needs first.
+async function signInOnServer(cli) {
+  const h = view(cli);
+  openSheet(cli, state.returnFocus);
+  if (!h || (h.hosts || []).some((x) => x.host === h.default_host)) return;
+  const s = state.sessions[cli];
+  if (s && s.state === "running" && (s.install || !s.site || s.site === h.default_host)) {
+    if (s.install) s.then ||= {};
+    return;
+  }
+  try {
+    if (h.can_install || h.can_login) await signInAt(h, {});
+  } catch (err) { toastError(err); }
+}
+
+// signInAt signs this server in to a site, { host, method }, getting the
+// command it needs first.
+function signInAt(h, to) {
+  return h.can_install ? install(h, to) : startLogin(h, to.method || "", to.host);
+}
+
+// addressForm asks which server run by others to sign in to. clis are the
+// kinds to choose from; start gets { cli, host, method }. shortcuts are sites
+// that need no address, as [name, what a tap does].
+function addressForm(clis, start, shortcuts = []) {
+  closeTerm();
+  sheetName.textContent = shortcuts.length ? "Add a site" : clis.length > 1 ? "Your own server" : clis[0] === "gh" ? "GitHub Enterprise" : "Your own GitLab";
+  sheetBody.textContent = "";
+  for (const [name, go] of shortcuts) sheetBody.append(actionBtn(name, "wide", go));
+  if (shortcuts.length) sheetBody.append(el("p", "k", "Or your own server"));
+  const to = { cli: clis[0], host: "", method: "" };
+  const form = el("form", "remote-form");
+  if (clis.length > 1) {
+    form.append(choice("What does it run?", [["glab", "GitLab"], ["gh", "GitHub Enterprise"]], to.cli, (v) => { to.cli = v; }));
+  }
+  const address = textInput("site-address", "git.example.com");
+  address.inputMode = "url";
+  address.required = true;
+  const go = el("button", "btn primary wide", "Sign in");
+  go.type = "submit";
+  const token = el("button", "linkish", "Use an access token");
+  token.type = "submit";
+  form.append(field("Its address", address), go, token);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    go.disabled = token.disabled = true;
+    try {
+      await start({ ...to, host: address.value.trim(), method: e.submitter === token ? "token" : "" });
+    } catch (err) { toastError(err); }
+    go.disabled = token.disabled = false;
+  });
+  sheetBody.append(form);
+  if (!shortcuts.length) address.focus({ preventScroll: true });
 }
 
 const autoChecked = {};
@@ -316,28 +411,39 @@ function renderDetail(h) {
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));
 
   const methods = h.can_login && h.installed !== false ? h.methods || [] : [];
+  const hosts = h.hosts || [];
+  // Without an address, a sign-in goes to the vendor's own site.
+  const expired = hosts.find((x) => x.validity === "invalid");
+  const again = expired ? expired.host : hosts.length ? hosts[0].host : "";
   const good = h.source !== "none" && h.validity !== "invalid" && !endsSoon(h);
   if (h.can_install) {
-    sheetBody.append(actionBtn(`Install ${nameOf(h.name)}`, "primary wide", async () => {
-      const r = await api(`/api/harness/${h.name}/install`);
-      state.sessions[h.name] = { id: r.session_id, state: "running", install: true, input: "none" };
-      renderSheet();
-      toggleTerm(true);
-    }));
+    sheetBody.append(actionBtn(`Install ${nameOf(h.name)}`, "primary wide", () => install(h)));
   } else if (methods.length && !good) {
-    sheetBody.append(actionBtn("Sign in", "primary wide", () => startLogin(h, methods[0].id)));
+    sheetBody.append(actionBtn(expired ? `Sign in to ${siteName(expired.host)}` : "Sign in", "primary wide", () => startLogin(h, methods[0].id, again)));
   }
 
   sheetBody.append(facts([
-    ["Account", h.account],
+    ...(hosts.length > 1 ? hosts.map((x) => [siteName(x.host), x.validity === "invalid" ? "Signed out" : x.account || "Signed in"])
+      : [["Account", h.account], ["Server", hosts.length && hosts[0].host !== h.default_host ? hosts[0].host : ""]]),
     ["Valid until", h.login_ends_at ? new Date(h.login_ends_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""],
     ["Checked", h.source === "none" ? "" : state.checking[h.name] ? "now…" : relTime(h.checked_at)],
     ["In use by", h.lease_holder, true],
   ]));
 
   const menu = el("div", "menu");
-  if (methods.length && good) menu.append(menuItem("Sign in again", "Or with another account", () => startLogin(h, methods[0].id)));
-  for (const m of methods.slice(1)) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id)));
+  if (methods.length && good && hosts.length < 2) menu.append(menuItem("Sign in again", "Or with another account", () => startLogin(h, methods[0].id, again)));
+  if (methods.length && hosts.length && !hosts.some((x) => x.host === h.default_host)) {
+    menu.append(menuItem(`Sign in to ${nameOf(h.name)}`, h.default_host, () => startLogin(h, methods[0].id)));
+  }
+  for (const m of hosts.length < 2 ? methods.slice(1) : []) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id, again)));
+  if ((methods.length || h.can_install) && h.default_host) {
+    menu.append(menuItem(h.name === "gh" ? "GitHub Enterprise" : "Your own GitLab", "Sign in to another server", async () => {
+      const cli = state.selected;
+      state.selected = null;
+      state.remote = "new"; // keeps background refreshes from redrawing the form
+      addressForm([cli], (to) => signInAt(h, to));
+    }));
+  }
   if (h.check_is_expensive && !state.checking[h.name] && h.source !== "none") {
     menu.append(menuItem("Check now", "Ask the provider whether this account still works", async () => {
       await api(`/api/harness/${h.name}/check?force=1`);
@@ -352,7 +458,15 @@ function renderDetail(h) {
       await refreshStatus();
     }));
   }
-  if (h.can_logout) {
+  if (h.can_logout && hosts.length > 1) {
+    for (const x of hosts) {
+      menu.append(menuItem(`Sign out of ${siteName(x.host)}`, x.account || "Removes the account from here", async () => {
+        if (!confirm(`Sign out of ${siteName(x.host)} here?`)) return;
+        await api(`/api/harness/${h.name}/hosts/${encodeURIComponent(x.host)}/logout`);
+        await refreshStatus();
+      }, "danger"));
+    }
+  } else if (h.can_logout) {
     menu.append(menuItem("Sign out", "Removes the account from here", async () => {
       const extra = h.source === "file-external" ? " You did not sign in through hauth." : "";
       if (!confirm(`Sign out of ${nameOf(h.name)} here?${extra}`)) return;
@@ -416,7 +530,7 @@ function renderFlow(h, s) {
   s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
     // Back to where the sign-in started.
-    delete state.sessions[h.name];
+    dropSession(h.name);
     closeTerm();
     renderOpen();
     return;
@@ -427,7 +541,7 @@ function renderFlow(h, s) {
       s.leaving = true;
       (async () => {
         await (state.remote ? refreshRemotes() : refreshStatus());
-        if (state.sessions[h.name] === s) delete state.sessions[h.name];
+        if (state.sessions[h.name] === s) dropSession(h.name);
         closeTerm();
         if (state.remote || state.selected) renderOpen();
       })();
@@ -449,7 +563,8 @@ function renderFlow(h, s) {
     const wantsInput = s.input && s.input !== "none";
 
     // 1: the sign-in link
-    const st1 = step(1, "Open the sign-in page", "on");
+    const makesToken = s.site && s.input === "token";
+    const st1 = step(1, makesToken ? "Create a token there" : "Open the sign-in page", "on");
     if (s.url) {
       let host = "";
       try { host = new URL(s.url).host; } catch { /* shown without its host */ }
@@ -481,21 +596,26 @@ function renderFlow(h, s) {
       const form = el("form", "input-row");
       const input = document.createElement("input");
       input.setAttribute("aria-label", s.input === "token" ? "Token" : "Code");
+      if (s.input === "token") input.type = "password";
       input.autocomplete = "off";
       input.autocapitalize = "off";
       input.spellcheck = false;
       const send = el("button", "btn primary", "Send");
       send.type = "submit";
+      // Sent before it is asked for, a token would show in the terminal.
+      send.disabled = s.input === "token" && !s.prompt;
       form.append(input, send);
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!input.value) return;
         try {
           await api(`/api/sessions/${s.id}/input`, { text: input.value });
-          input.value = "";
+          input.value = s.typed = "";
         } catch (err) { toastError(err); }
       });
       st3.append(form);
+      input.value = s.typed || "";
+      input.addEventListener("input", () => { s.typed = input.value; });
       if (s.prompt) setTimeout(() => input.focus({ preventScroll: true }), 50);
       steps.append(st3);
     }
@@ -517,9 +637,12 @@ function renderFlow(h, s) {
     if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
     else sheetBody.append(el("div", "outcome bad", state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");
-    done.append(actionBtn("Back", "primary wide", async () => {
+    // A server run by others may not offer the sign-in with a code.
+    const canToken = s.site && s.method !== "token" && s.state === "failed";
+    if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
+    done.append(actionBtn("Back", canToken ? "wide" : "primary wide", async () => {
       if (s.tool === "create") markRead(s.id);
-      delete state.sessions[h.name];
+      dropSession(h.name);
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
       renderOpen();
@@ -531,6 +654,12 @@ function renderFlow(h, s) {
   const termBtn = el("button", "linkish", state.termOpen ? "Hide details" : "Show details");
   termBtn.addEventListener("click", () => toggleTerm());
   tools.append(termBtn);
+  // A token can have fewer rights than its owner.
+  if (s.site && s.method !== "token" && !finished) {
+    const other = el("button", "linkish", "Use an access token");
+    other.addEventListener("click", () => signInWithToken(h, s).catch(toastError));
+    tools.append(other);
+  }
   if (!finished) {
     const cancel = el("button", "linkish", s.tool === "connect" || s.tool === "shell" ? "Close" : "Cancel");
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
@@ -668,8 +797,44 @@ function closeTerm() {
 
 /* ---------- events ---------- */
 
-function session(harness) {
-  return (state.sessions[harness] ||= { state: "running", input: "none" });
+// Sessions that this page is done with, or that another one took the place of:
+// what still arrives from them must not touch the current one.
+const past = new Set();
+
+function dropSession(slot) {
+  const s = state.sessions[slot];
+  if (s && s.id) past.add(s.id);
+  delete state.sessions[slot];
+}
+
+// putSession makes s the session of a slot, a command or an agent. What events
+// already said about it stays.
+function putSession(slot, s) {
+  const old = state.sessions[slot];
+  if (old && old.id === s.id) return Object.assign(old, s, { state: old.state });
+  if (old && old.id) past.add(old.id);
+  return (state.sessions[slot] = s);
+}
+
+// endedElsewhere is for a session that began and ended without this page: the
+// one it still shows as running, if any, was over before.
+function endedElsewhere(slot, id) {
+  const s = state.sessions[slot];
+  if (s && s.state === "running") dropSession(slot);
+  past.add(id);
+}
+
+// session is the one an event is about, or nothing when that one is past. For
+// one this page has not seen, started on another page or just over, the next
+// refresh says what it is.
+function session(ev) {
+  if (past.has(ev.session_id)) return undefined;
+  const s = state.sessions[ev.harness];
+  if (s && s.id === ev.session_id) return s;
+  refreshSoon();
+  refreshRemotes();
+  if (s && s.state === "running") return undefined;
+  return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
 function connect() {
@@ -690,8 +855,8 @@ function connect() {
         refreshRemotes();
         break;
       case "session_url": {
-        const s = session(ev.harness);
-        s.id = ev.session_id;
+        const s = session(ev);
+        if (!s) break;
         // TUIs may print a truncated display URL while the full one comes
         // from the escape sequence or the browser shim: prefer the longer
         // of two URLs when one extends the other.
@@ -699,20 +864,35 @@ function connect() {
         render();
         break;
       }
-      case "session_code":
-        session(ev.harness).id = ev.session_id;
-        session(ev.harness).code = ev.code;
+      case "session_code": {
+        const s = session(ev);
+        if (!s) break;
+        s.code = ev.code;
         render();
         break;
-      case "session_prompt":
-        session(ev.harness).id = ev.session_id;
-        session(ev.harness).prompt = ev.prompt || true;
+      }
+      case "session_prompt": {
+        const s = session(ev);
+        if (!s) break;
+        s.prompt = ev.prompt || true;
         render();
         break;
+      }
       case "session_state": {
-        const s = session(ev.harness);
-        s.id = ev.session_id;
+        const s = session(ev);
+        if (!s) break;
         s.state = ev.state;
+        const h = view(ev.harness);
+        // The sign-in it was for goes on, unless the person went elsewhere.
+        if (ev.state === "succeeded" && s.then && h && state.selected === ev.harness) {
+          startLogin(h, s.then.method || "", s.then.host).catch(async (err) => {
+            dropSession(ev.harness);
+            closeTerm();
+            await refreshStatus();
+            toastError(err);
+          });
+          break;
+        }
         // Fresh credentials outdate any earlier probe: let the next
         // refresh re-verify validity instead of sitting on the backoff.
         if (ev.state === "succeeded") delete autoChecked[ev.harness];
@@ -730,17 +910,24 @@ function seedSessions() {
   for (const h of state.statuses) {
     if (!h.session_id) continue;
     const s = state.sessions[h.name];
-    if (!s && h.session_state === "running") {
-      state.sessions[h.name] = {
+    if (past.has(h.session_id)) continue;
+    if ((!s || s.id !== h.session_id) && h.session_state === "running") {
+      putSession(h.name, {
         id: h.session_id,
         state: h.session_state,
-        input: methodInput(h, h.session_method),
+        input: h.session_input || "none",
+        site: h.session_site,
+        method: h.session_method,
         install: h.session_method === "install",
         url: h.session_url,
         code: h.session_code,
         prompt: h.session_prompt,
-      };
+      });
     } else if (s && s.id === h.session_id) {
+      s.site = h.session_site || s.site;
+      s.input = h.session_input || s.input;
+      s.method = h.session_method || s.method;
+      s.install = h.session_method === "install";
       s.url ||= h.session_url;
       s.code ||= h.session_code;
       s.prompt ||= h.session_prompt;
@@ -748,6 +935,8 @@ function seedSessions() {
         s.state = h.session_state;
         if (s.state === "succeeded") delete autoChecked[h.name];
       }
+    } else {
+      endedElsewhere(h.name, h.session_id);
     }
   }
 }

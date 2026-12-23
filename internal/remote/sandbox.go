@@ -174,17 +174,13 @@ func (m *Manager) sandboxLogin() (signedIn bool, endsAt time.Time) {
 type SharedLogins struct {
 	Claude       bool      `json:"claude"`
 	ClaudeEndsAt time.Time `json:"claude_ends_at,omitzero"`
-	GitHub       bool      `json:"github"`
+	Sites        []Site    `json:"sites"`
 }
 
 // SharedLogins tells which ones are there.
 func (m *Manager) SharedLogins() SharedLogins {
-	var l SharedLogins
+	l := SharedLogins{Sites: sitesIn(m.sandboxHome())}
 	l.Claude, l.ClaudeEndsAt = m.sandboxLogin()
-	if data, err := readSmall(filepath.Join(m.sandboxHome(), ".config", "gh", "hosts.yml")); err == nil {
-		// Signing out leaves an empty mapping behind.
-		l.GitHub = strings.Contains(string(data), "github.com:")
-	}
 	return l
 }
 
@@ -198,7 +194,7 @@ func readSmall(path string) ([]byte, error) {
 	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	return io.ReadAll(io.LimitReader(f, 4<<10))
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 // containerArgs are the podman flags shared by the long-lived container and
@@ -222,6 +218,12 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--volume", m.cfg.Self + ":/usr/local/bin/hauth:ro",
 		"--workdir", s.Dir,
 	}
+	if bundle := hostCAs(); bundle != "" {
+		args = append(args, "--volume", bundle+":"+sandboxCAs+":ro")
+		for _, name := range []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"} {
+			args = append(args, "--env", name+"="+sandboxCAs)
+		}
+	}
 	if s.StartsAgents {
 		// The folder, not the socket: hauth makes a new one when it restarts.
 		args = append(args, "--volume", m.DoorDir(s.ID())+":"+doorMount+":ro")
@@ -236,6 +238,38 @@ func (m *Manager) containerArgs(s Spec) []string {
 			"--user", "0:0")
 	}
 	return args
+}
+
+// sandboxCAs is where a sandbox finds the authorities of the host. The image's
+// own list stays in place: its packages must be able to replace it.
+const sandboxCAs = "/etc/ssl/hauth-host-cas.crt"
+
+// Where distributions keep the authorities an administrator added, and all
+// those the host trusts.
+var (
+	addedCAs = []string{
+		"/usr/local/share/ca-certificates/*.crt",
+		"/usr/local/share/ca-certificates/*/*.crt",
+		"/etc/pki/ca-trust/source/anchors/*",
+		"/etc/ca-certificates/trust-source/anchors/*",
+	}
+	allCAs = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"}
+)
+
+// hostCAs returns the authorities this host trusts when some were added to it,
+// such as a company's own: its GitLab would be refused in a sandbox otherwise.
+func hostCAs() string {
+	for _, added := range addedCAs {
+		if found, _ := filepath.Glob(added); len(found) == 0 {
+			continue
+		}
+		for _, bundle := range allCAs {
+			if info, err := os.Stat(bundle); err == nil && info.Mode().IsRegular() {
+				return bundle
+			}
+		}
+	}
+	return ""
 }
 
 // asUser is the command line that runs argv as the sandbox's normal user.
@@ -518,14 +552,26 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 }
 
 // ServeLogin runs a CLI's own sign-in inside a container.
-func (m *Manager) ServeLogin(ctx context.Context, name string, logf func(string, ...any)) error {
-	am, ok := loginMethod(name)
-	if !ok {
-		return fmt.Errorf("%s has no login method", name)
-	}
-	bin, err := m.ensureCLI(ctx, name, logf)
+func (m *Manager) ServeLogin(ctx context.Context, to SignIn, logf func(string, ...any)) error {
+	am, err := loginMethod(to)
 	if err != nil {
 		return err
+	}
+	name := to.CLI
+	cli, err := m.ensureCLI(ctx, name, logf)
+	if err != nil {
+		return err
+	}
+	bin := cli
+	if am.Argv[0] != name {
+		if bin, err = exec.LookPath(am.Argv[0]); err != nil {
+			return err
+		}
+	}
+	for k, v := range am.Env {
+		if err := os.Setenv(k, v); err != nil {
+			return err
+		}
 	}
 	if err := runAsInit(bin, am.Argv, false); err != nil {
 		return err
@@ -537,15 +583,15 @@ func (m *Manager) ServeLogin(ctx context.Context, name string, logf func(string,
 	}
 	if name == "gh" {
 		// Lets git push and pull with the same login.
-		return runAsInit(bin, []string{"gh", "auth", "setup-git"}, false)
+		return runAsInit(cli, []string{"gh", "auth", "setup-git", "--hostname", am.Site}, false)
 	}
 	return nil
 }
 
-// Login returns the sign-in of a CLI (the remote's own, or gh) for the
+// Login returns the sign-in of the remote's own CLI, or to a site, for the
 // sandboxes, run inside a container so that nothing from the sandbox home
 // executes on the host.
-func (m *Manager) Login(id, name string) (adapter.Method, error) {
+func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
 	s, err := m.known(id)
 	if err != nil {
 		return adapter.Method{}, err
@@ -553,14 +599,20 @@ func (m *Manager) Login(id, name string) (adapter.Method, error) {
 	if s.Place == PlaceHost {
 		return adapter.Method{}, fmt.Errorf("%s uses this host's own %s login", id, s.Harness)
 	}
-	if name == "" {
-		name = s.Harness
+	if to.CLI == "" {
+		to.CLI = s.Harness
 	}
-	am, ok := loginMethod(name)
-	if !ok || (name != s.Harness && name != "gh") {
-		return adapter.Method{}, fmt.Errorf("cannot sign in to %s in a sandbox", name)
+	if to.CLI != s.Harness && !isSiteCLI(to.CLI) {
+		return adapter.Method{}, fmt.Errorf("cannot sign in to %s in a sandbox", to.CLI)
 	}
-	am.Argv = []string{"hauth", "remote", "login-inside", name}
+	am, err := loginMethod(to)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	am.Argv = []string{"hauth", "remote", "login-inside", to.CLI, "--method", am.ID}
+	if am.Site != "" {
+		am.Argv = append(am.Argv, "--host", am.Site)
+	}
 	if s.Place == PlaceKubernetes {
 		am.Argv = s.kubeTool(am.Argv...)
 	} else {
@@ -570,12 +622,12 @@ func (m *Manager) Login(id, name string) (adapter.Method, error) {
 	return am, nil
 }
 
-func loginMethod(harness string) (adapter.Method, bool) {
-	ad, ok := adapter.Get(harness)
-	if !ok || len(ad.Methods()) == 0 {
-		return adapter.Method{}, false
+func loginMethod(to SignIn) (adapter.Method, error) {
+	ad, ok := adapter.Get(to.CLI)
+	if !ok {
+		return adapter.Method{}, fmt.Errorf("unknown CLI %q", to.CLI)
 	}
-	return ad.Methods()[0], true
+	return adapter.FindMethod(ad, to.Host, to.Method)
 }
 
 // Shell returns a terminal in the sandbox: inside the remote's container when

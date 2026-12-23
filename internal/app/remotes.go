@@ -49,7 +49,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 			continue
 		}
 		state, _ := s.State()
-		sv := kiosk.SessionView{ID: id, Method: s.MethodID(), State: string(state)}
+		sv := kiosk.SessionView{ID: id, Method: s.Method().ID, Input: s.Method().Input.String(), CLI: s.Method().CLI, Site: s.Method().Site, State: string(state)}
 		if art := a.artifacts[slot]; art != nil {
 			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
 		}
@@ -60,21 +60,22 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 }
 
 // Projects implements kiosk.Controller.
-func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
-	v := kiosk.ProjectsView{Folders: []remote.Project{}, GitHub: []remote.Project{}}
+func (a *App) Projects(ctx context.Context, online bool) kiosk.ProjectsView {
+	v := kiosk.ProjectsView{Folders: []remote.Project{}, Online: []remote.Project{}, Sites: []remote.Site{}}
 	if a.cfg.Remotes == nil {
 		return v
 	}
 	v.Folders = append(v.Folders, a.cfg.Remotes.Folders()...)
 	v.Clusters = a.cfg.Remotes.Clusters(ctx)
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	v.Sites = append(v.Sites, a.cfg.Remotes.Sites()...)
+	if !online {
+		return v
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	repos, err := a.cfg.Remotes.GitHub(ctx, v.Folders)
-	v.GitHub = append(v.GitHub, repos...)
-	switch {
-	case errors.Is(err, remote.ErrNoGitHub):
-		v.SignIn = true
-	case err != nil:
+	repos, err := a.cfg.Remotes.Online(ctx, v.Folders)
+	v.Online = append(v.Online, repos...)
+	if err != nil {
 		v.Error = err.Error()
 	}
 	return v
@@ -252,7 +253,7 @@ func (a *App) AllowRemote(ctx context.Context, id string) error {
 }
 
 // RemoteSession implements kiosk.Controller.
-func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error) {
+func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.SignIn) (string, error) {
 	if a.cfg.Remotes == nil {
 		return "", errNoRemotes
 	}
@@ -264,9 +265,9 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error
 	case "connect":
 		m, err = a.cfg.Remotes.Connect(id)
 	case "login":
-		m, err = a.cfg.Remotes.Login(id, "")
-	case "github":
-		m, err = a.cfg.Remotes.Login(id, "gh")
+		m, err = a.cfg.Remotes.Login(id, remote.SignIn{})
+	case "site":
+		m, err = a.cfg.Remotes.Login(id, to)
 	case "shell":
 		m, err = a.cfg.Remotes.Shell(ctx, id)
 	default:

@@ -16,12 +16,15 @@ type Controller interface {
 	// Check runs an expensive probe for one harness on user demand. A
 	// recent result may be served from cache unless force is set.
 	Check(ctx context.Context, harness string, force bool) (HarnessView, error)
-	// StartLogin starts a login session for harness with the given method.
+	// StartLogin starts a login session for harness with the given method, on
+	// the given server for those that know several.
 	// Starting a new session cancels any active one for that harness.
-	StartLogin(ctx context.Context, harness, method string) (sessionID string, err error)
+	StartLogin(ctx context.Context, harness, host, method string) (sessionID string, err error)
 	SendInput(ctx context.Context, sessionID, text string) error
 	CancelSession(ctx context.Context, sessionID string) error
 	Logout(ctx context.Context, harness string) error
+	// LogoutHost signs a CLI that knows several servers out of one of them.
+	LogoutHost(ctx context.Context, harness, host string) error
 	// Relogin performs logout followed by the default login method as one
 	// operation, so the user never ends up half logged out.
 	Relogin(ctx context.Context, harness string) (sessionID string, err error)
@@ -33,7 +36,8 @@ type Controller interface {
 	// Remotes returns the supervised remote control servers of this host.
 	Remotes(ctx context.Context) RemotesView
 	// Projects lists what a new agent could work on.
-	Projects(ctx context.Context) ProjectsView
+	// Without online, only what is known at once: folders and sites.
+	Projects(ctx context.Context, online bool) ProjectsView
 	// AddRemote creates a remote. When that takes long (building a
 	// sandbox), sessionID names the session that shows its progress.
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
@@ -43,10 +47,11 @@ type Controller interface {
 	// Control. It is there for when the answer hauth gives by itself failed.
 	AllowRemote(ctx context.Context, id string) error
 	// RemoteSession opens a session for a remote: "connect" is the
-	// vendor's pairing or first-run confirmation, "login" and "github" the
-	// sign-ins of a container, "shell" a terminal inside it. Sessions of a remote carry
-	// its id where login sessions carry the harness name.
-	RemoteSession(ctx context.Context, id, kind string) (sessionID string, err error)
+	// vendor's pairing or first-run confirmation, "login" the sign-in of its
+	// CLI in a container, "site" the one to a GitHub or a GitLab, "shell" a
+	// terminal inside it. Sessions of a remote carry its id where login
+	// sessions carry the harness name.
+	RemoteSession(ctx context.Context, id, kind string, to remote.SignIn) (sessionID string, err error)
 	Attach(sessionID string) (AttachedSession, bool)
 	// Subscribe returns a channel of status and session events plus a
 	// cancel function. The channel is closed after cancel.
@@ -68,9 +73,16 @@ type HarnessView struct {
 
 	Methods []MethodView `json:"methods"`
 
+	// DefaultHost is set for a CLI that signs in to several servers: it is
+	// the vendor's own. Hosts are those it is signed in to.
+	DefaultHost string     `json:"default_host,omitempty"`
+	Hosts       []HostView `json:"hosts,omitempty"`
+
 	SessionID     string `json:"session_id,omitempty"`
 	SessionMethod string `json:"session_method,omitempty"` // a login method, "install" or "remote"
 	SessionState  string `json:"session_state,omitempty"`
+	SessionInput  string `json:"session_input,omitempty"`
+	SessionSite   string `json:"session_site,omitempty"`
 	// Accumulated artifacts of the active session, so clients that
 	// connect (or reconnect) mid-login can rebuild the flow: live events
 	// are not replayed.
@@ -118,6 +130,9 @@ type RemotesView struct {
 type SessionView struct {
 	ID     string `json:"id"`
 	Method string `json:"method"`
+	Input  string `json:"input"`
+	CLI    string `json:"cli,omitempty"`
+	Site   string `json:"site,omitempty"`
 	State  string `json:"state"`
 	URL    string `json:"url,omitempty"`
 	Code   string `json:"code,omitempty"`
@@ -127,10 +142,10 @@ type SessionView struct {
 // ProjectsView is what the project picker shows.
 type ProjectsView struct {
 	Folders []remote.Project `json:"folders"`
-	GitHub  []remote.Project `json:"github"`
-	// SignIn is set when a GitHub login on this host would list more.
-	SignIn bool `json:"sign_in,omitempty"`
-	// Error says why the GitHub list is missing.
+	// Online are those of the sites this host is signed in to.
+	Online []remote.Project `json:"online"`
+	Sites  []remote.Site    `json:"sites"`
+	// Error says which sites did not answer.
 	Error string `json:"error,omitempty"`
 	// Clusters are the kubectl contexts an agent could run in.
 	Clusters []string `json:"clusters,omitempty"`
@@ -150,6 +165,13 @@ type RemoteRequest struct {
 	StartsAgents bool   `json:"starts_agents"`
 	Context      string `json:"context"`   // kubernetes only
 	Namespace    string `json:"namespace"` // kubernetes only
+}
+
+// HostView is one server a CLI is signed in to.
+type HostView struct {
+	Host     string `json:"host"`
+	Account  string `json:"account,omitempty"`
+	Validity string `json:"validity"`
 }
 
 // MethodView describes one login method button.

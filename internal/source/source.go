@@ -82,8 +82,12 @@ func Resolve(a adapter.Adapter, home, stateDir string) (adapter.Source, string) 
 	if err != nil || len(local) == 0 {
 		return adapter.SourceNone, "no credentials"
 	}
+	// These CLIs keep their file, with their settings, after a logout.
+	if h, ok := a.(adapter.Hosted); ok && len(h.Hosts()) == 0 {
+		return adapter.SourceNone, "no credentials"
+	}
 	if m, ok := LoadRestored(stateDir, a.Name()); ok {
-		if m.IdentityMatchesLocal(home, identity) {
+		if m.IdentityMatchesLocal(home, identity, adapter.ReadIdentity(a)) {
 			return adapter.SourceStore, "files match store bundle"
 		}
 	}

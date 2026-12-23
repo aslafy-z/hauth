@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -21,6 +23,7 @@ import (
 // Overridable in tests: no test may touch the network.
 var (
 	apiBase    = "https://api.github.com"
+	gitlabBase = "https://gitlab.com/api/v4"
 	httpClient = &http.Client{Timeout: 5 * time.Minute}
 	osArch     = runtime.GOOS + "/" + runtime.GOARCH
 )
@@ -47,11 +50,12 @@ func httpGet(ctx context.Context, url string) (*http.Response, error) {
 	return resp, nil
 }
 
-// releaseInstall downloads a binary from the project's latest GitHub
+// releaseInstall downloads a binary from the project's latest GitHub or GitLab
 // release and installs it into ~/.local/bin. It needs nothing but network
 // access.
 type releaseInstall struct {
 	Repo        string
+	GitLab      bool // on gitlab.com
 	InstallName string
 	// Assets maps "goos/goarch" to a path.Match pattern selecting the
 	// release asset.
@@ -59,6 +63,9 @@ type releaseInstall struct {
 }
 
 func (r *releaseInstall) describe() string {
+	if r.GitLab {
+		return "download release binary from gitlab.com/" + r.Repo
+	}
 	return "download release binary from github.com/" + r.Repo
 }
 
@@ -72,31 +79,61 @@ type releaseAsset struct {
 	URL  string `json:"browser_download_url"`
 }
 
-func (r *releaseInstall) run(ctx context.Context, logf func(string, ...any)) error {
-	pattern := r.Assets[osArch]
-	resp, err := httpGet(ctx, apiBase+"/repos/"+r.Repo+"/releases/latest")
+// latest returns the name and the files of the latest release.
+func (r *releaseInstall) latest(ctx context.Context) (string, []releaseAsset, error) {
+	from := apiBase + "/repos/" + r.Repo + "/releases/latest"
+	if r.GitLab {
+		from = gitlabBase + "/projects/" + url.PathEscape(r.Repo) + "/releases/permalink/latest"
+	}
+	resp, err := httpGet(ctx, from)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	defer resp.Body.Close()
+	if r.GitLab {
+		var release struct {
+			TagName string `json:"tag_name"`
+			Assets  struct {
+				Links []struct {
+					Name string `json:"name"`
+					URL  string `json:"direct_asset_url"`
+				} `json:"links"`
+			} `json:"assets"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+			return "", nil, fmt.Errorf("decode release: %w", err)
+		}
+		var assets []releaseAsset
+		for _, l := range release.Assets.Links {
+			assets = append(assets, releaseAsset{Name: l.Name, URL: l.URL})
+		}
+		return release.TagName, assets, nil
+	}
 	var release struct {
 		TagName string         `json:"tag_name"`
 		Assets  []releaseAsset `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return fmt.Errorf("decode release: %w", err)
+		return "", nil, fmt.Errorf("decode release: %w", err)
 	}
-	var asset *releaseAsset
-	for i := range release.Assets {
-		if ok, _ := path.Match(pattern, release.Assets[i].Name); ok {
-			asset = &release.Assets[i]
-			break
-		}
+	return release.TagName, release.Assets, nil
+}
+
+func (r *releaseInstall) run(ctx context.Context, logf func(string, ...any)) error {
+	pattern := r.Assets[osArch]
+	tag, assets, err := r.latest(ctx)
+	if err != nil {
+		return err
 	}
-	if asset == nil {
-		return fmt.Errorf("release %s of %s has no asset matching %q", release.TagName, r.Repo, pattern)
+	i := slices.IndexFunc(assets, func(a releaseAsset) bool {
+		ok, _ := path.Match(pattern, a.Name)
+		return ok
+	})
+	if i < 0 {
+		return fmt.Errorf("release %s of %s has no asset matching %q", tag, r.Repo, pattern)
 	}
-	logf("downloading %s (%s)", asset.Name, release.TagName)
+	asset := assets[i]
+	logf("downloading %s (%s)", asset.Name, tag)
 	body, err := httpGet(ctx, asset.URL)
 	if err != nil {
 		return err

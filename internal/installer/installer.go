@@ -61,6 +61,23 @@ var specs = map[string]spec{
 			},
 		},
 	},
+	"glab": {
+		Binary: "glab",
+		Since:  "1.124.0", // `glab auth login` sets git up without asking
+		Strategies: []strategy{
+			&releaseInstall{
+				Repo:        "gitlab-org/cli",
+				GitLab:      true,
+				InstallName: "glab",
+				Assets: map[string]string{
+					"linux/amd64":  "glab_*_linux_amd64.tar.gz",
+					"linux/arm64":  "glab_*_linux_arm64.tar.gz",
+					"darwin/amd64": "glab_*_darwin_amd64.tar.gz",
+					"darwin/arm64": "glab_*_darwin_arm64.tar.gz",
+				},
+			},
+		},
+	},
 	"claude": {
 		Binary: "claude",
 		Since:  "2.1.126", // `claude auth login` takes a pasted code

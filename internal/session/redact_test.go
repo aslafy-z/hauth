@@ -13,6 +13,8 @@ func TestRedactPatterns(t *testing.T) {
 		want string
 	}{
 		{"gh token", "token: ghp_" + strings.Repeat("A", 36) + " ok", "token: [REDACTED] ok"},
+		{"gh fine-grained token", "github_pat_" + strings.Repeat("A", 40), "[REDACTED]"},
+		{"gitlab token", "glpat-" + strings.Repeat("a", 20) + ".01.x", "[REDACTED]"},
 		{"gh oauth", "gho_" + strings.Repeat("x", 20), "[REDACTED]"},
 		{"anthropic", "key sk-ant-api03-abcdefghijkl", "key [REDACTED]"},
 		{"openai", "sk-" + strings.Repeat("b", 24), "[REDACTED]"},

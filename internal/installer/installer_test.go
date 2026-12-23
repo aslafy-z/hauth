@@ -50,6 +50,14 @@ func TestAssetPatterns(t *testing.T) {
 			"gh_2.98.0_windows_amd64.zip",
 			"gh_2.98.0_checksums.txt",
 		},
+		"gitlab-org/cli": {
+			"glab_1.141.0_linux_amd64.tar.gz",
+			"glab_1.141.0_linux_arm64.tar.gz",
+			"glab_1.141.0_linux_amd64.deb",
+			"glab_1.141.0_darwin_amd64.tar.gz",
+			"glab_1.141.0_darwin_arm64.tar.gz",
+			"checksums.txt",
+		},
 		"openai/codex": {
 			"codex-x86_64-unknown-linux-musl.tar.gz",
 			"codex-aarch64-unknown-linux-musl.tar.gz",
@@ -316,6 +324,36 @@ func TestReleaseInstallEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(got) != "gh-binary" {
+		t.Errorf("installed content = %q", got)
+	}
+}
+
+func TestReleaseInstallFromGitLab(t *testing.T) {
+	dir := withBinDir(t)
+	asset := makeTarGz(t, map[string]string{"bin/glab": "glab-binary"})
+	mux := http.NewServeMux()
+	var base string
+	mux.HandleFunc("/projects/{id}/releases/permalink/latest", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "gitlab-org/cli" || r.Header.Get("Authorization") != "" {
+			t.Errorf("asked for %s with %q", r.URL, r.Header.Get("Authorization"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.9.9", "assets": map[string]any{"links": []map[string]string{
+			{"name": "checksums.txt", "direct_asset_url": base + "/sums"},
+			{"name": "glab_9.9.9_linux_amd64.tar.gz", "direct_asset_url": base + "/glab.tar.gz"},
+		}}})
+	})
+	mux.HandleFunc("/glab.tar.gz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(asset) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	base = srv.URL
+	orig, origArch := gitlabBase, osArch
+	gitlabBase, osArch = srv.URL, "linux/amd64"
+	t.Setenv("GITHUB_TOKEN", "test-token")
+	t.Cleanup(func() { gitlabBase, osArch = orig, origArch })
+	if err := specs["glab"].Strategies[0].run(context.Background(), t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "glab")); string(got) != "glab-binary" {
 		t.Errorf("installed content = %q", got)
 	}
 }
