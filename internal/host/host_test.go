@@ -131,6 +131,23 @@ func TestDoctorDisk(t *testing.T) {
 	}
 }
 
+func TestDoctorUserRanges(t *testing.T) {
+	t.Setenv("USER", "agent")
+	h, _ := newHost(t, &machine{}, 1000)
+	h.cfg.Root = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(h.cfg.Root, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]bool{"": false, "agents:1:2\n": false, "agent:100000:65536\n": true, "1000:100000:65536\n": true} {
+		if err := os.WriteFile(filepath.Join(h.cfg.Root, "etc/subuid"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.mapsUsers(); got != want {
+			t.Errorf("%q: %v", content, got)
+		}
+	}
+}
+
 func TestDoctorAsRoot(t *testing.T) {
 	h, _ := newHost(t, &machine{}, 0)
 	if got := h.Doctor(context.Background()); len(got) != 1 || !strings.Contains(got[0].Fix, "sudo -iu") {

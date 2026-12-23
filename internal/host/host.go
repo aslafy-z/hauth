@@ -93,7 +93,10 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 	if err := os.MkdirAll(filepath.Dir(h.unitPath()), 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(h.unitPath(), []byte(remote.AgentUnit(h.cfg.Home, h.cfg.Self, owner)), 0o644); err != nil {
+	if err := common.WriteFile(h.unitPath(), []byte(remote.AgentUnit(h.cfg.Home, h.cfg.Self, owner)), 0o644); err != nil {
+		return nil, err
+	}
+	if err := h.cfg.Remotes.Refresh(ctx); err != nil {
 		return nil, err
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", agentUnit}, {"restart", agentUnit}} {
@@ -211,6 +214,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	}
 	if err := h.cfg.Remotes.Podman(); err != nil {
 		add(Warn, "sandboxes", err.Error(), "")
+	} else if !h.mapsUsers() {
+		add(Fail, "sandboxes", "Podman has no user IDs to give to containers",
+			fmt.Sprintf("sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 %s && podman system migrate", h.user()))
 	} else if err := h.cfg.Remotes.MicroVM(); err != nil {
 		add(OK, "sandboxes", "containers; "+err.Error(), "")
 	} else {
@@ -290,6 +296,26 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 		return []Check{{Warn, name, "the login ends on " + st.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth login " + name}}
 	}
 	return []Check{{OK, name, "signed in", ""}}
+}
+
+// mapsUsers reports whether this user has the ranges rootless Podman needs.
+// Hosts that keep them elsewhere than in files get the benefit of the doubt.
+func (h *Host) mapsUsers() bool {
+	for _, file := range []string{"/etc/subuid", "/etc/subgid"} {
+		data, err := os.ReadFile(filepath.Join(h.cfg.Root, file))
+		if err != nil {
+			continue
+		}
+		found := false
+		for line := range strings.Lines(string(data)) {
+			who, _, _ := strings.Cut(line, ":")
+			found = found || who == h.user() || who == strconv.Itoa(h.cfg.UID)
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // disk warns before the sandboxes' image, builds and clones fill it.

@@ -307,7 +307,8 @@ func AgentUnit(home, self, owner string) string {
 	}
 	fmt.Fprintf(&b, "ExecStart=%s agent\nRestart=always\nRestartSec=5\nUMask=0022\n", quoteArg(self))
 	// An open terminal ignores the stop signal and would hold up a restart.
-	b.WriteString("KillMode=mixed\nTimeoutStopSec=15\n\n")
+	// A clone killed for memory must not take the page down with it.
+	b.WriteString("KillMode=mixed\nTimeoutStopSec=15\nOOMPolicy=continue\n\n")
 	b.WriteString("[Install]\nWantedBy=default.target\n")
 	return b.String()
 }

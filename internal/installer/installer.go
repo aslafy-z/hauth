@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -223,6 +224,9 @@ func (s spec) recent(path string) bool {
 	if err == nil {
 		version = versionNumber.FindString(string(out))
 	}
+	if damaged(info, err) {
+		return false
+	}
 	ok := version == "" || !older(version, s.Since)
 	keep := time.Minute
 	if ok && version != "" {
@@ -230,6 +234,20 @@ func (s spec) recent(path string) bool {
 	}
 	recentCache.Store(key, verdict{ok, time.Now().Add(keep)})
 	return ok
+}
+
+// damaged reports whether a download was cut short: installing again is then
+// the only way out.
+func damaged(info os.FileInfo, err error) bool {
+	if info.Size() == 0 || errors.Is(err, syscall.ENOEXEC) {
+		return true
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && slices.Contains([]syscall.Signal{syscall.SIGSEGV, syscall.SIGBUS, syscall.SIGILL}, status.Signal())
 }
 
 // older compares dotted version numbers.

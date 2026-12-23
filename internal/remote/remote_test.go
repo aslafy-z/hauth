@@ -265,6 +265,54 @@ func TestListMapsStates(t *testing.T) {
 	}
 }
 
+func TestRefreshFollowsTheBinary(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: mkdir(t, home, "web"), Place: PlaceContainer}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(m.unitDir(), unitName(id))
+	then := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, then, then); err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Self = "/opt/hauth"
+	if err := m.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	unit, _ := os.ReadFile(path)
+	info, _ := os.Stat(path)
+	if !strings.Contains(string(unit), `"/opt/hauth" remote ensure`) || !info.ModTime().Equal(then) {
+		t.Errorf("changed at %v:\n%s", info.ModTime(), unit)
+	}
+	s, _ := parseSpec(string(unit))
+	for source, want := range map[string]bool{"/opt/hauth": true, "/usr/local/bin/hauth": false} {
+		m.cfg.Runner = func(context.Context, string, ...string) (string, string, int, error) {
+			return s.sum() + " " + source + "\n", "", 0, nil
+		}
+		if got := m.hasContainer(ctx, s); got != want {
+			t.Errorf("container with %s: %v", source, got)
+		}
+	}
+}
+
+func TestOldImagesGo(t *testing.T) {
+	m, _, _ := newTest(t)
+	m.cfg.Runner = func(context.Context, string, ...string) (string, string, int, error) {
+		return defaultImage() + "\nlocalhost/hauth-sandbox:old\nlocalhost/hauth-sandbox-mine:1\n", "", 0, nil
+	}
+	var calls []string
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	m.removeOldImages(context.Background())
+	if len(calls) != 1 || calls[0] != "image rm localhost/hauth-sandbox:old" {
+		t.Errorf("%q", calls)
+	}
+}
+
 func TestStoppedStaysStopped(t *testing.T) {
 	m, f, home := newTest(t)
 	ctx := context.Background()
@@ -812,7 +860,7 @@ func TestEnsureContainer(t *testing.T) {
 			return "", "no such container", 125, nil
 		}
 		if name == "podman" {
-			return label + "\n", "", 0, nil
+			return label + " " + m.cfg.Self + "\n", "", 0, nil
 		}
 		return f.run(ctx, name, args...)
 	}
@@ -1030,7 +1078,7 @@ func TestEnsureContainerSkipsTheImage(t *testing.T) {
 	}
 	m.cfg.Runner = func(ctx context.Context, name string, args ...string) (string, string, int, error) {
 		if name == "podman" {
-			return s.sum(), "", 0, nil
+			return s.sum() + " " + m.cfg.Self, "", 0, nil
 		}
 		return f.run(ctx, name, args...)
 	}

@@ -110,3 +110,24 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 		t.Errorf("ran %q", data)
 	}
 }
+
+func TestSetupsEndCleanly(t *testing.T) {
+	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	done := filepath.Join(t.TempDir(), "done")
+	m := adapter.Method{ID: "create", Grace: 5 * time.Second,
+		Argv: []string{"sh", "-c", "trap 'sleep .3; touch " + done + "; exit 1' TERM; echo ready; while :; do sleep .05; done"}}
+	id, err := a.startTool(t.Context(), "claude-x", m, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		if strings.Contains(string(a.sessions[id].Ring()), "ready") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	a.endSetups()
+	if _, err := os.Stat(done); err != nil {
+		t.Error("the setup had no time to put things back")
+	}
+}
