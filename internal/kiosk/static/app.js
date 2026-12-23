@@ -274,15 +274,27 @@ function toastError(err, where) {
   setTimeout(() => n.remove(), 9000);
 }
 
+// follow opens the sheet of a command whose session started, unless the person
+// went elsewhere meanwhile.
+function follow(h) {
+  const from = [state.selected, state.remote].join();
+  return () => {
+    if ([state.selected, state.remote].join() !== from) { render(); return false; }
+    state.remote = null;
+    state.selected = h.name;
+    renderSheet();
+    return true;
+  };
+}
+
 function startLogin(h, methodID, host) {
+  const show = follow(h);
   return api(`/api/harness/${h.name}/login`, { method: methodID, host }).then((r) => {
     putSession(h.name, {
       id: r.session_id, state: "running", input: methodInput(h, methodID),
       site: h.default_host && siteHost(h.name, host), method: methodID,
     });
-    state.remote = null;
-    state.selected = h.name;
-    renderSheet();
+    show();
     // Backfill from HarnessView in case early events raced the stream.
     setTimeout(refreshSoon, 900);
   });
@@ -301,12 +313,10 @@ function methodInput(h, id) {
 
 // install gets a command. then is the sign-in it is for, { host, method }.
 function install(h, then) {
+  const show = follow(h);
   return api(`/api/harness/${h.name}/install`).then((r) => {
     putSession(h.name, { id: r.session_id, state: "running", install: true, input: "none", then });
-    state.remote = null;
-    state.selected = h.name;
-    renderSheet();
-    toggleTerm(true);
+    if (show()) toggleTerm(true);
   });
 }
 
@@ -806,16 +816,24 @@ function putSession(slot, s) {
   return (state.sessions[slot] = s);
 }
 
-// session is the one an event is about, or nothing when that one is past. One
-// started on another page is new here: the next refresh says what it is.
+// endedElsewhere is for a session that began and ended without this page: the
+// one it still shows as running, if any, was over before.
+function endedElsewhere(slot, id) {
+  const s = state.sessions[slot];
+  if (s && s.state === "running") dropSession(slot);
+  past.add(id);
+}
+
+// session is the one an event is about, or nothing when that one is past. For
+// one this page has not seen, started on another page or just over, the next
+// refresh says what it is.
 function session(ev) {
   if (past.has(ev.session_id)) return undefined;
   const s = state.sessions[ev.harness];
   if (s && s.id === ev.session_id) return s;
   refreshSoon();
   refreshRemotes();
-  // The end of a session never seen here is older news than one that runs.
-  if (s && s.state === "running" && ev.state && ev.state !== "running") return undefined;
+  if (s && s.state === "running") return undefined;
   return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
@@ -917,6 +935,8 @@ function seedSessions() {
         s.state = h.session_state;
         if (s.state === "succeeded") delete autoChecked[h.name];
       }
+    } else {
+      endedElsewhere(h.name, h.session_id);
     }
   }
 }

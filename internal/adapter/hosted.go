@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,18 +36,30 @@ type HostStatus struct {
 	Valid   Validity
 }
 
-// RenewOthers gives the logins to other servers than host a fresh token before
-// a sign-in to host. The CLI reads its file when the sign-in starts and writes
-// it back at the end: a token that works once and was renewed in between would
-// be lost.
+// Renewer is implemented by Hosted adapters whose CLI replaces tokens that
+// work once. Such a CLI reads its file when a sign-in starts and writes it back
+// at the end: a token renewed in between would be lost.
+type Renewer interface {
+	// RenewOthers gives the logins to other servers than host a fresh token.
+	RenewOthers(ctx context.Context, host string)
+}
+
+// RenewOthers prepares a sign-in to host. It does not wait long for servers
+// that are slow to answer.
 func RenewOthers(ctx context.Context, a Adapter, host string) {
-	h, ok := a.(Hosted)
-	if !ok || a.Refresh() != RefreshRotating || !slices.ContainsFunc(h.Hosts(), func(x string) bool { return x != host }) {
+	r, ok := a.(Renewer)
+	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	_, _ = a.Probe(ctx, false)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.RenewOthers(context.WithoutCancel(ctx), host)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)

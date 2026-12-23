@@ -438,6 +438,12 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
+	if _, ok := ad.(adapter.Hosted); ok && src == adapter.SourceStore {
+		// The stored file may have logins to servers this machine never saw.
+		if err := a.ownCredentials(ctx, ad); err != nil {
+			return err
+		}
+	}
 	if err := ad.Logout(ctx, src); err != nil {
 		return err
 	}
@@ -460,6 +466,9 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	if !ok || !slices.Contains(h.Hosts(), host) {
 		return fmt.Errorf("%s is not signed in to %s", harness, host)
 	}
+	if len(h.Hosts()) == 1 {
+		return a.Logout(ctx, harness)
+	}
 	src, _ := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
@@ -468,9 +477,6 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		if err := a.ownCredentials(ctx, ad); err != nil {
 			return err
 		}
-	}
-	if len(h.Hosts()) == 1 {
-		return a.Logout(ctx, harness)
 	}
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err

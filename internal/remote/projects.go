@@ -173,7 +173,12 @@ func (m *Manager) ask(ctx context.Context, s Site, bin, query string) (string, e
 		return "", errors.New("no answer")
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(ctx, common.PerHost)
+	if ctx.Err() != nil {
+		return "", errors.New("no answer")
+	}
+	// Not stopped when the page that asked goes away: the CLI may be about to
+	// write a token that works once.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), common.PerHost)
 	defer cancel()
 	argv := []string{bin, "api", "--hostname", s.Host, query}
 	if s.CLI == "glab" {

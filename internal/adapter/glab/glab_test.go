@@ -192,3 +192,24 @@ func TestEnvHost(t *testing.T) {
 	t.Setenv("GITLAB_HOST", "http://git.example.com")
 	check("")
 }
+
+// The sign-in to one server first renews the logins to the others, even when
+// the page that asked is gone.
+func TestRenewOthers(t *testing.T) {
+	cfg := testCfg(t)
+	write(t, filepath.Join(cfg.Home, configPath), "hosts:\n    a.example.com:\n        token: x\n    b.example.com:\n        token: x\n    c.example.com:\n        token: x\n")
+	var asked []string
+	cfg.Runner = func(ctx context.Context, _ string, args ...string) (string, string, int, error) {
+		if ctx.Err() != nil {
+			t.Error("stopped with the page")
+		}
+		asked = append(asked, args[len(args)-1])
+		return "", "", 0, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	adapter.RenewOthers(ctx, New(cfg), "b.example.com")
+	if strings.Join(asked, " ") != "a.example.com c.example.com" {
+		t.Errorf("asked %q", asked)
+	}
+}

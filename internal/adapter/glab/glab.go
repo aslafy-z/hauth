@@ -162,6 +162,17 @@ func (g *glabAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, er
 	return st, nil
 }
 
+// RenewOthers asks for the state of each login, which renews it when needed.
+func (g *glabAdapter) RenewOthers(ctx context.Context, host string) {
+	var others []adapter.HostStatus
+	for _, h := range g.Hosts() {
+		if h != host {
+			others = append(others, adapter.HostStatus{Host: h})
+		}
+	}
+	g.cfg.CheckHosts(ctx, g.Name(), others, statusAcctRe)
+}
+
 func (g *glabAdapter) LogoutHost(ctx context.Context, host string) error {
 	return g.cfg.LogoutHost(ctx, "glab", host)
 }

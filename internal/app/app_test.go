@@ -152,6 +152,9 @@ func TestLogoutHostLeavesOthersCredentials(t *testing.T) {
 	if err := two.LogoutHost(ctx, "glab", "gitlab.com"); err == nil || !strings.Contains(err.Error(), "owned by one") {
 		t.Errorf("LogoutHost: %v", err)
 	}
+	if err := two.Logout(ctx, "glab"); err == nil {
+		t.Error("Logout went through")
+	}
 	if _, _, _, err := st.Get(ctx, "me", "glab"); err != nil {
 		t.Errorf("the store: %v", err)
 	}

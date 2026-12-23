@@ -62,7 +62,7 @@ function seedRemoteSessions() {
     // else says why it is missing.
     const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
     if (past.has(v.id)) continue;
-    if (!s && failed || (!s || s.id !== v.id) && v.state === "running") {
+    if ((!s || s.id !== v.id) && (v.state === "running" || failed)) {
       putSession(id, {
         id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
         url: v.url, code: v.code, prompt: v.prompt,
@@ -77,13 +77,15 @@ function seedRemoteSessions() {
       s.code ||= v.code;
       s.prompt ||= v.prompt;
       if (s.state === "running") s.state = v.state;
+    } else {
+      endedElsewhere(id, v.id);
     }
   }
   // A setup that ended leaves the list, unless it is the last word of its
   // agent, and a failure at that, or is on screen.
   for (const [id, s] of Object.entries(state.sessions)) {
     const v = state.remotes.sessions?.[id];
-    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) dropSession(id);
+    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) delete state.sessions[id];
   }
 }
 

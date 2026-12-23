@@ -172,7 +172,12 @@ func (c Config) checkHost(ctx context.Context, cli string, h *adapter.HostStatus
 		return
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(ctx, PerHost)
+	if ctx.Err() != nil {
+		return
+	}
+	// Not stopped when the page that asked goes away: the CLI may be about to
+	// write a token that works once.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PerHost)
 	defer cancel()
 	stdout, stderr, code, err := c.Run(ctx, cli, "auth", "status", "--hostname", h.Host)
 	switch {
