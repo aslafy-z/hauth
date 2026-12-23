@@ -14,10 +14,13 @@ What hauth protects, what it deliberately does not, and where the trust boundari
 
 The kiosk binds `127.0.0.1` only and refuses configuration to a non-loopback address. It has no authentication of its own. The front door (Coder `coder_app` with `share = "owner"`, an SSH tunnel, Tailscale serve) is the authentication layer, and the deployment docs say so explicitly.
 
+With `--owner`, requests that come through `tailscale serve` must carry that login. Tailscale sets the header itself and replaces any sent by the client. Tagged devices and Funnel visitors have none and are refused. Requests from the host's own Tailscale address are refused too, because Tailscale gives them the login of the host's owner and a sandbox on the host can reach that address. This last check has unit tests but was not exercised against a real Tailscale network.
+
 Consequences:
 
 - Any process inside the workspace running as any user that can reach loopback can drive the kiosk. In practice workspace pods are single-user; a co-resident malicious process already has the user's files, including the credential caches themselves, so the kiosk adds no privilege.
-- Browser requests are held to a same-origin policy: an `Origin` header must match the request's `Host` (or be loopback, or listed in `HAUTH_ALLOWED_ORIGINS` for fronts that serve the page from a different host). This stops cross-origin requests from a hostile tab reaching the forwarded port without requiring the fronting hostname to be configured. Requests without an `Origin` pass; the fronting proxy is the authentication boundary. Residual risk: DNS rebinding against a locally forwarded port pairs a matching Origin and Host; modern browsers' local-network access protections mitigate this, and the fronting proxy is unaffected by it.
+- Browser requests are held to a same-origin policy: an `Origin` header must match the request's `Host`, port included, or be listed in `HAUTH_ALLOWED_ORIGINS` for fronts that serve the page from a different host. Other ports of localhost are refused because a tunnel may show there what an agent serves. The page cannot be framed by other sites, and request bodies must be JSON.
+- DNS rebinding pairs a matching Origin and Host. `hauth setup` closes it: with an owner, a non-loopback Host needs the owner's login; without one, only loopback and allowed hosts are served (`HAUTH_LOCAL_ONLY`). `hauth agent` started without either, as in a Coder workspace, accepts any Host for logins, but starting or entering agents still takes a loopback or allowed one.
 
 ### Store contents
 
@@ -33,6 +36,28 @@ Bundles are plaintext files, `0600` inside `0700` directories, owned by the work
 
 hauth runs the CLIs as the workspace user, exactly as the user would in a shell. A malicious CLI update can already read every file the user can; hauth grants it no additional privilege. The pty sessions add no capability the user's own terminal lacks.
 
+## Agents and their sandboxes
+
+An agent is assumed hostile as soon as it reads something hostile: a prompt injection in an issue or a dependency is enough. What it can then do depends on where it runs.
+
+**On the host**: everything the user can, including reading every credential and starting other agents. `ask` relies on the vendor's prompts and on the person reading them.
+
+**In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach.
+
+- The project folder is writable. Whatever a person later runs from it on the host (`npm install`, git hooks, an editor's tasks) runs with their rights. hauth itself never runs git in a folder that a sandbox holds: it clones next to it and moves the result into place.
+- The shared home means shared logins: one compromised sandbox can use, or replace, the Claude and GitHub logins of all of them, and plant files that the others run. Sign the sandboxes in to GitHub with an account or token limited to what they need.
+- The network is open: the agent can send out what it can read, and reach the machines the server can reach. Filter on the server's network if that matters.
+- A kernel flaw ends the isolation. SELinux confinement is off for these containers, since the project keeps its own label.
+- A sandboxed agent's folder may not contain another agent's folder or be inside one: the outer agent could swap the inner folder for a link to any place of the host.
+
+**In a micro-VM**: the same, with its own kernel between the agent and the host's. Experimental.
+
+**In a cluster**: a non-root pod without a service account token, with its own volume and login. Network access is what the namespace's policies allow; hauth adds none. Its image runs `sudo`, so clusters that forbid privilege escalation need another one.
+
+Agents' output is stripped of terminal control sequences before hauth prints it.
+
+Accepting a project's own hooks and settings, Claude's consent to skip permissions, and its question about Remote Control are always left to the person.
+
 ## Externally managed credentials
 
 Credentials that arrive via env vars (`GH_TOKEN` from platform external auth, mounted secrets) are detected and reported, never stored, synced, or revoked by hauth. This is a deliberate do-no-harm rule: the tool refuses to manage material it did not create.
@@ -40,5 +65,5 @@ Credentials that arrive via env vars (`GH_TOKEN` from platform external auth, mo
 ## Non-goals
 
 - Protecting against a hostile workspace platform (the platform terminates TLS and owns the pod).
-- Multi-user isolation inside one workspace.
+- Multi-user isolation inside one workspace or server: one hauth serves one person.
 - Secrecy of bundle metadata (file names, sizes, timestamps) from cluster operators.

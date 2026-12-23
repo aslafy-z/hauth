@@ -1,0 +1,101 @@
+# A server for your agents
+
+Put hauth on a server you own, and drive Claude Code, Codex or opencode on it from your phone or any browser, through the vendors' own apps. hauth starts their official remote control servers, keeps them running, isolates them if you want, and gives you one page to sign in and manage them.
+
+There is no database and nothing else to deploy: one binary, and systemd user services that you can read with `systemctl --user cat 'hauth-*'`.
+
+## Install
+
+On a fresh Debian, Ubuntu, Fedora or Arch server, as root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sudo sh -s -- --as agent --podman --owner you@example.com
+```
+
+This installs the binary, creates the user `agent`, installs Podman for sandboxes, and starts the page at boot. `--owner` is your Tailscale login; leave it out if you do not use Tailscale. The same command runs unattended: [deploy/cloud-init.yaml](../deploy/cloud-init.yaml) is ready to paste as user data.
+
+On a machine you already use, without root:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
+```
+
+`hauth doctor` checks the host and says how to fix what is wrong. Running the installer again updates hauth.
+
+## Open the page
+
+It only listens on `127.0.0.1:43117`.
+
+- **SSH**: `ssh -L 43117:127.0.0.1:43117 agent@server`, then <http://localhost:43117>.
+- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in. Without an owner, hauth refuses these requests.
+
+Do not put it behind a public reverse proxy: whoever opens the page can run commands on the server.
+
+## Start an agent
+
+<img src="screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="600" />
+
+Pick a project: a folder of the server, one of your GitHub repositories (sign in to GitHub first), any `https://` repository, or a new name, which creates the folder. Then choose where the agent runs and what it may do. From a terminal:
+
+```sh
+hauth remote add claude https://github.com/you/shop --in container --access full
+hauth remote list
+```
+
+The first start in a sandbox builds its image, which takes a few minutes. Then sign in from the page, answer Claude's one-time question about Remote Control, and the project shows up in the Claude app and on claude.ai/code. Claude needs a claude.ai subscription for this; API keys do not work.
+
+| | Claude Code | Codex | opencode |
+|---|---|---|---|
+| Serves | one project per agent | the whole host | the whole host |
+| Phone side | Claude app, claude.ai/code | ChatGPT app, by pairing code | its own web page, at the address you give with `--url` |
+| Sandboxes | yes | not yet | not yet |
+
+### Where it runs
+
+| Place | What it can reach | Needs |
+|---|---|---|
+| `host` | everything your user can | nothing |
+| `container` | its project folder and the internet | rootless Podman |
+| `microvm` (experimental) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
+| `kubernetes` (experimental) | its own clone in a pod of your cluster, with no access to the cluster's API | `kubectl` on this host |
+
+All sandboxes of a server share one home directory, so you sign in once for all of them. It is separate from your own: a sandboxed agent sees neither your SSH keys nor the logins of the host. Each cluster agent has its own home and login.
+
+### What it may do
+
+- `ask`: Claude asks on your phone before each sensitive action.
+- `full`: it never asks. In a sandbox this risks the project, the sandboxes' shared logins and whatever those give access to. On the host it risks everything your user can touch.
+
+### In a cluster
+
+```sh
+hauth remote add claude https://github.com/you/shop --in kubernetes --context my-cluster --namespace agents --access full
+```
+
+The context is always explicit; hauth never uses the current one. The agent is a StatefulSet with one volume and keeps running when this host is off. `--runtime-class` selects gVisor or Kata where the cluster has them. Removing the agent deletes its volume, with the clone and any work not pushed.
+
+## Day to day
+
+```sh
+hauth remote list              # state and last output
+hauth remote logs <id>
+hauth remote shell <id>        # a terminal in the sandbox
+hauth remote restart <id>
+hauth remote remove <id>       # the project folder stays
+```
+
+An agent whose server ends is started again after 90 seconds, and right after a sign-in. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
+
+To move an agent to another place, or change what it may do, add it again with the new options.
+
+## Uninstall
+
+Remove the agents with `hauth remote remove <id>`, then as the same user:
+
+```sh
+systemctl --user disable --now hauth
+rm ~/.config/systemd/user/hauth.service
+rm -rf ~/.local/share/hauth ~/.local/state/hauth
+```
+
+`~/.local/share/hauth/sandbox` holds the sandboxes' logins.
