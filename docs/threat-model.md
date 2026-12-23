@@ -14,13 +14,15 @@ What hauth protects, what it deliberately does not, and where the trust boundari
 
 The kiosk binds `127.0.0.1` only and refuses configuration to a non-loopback address. It has no authentication of its own. The front door (Coder `coder_app` with `share = "owner"`, an SSH tunnel, Tailscale serve) is the authentication layer, and the deployment docs say so explicitly.
 
-With `--owner`, requests that come through `tailscale serve` must carry that login. Tailscale sets the header itself and replaces any sent by the client. Tagged devices and Funnel visitors have none and are refused. Requests from the host's own Tailscale address are refused too, because Tailscale gives them the login of the host's owner and a sandbox on the host can reach that address. This last check has unit tests but was not exercised against a real Tailscale network.
+With `--owner`, requests that come through `tailscale serve` must carry that login. Tailscale sets the header itself and replaces any sent by the client. It is only believed under a `.ts.net` name or an allowed host, since a page that reaches the port by another way could send any header. Tagged devices and Funnel visitors have none and are refused. Requests from the host's own Tailscale address are refused too, because Tailscale gives them the login of the host's owner and a sandbox on the host can reach that address. These checks have unit tests but were not exercised against a real Tailscale network.
+
+Tailscale names the owner of the device a request leaves from, not the program. On a server that joined the tailnet as you, a sandboxed agent can therefore open the hauth page of your *other* servers as you. Give servers that run agents a [tag](https://tailscale.com/kb/1068/tags): a tagged device has no user, and visitors are still recognized. `hauth doctor` warns about untagged servers.
 
 Consequences:
 
 - Any process inside the workspace running as any user that can reach loopback can drive the kiosk. In practice workspace pods are single-user; a co-resident malicious process already has the user's files, including the credential caches themselves, so the kiosk adds no privilege.
 - Browser requests are held to a same-origin policy: an `Origin` header must match the request's `Host`, port included, or be listed in `HAUTH_ALLOWED_ORIGINS` for fronts that serve the page from a different host. Other ports of localhost are refused because a tunnel may show there what an agent serves. The page cannot be framed by other sites, and request bodies must be JSON.
-- DNS rebinding pairs a matching Origin and Host. `hauth setup` closes it: with an owner, a non-loopback Host needs the owner's login; without one, only loopback and allowed hosts are served (`HAUTH_LOCAL_ONLY`). `hauth agent` started without either, as in a Coder workspace, accepts any Host for logins, but starting or entering agents still takes a loopback or allowed one.
+- DNS rebinding pairs a matching Origin and Host. `hauth setup` closes it: with an owner, only loopback, `.ts.net` and allowed hosts are served; without one, only loopback and allowed hosts are served (`HAUTH_LOCAL_ONLY`). `hauth agent` started without either, as in a Coder workspace, accepts any Host for logins, but starting an agent, listing projects or typing into an agent's terminal still takes a loopback or allowed one.
 
 ### Store contents
 

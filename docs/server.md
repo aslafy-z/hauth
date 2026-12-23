@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 It only listens on `127.0.0.1:43117`.
 
 - **SSH**: `ssh -L 43117:127.0.0.1:43117 agent@server`, then <http://localhost:43117>.
-- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in. Without an owner, hauth refuses these requests.
+- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests. Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
 
 Do not put it behind a public reverse proxy: whoever opens the page can run commands on the server.
 
@@ -82,7 +82,7 @@ hauth remote list              # state and last output
 hauth remote logs <id>
 hauth remote shell <id>        # a terminal in the sandbox
 hauth remote restart <id>
-hauth remote remove <id>       # the project folder stays
+hauth remote remove <id>       # the project folder stays; --force if its container or cluster is gone
 ```
 
 An agent whose server ends is started again after 90 seconds, and right after a sign-in. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
