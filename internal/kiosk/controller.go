@@ -42,6 +42,9 @@ type Controller interface {
 	// sandbox), sessionID names the session that shows its progress.
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
 	RestartRemote(ctx context.Context, id string) error
+	// StopRemote stops a remote until StartRemote, also across reboots.
+	StopRemote(ctx context.Context, id string) error
+	StartRemote(ctx context.Context, id string) error
 	RemoveRemote(ctx context.Context, id string) error
 	// AllowRemote answers yes to Claude's one-time question about Remote
 	// Control. It is there for when the answer hauth gives by itself failed.
@@ -49,7 +52,7 @@ type Controller interface {
 	// RemoteSession opens a session for a remote: "connect" is the
 	// vendor's pairing or first-run confirmation, "login" the sign-in of its
 	// CLI in a container, "site" the one to a GitHub or a GitLab, "shell" a
-	// terminal inside it. Sessions of a remote carry its id where login
+	// terminal inside it, "retry" runs a setup that failed again. Sessions of a remote carry its id where login
 	// sessions carry the harness name.
 	RemoteSession(ctx context.Context, id, kind string, to remote.SignIn) (sessionID string, err error)
 	Attach(sessionID string) (AttachedSession, bool)
@@ -137,6 +140,8 @@ type SessionView struct {
 	URL    string `json:"url,omitempty"`
 	Code   string `json:"code,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
+	// Error is why a setup failed.
+	Error string `json:"error,omitempty"`
 }
 
 // ProjectsView is what the project picker shows.

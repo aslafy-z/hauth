@@ -635,12 +635,21 @@ function renderFlow(h, s) {
     const terminal = s.tool === "connect" || s.tool === "shell";
     const what = terminal ? "It stopped with an error." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
     if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
-    else sheetBody.append(el("div", "outcome bad", state.termOpen ? what : `${what} Show details to see why.`));
+    else sheetBody.append(el("div", "outcome bad", s.error ? `${what.replace(/\.$/, "")}: ${s.error}` : state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");
     // A server run by others may not offer the sign-in with a code.
     const canToken = s.site && s.method !== "token" && s.state === "failed";
+    const again = s.tool === "create" && s.state === "failed";
+    if (again) {
+      done.append(actionBtn("Try again", "primary wide", async () => {
+        const res = await api(`/api/remotes/${h.name}/session/retry`);
+        putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title });
+        closeTerm();
+        renderOpen();
+      }));
+    }
     if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
-    done.append(actionBtn("Back", canToken ? "wide" : "primary wide", async () => {
+    done.append(actionBtn("Back", canToken || again ? "wide" : "primary wide", async () => {
       if (s.tool === "create") markRead(s.id);
       dropSession(h.name);
       closeTerm();

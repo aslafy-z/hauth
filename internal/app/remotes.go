@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -52,6 +53,9 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		sv := kiosk.SessionView{ID: id, Method: s.Method().ID, Input: s.Method().Input.String(), CLI: s.Method().CLI, Site: s.Method().Site, State: string(state)}
 		if art := a.artifacts[slot]; art != nil {
 			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
+		}
+		if sv.Method == "create" && state == session.StateFailed {
+			sv.Error = lastWords(s.Ring())
 		}
 		v.Sessions[slot] = sv
 	}
@@ -152,6 +156,31 @@ func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.Stat
 	})
 }
 
+// prepareAgain runs a setup that failed once more, with the same settings.
+func (a *App) prepareAgain(ctx context.Context, id string) (string, error) {
+	a.mu.Lock()
+	s := a.sessions[a.byHarness[id]]
+	a.mu.Unlock()
+	if s == nil || s.Method().ID != "create" {
+		return "", errors.New("start this agent from its project again")
+	}
+	return a.startTool(ctx, id, s.Method(), func(session.State) { a.remotesChanged() })
+}
+
+// lastWords is what a command said last, without the marks of an error.
+func lastWords(output []byte) string {
+	last := ""
+	for line := range strings.Lines(string(output)) {
+		if line = strings.TrimSpace(session.StripANSI(line)); line != "" {
+			last = strings.TrimPrefix(line, "error: ")
+		}
+	}
+	if r := []rune(last); len(r) > 300 {
+		last = string(r[:300]) + "…"
+	}
+	return last
+}
+
 // RestartRemote implements kiosk.Controller.
 func (a *App) RestartRemote(ctx context.Context, id string) error {
 	if a.cfg.Remotes == nil {
@@ -161,6 +190,28 @@ func (a *App) RestartRemote(ctx context.Context, id string) error {
 	ctx, cancel := detached(ctx)
 	defer cancel()
 	return a.cfg.Remotes.Restart(ctx, id)
+}
+
+// StopRemote implements kiosk.Controller.
+func (a *App) StopRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return a.cfg.Remotes.Stop(ctx, id)
+}
+
+// StartRemote implements kiosk.Controller.
+func (a *App) StartRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return a.cfg.Remotes.Start(ctx, id)
 }
 
 // RemoveRemote implements kiosk.Controller.
@@ -266,6 +317,8 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 		err error
 	)
 	switch kind {
+	case "retry":
+		return a.prepareAgain(ctx, id)
 	case "connect":
 		m, err = a.cfg.Remotes.Connect(id)
 	case "login":

@@ -231,6 +231,10 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			}
 			continue
 		}
+		if r.State == remote.StateStopped {
+			add(OK, "remote "+r.ID, "stopped; to start it: hauth remote start "+r.ID, "")
+			continue
+		}
 		if r.NeedsLogin {
 			add(Fail, "remote "+r.ID, "waiting for a sign-in", "sign in from the kiosk, or: hauth remote login "+r.ID)
 			continue

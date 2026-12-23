@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,5 +73,40 @@ func TestClaudeIsAnsweredOnce(t *testing.T) {
 	a.answerClaude(second)
 	if !second[0].AsksConsent || second[0].Starting {
 		t.Errorf("answered again right after a failure: %+v", second[0])
+	}
+}
+
+func TestLastWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "",
+		"cloning\r\n\x1b[31merror: no access\x1b[0m\r\n\r\n": "no access",
+		strings.Repeat("é", 400):                             strings.Repeat("é", 300) + "…",
+	} {
+		if got := lastWords([]byte(in)); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
+func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
+	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Remotes: remote.New(remote.Config{Home: t.TempDir()})})
+	if _, err := a.RemoteSession(t.Context(), "claude-x", "retry", remote.SignIn{}); err == nil {
+		t.Error("nothing was set up")
+	}
+	count := filepath.Join(t.TempDir(), "runs")
+	m := adapter.Method{ID: "create", Argv: []string{"sh", "-c", "echo run >>" + count + "; echo error: no network; exit 1"}}
+	for range 2 {
+		id, err := a.startTool(t.Context(), "claude-x", m, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-a.sessions[id].Done()
+		if id, err = a.RemoteSession(t.Context(), "claude-x", "retry", remote.SignIn{}); err != nil {
+			t.Fatal(err)
+		}
+		<-a.sessions[id].Done()
+	}
+	if data, _ := os.ReadFile(count); strings.Count(string(data), "run") != 4 {
+		t.Errorf("ran %q", data)
 	}
 }

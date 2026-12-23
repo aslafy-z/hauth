@@ -219,6 +219,12 @@ func (m *Manager) undeploy(ctx context.Context, s Spec) error {
 	return m.stream(ctx, io.Discard, "", argv[0], argv[1:]...)
 }
 
+// scale stops the pod, or lets it run again. Its volume stays.
+func (m *Manager) scale(ctx context.Context, s Spec, pods int) error {
+	argv := s.kubectl("scale", "statefulset/"+containerName(s.ID()), fmt.Sprintf("--replicas=%d", pods))
+	return m.stream(ctx, io.Discard, "", argv[0], argv[1:]...)
+}
+
 // restartPod makes the cluster start the pod afresh.
 func (m *Manager) restartPod(ctx context.Context, s Spec) error {
 	argv := s.kubectl("delete", "pod", s.pod(), "--ignore-not-found", "--wait=false")

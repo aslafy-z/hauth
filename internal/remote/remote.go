@@ -38,7 +38,7 @@ const (
 	StateRunning  State = "running"
 	StateRetrying State = "retrying" // it exited, systemd will start it again
 	StateFailed   State = "failed"
-	StateStopped  State = "stopped"
+	StateStopped  State = "stopped" // its owner stopped it; it stays so after a reboot
 )
 
 // Remote is one supervised remote control server.
@@ -208,8 +208,14 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		if _, err := fmt.Sscanf(p["StateChangeTimestamp"], "@%d", &unix); err == nil {
 			r.Since = time.Unix(unix, 0)
 		}
+		if r.State == StateStopped {
+			r.NeedsLogin = false // it asks for nothing until it is started
+		}
 		if r.State != StateRunning {
 			r.Log = m.Log(ctx, id, 6)
+			if _, err := os.Stat(s.Dir); errors.Is(err, fs.ErrNotExist) && s.Place != PlaceKubernetes {
+				r.Log = []string{"Its folder is gone: " + s.Dir}
+			}
 			// One that was stopped is not to be woken for an answer.
 			r.AsksConsent = r.Harness == "claude" && r.State != StateStopped && slices.ContainsFunc(r.Log, asksConsent)
 		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
@@ -560,9 +566,10 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	replaces := err == nil && old.sandboxed()
 	if replaces {
+		_, disabled := m.systemctl(ctx, "is-enabled", unitName(id))
 		_, _ = m.systemctl(ctx, "stop", unitName(id))
 		defer func() {
-			if failure != nil {
+			if failure != nil && disabled == nil {
 				// Whatever is on record starts again, with its container.
 				_, _ = m.systemctl(context.WithoutCancel(ctx), "start", "--no-block", unitName(id))
 			}
@@ -701,6 +708,35 @@ func (m *Manager) lockFile(ctx context.Context, name string) (unlock func(), err
 	return common.LockFile(ctx, m.cfg.Home, name)
 }
 
+// Stop stops one remote until Start, also across reboots.
+func (m *Manager) Stop(ctx context.Context, id string) error {
+	return m.turn(ctx, id, 0, "disable", "--now")
+}
+
+// Start starts one that was stopped.
+func (m *Manager) Start(ctx context.Context, id string) error {
+	return m.turn(ctx, id, 1, "enable", "--now", "--no-block")
+}
+
+func (m *Manager) turn(ctx context.Context, id string, pods int, verb ...string) error {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := m.known(id)
+	if err != nil {
+		return err
+	}
+	if s.Place == PlaceKubernetes {
+		if err := m.scale(ctx, s, pods); err != nil {
+			return err
+		}
+	}
+	_, err = m.systemctl(ctx, append(verb, unitName(id))...)
+	return err
+}
+
 // Restart restarts one remote.
 func (m *Manager) Restart(ctx context.Context, id string) error {
 	unlock, err := m.lock(ctx)
@@ -765,8 +801,8 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 	return errors.Join(append(left, err)...)
 }
 
-// Wake restarts the matching remotes that are not running, so a fresh
-// login takes effect at once instead of at the next retry.
+// Wake restarts the matching remotes that wait for their next try, so a fresh
+// login takes effect at once. Those their owner stopped stay stopped.
 func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
 	remotes, err := m.List(ctx)
 	if err != nil {
@@ -774,7 +810,7 @@ func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
 	}
 	var errs []error
 	for _, r := range remotes {
-		if r.State != StateRunning && match(r) {
+		if r.State != StateRunning && r.State != StateStopped && match(r) {
 			errs = append(errs, m.Restart(ctx, r.ID))
 		}
 	}
