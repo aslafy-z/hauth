@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,9 @@ type Config struct {
 	Remotes *remote.Manager
 	Runner  common.Runner
 	MemInfo string // path of /proc/meminfo, overridden in tests
+	Root    string // prefix of absolute paths, for tests
+	// Stream runs a command with its output going to out; replaced in tests.
+	Stream func(ctx context.Context, out io.Writer, name string, args ...string) error
 }
 
 // Host is the machine hauth runs on.
@@ -71,7 +75,7 @@ func (h *Host) unitPath() string {
 // user. It never opens the host to the network: that step stays theirs.
 func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 	if h.cfg.UID == 0 {
-		return nil, errors.New("run this as the user the agents will run as, not as root")
+		return nil, errors.New("run this as the user the agents will run as, or let root prepare one: hauth setup --as agent")
 	}
 	if strings.ContainsAny(owner, " \t\r\n\"\\") {
 		return nil, fmt.Errorf("%q is not a Tailscale login", owner)

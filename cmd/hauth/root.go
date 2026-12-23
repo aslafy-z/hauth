@@ -68,7 +68,7 @@ type env struct {
 // setup resolves identity and paths, registers adapters, and builds the
 // store and syncer. Every subcommand starts here.
 func setup(f *rootFlags, logf func(string, ...any)) (*env, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home: %w", err)
 	}
@@ -144,4 +144,16 @@ func splitOrigins(v string) []string {
 		}
 	}
 	return out
+}
+
+// homeDir works without HOME too, which cloud-init does not set.
+func homeDir() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil {
+		return home, nil
+	}
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
 }

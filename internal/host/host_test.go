@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,59 @@ func TestDoctor(t *testing.T) {
 		if c.Level == Fail {
 			t.Errorf("healthy host: %+v", c)
 		}
+	}
+}
+
+func TestProvision(t *testing.T) {
+	m := &machine{}
+	h, home := newHost(t, m, 0)
+	h.cfg.Root = home
+	bus := filepath.Join(home, "run/user/1001")
+	if err := os.MkdirAll(bus, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bus, "bus"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created := false
+	h.cfg.Runner = func(_ context.Context, name string, args ...string) (string, string, int, error) {
+		m.calls = append(m.calls, name+" "+strings.Join(args, " "))
+		switch {
+		case name == "useradd":
+			created = true
+		case name == "id" && !created:
+			return "", "no such user", 1, nil
+		case name == "id":
+			return "1001\n", "", 0, nil
+		}
+		return "", "", 0, nil
+	}
+	var ran string
+	h.cfg.Stream = func(_ context.Context, _ io.Writer, name string, args ...string) error {
+		ran = name + " " + strings.Join(args, " ")
+		return nil
+	}
+	ctx := context.Background()
+	if err := h.Provision(ctx, "agent", "me@example.com", false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Join(m.calls, "\n")
+	for _, want := range []string{"useradd --create-home", "loginctl enable-linger agent"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing %q in:\n%s", want, calls)
+		}
+	}
+	if !strings.HasPrefix(ran, "runuser --user agent -- env XDG_RUNTIME_DIR=/run/user/1001 ") ||
+		!strings.HasSuffix(ran, "/usr/local/bin/hauth setup --owner me@example.com") {
+		t.Errorf("setup ran as: %s", ran)
+	}
+	for _, bad := range []string{"root", "", "-x", "a b", "a;b"} {
+		if err := h.Provision(ctx, bad, "", false, io.Discard); err == nil {
+			t.Errorf("user %q accepted", bad)
+		}
+	}
+	h.cfg.UID = 1000
+	if err := h.Provision(ctx, "agent", "", false, io.Discard); err == nil {
+		t.Error("accepted without root")
 	}
 }
