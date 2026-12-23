@@ -78,7 +78,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 				if n := len(r.Log); n > 0 {
 					last = r.Log[n-1]
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, r.State, r.Name, r.Dir, last)
+				state := string(r.State)
+				if r.NeedsLogin {
+					state, last = "needs sign-in", "hauth remote login "+r.ID
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, state, r.Name, r.Dir, last)
 			}
 			return w.Flush()
 		},
