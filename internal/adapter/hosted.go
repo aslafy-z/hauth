@@ -44,22 +44,17 @@ type Renewer interface {
 	RenewOthers(ctx context.Context, host string)
 }
 
-// RenewOthers prepares a sign-in to host. It does not wait long for servers
-// that are slow to answer.
+// RenewOthers prepares a sign-in to host. After a few seconds it asks no other
+// server, but the call that runs then ends first: it must not write the file
+// during the sign-in.
 func RenewOthers(ctx context.Context, a Adapter, host string) {
 	r, ok := a.(Renewer)
 	if !ok {
 		return
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.RenewOthers(context.WithoutCancel(ctx), host)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	r.RenewOthers(ctx, host)
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)

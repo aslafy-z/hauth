@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -212,4 +213,25 @@ func TestRenewOthers(t *testing.T) {
 	if strings.Join(asked, " ") != "a.example.com c.example.com" {
 		t.Errorf("asked %q", asked)
 	}
+}
+
+// No renewal may run once the sign-in has started.
+func TestRenewOthersWithASlowServer(t *testing.T) {
+	cfg := testCfg(t)
+	write(t, filepath.Join(cfg.Home, configPath), "hosts:\n    a.example.com:\n        token: x\n    b.example.com:\n        token: x\n")
+	synctest.Test(t, func(t *testing.T) {
+		running, asked := false, 0
+		cfg.Answers = func(context.Context, string) bool { return false }
+		cfg.Runner = func(ctx context.Context, _ string, _ ...string) (string, string, int, error) {
+			asked, running = asked+1, true
+			<-ctx.Done()
+			running = false
+			return "", "", 1, nil
+		}
+		start := time.Now()
+		adapter.RenewOthers(context.Background(), New(cfg), "c.example.com")
+		if running || asked != 1 || time.Since(start) != common.PerHost {
+			t.Errorf("running %v, asked %d, after %v", running, asked, time.Since(start))
+		}
+	})
 }
