@@ -121,6 +121,13 @@ func TestAgentsBeingPreparedTakeRoom(t *testing.T) {
 	if err := a.reserve(boss); err != nil {
 		t.Errorf("no room after one ended: %v", err)
 	}
+	// The page keeps the last failure, and never loses the owner's own.
+	a.byHarness["claude-x-1"], a.failed[boss] = "mine", failedChild{"claude-x-1", "theirs"}
+	a.byHarness["claude-y-1"] = "next"
+	a.release(boss, "claude-y-1", session.StateFailed)
+	if a.byHarness["claude-x-1"] != "mine" || a.failed[boss].session != "next" {
+		t.Errorf("kept %v, last failure %v", a.byHarness, a.failed)
+	}
 	if err := a.reserve("claude-other-1"); err == nil {
 		t.Error("room for an agent that may not start others")
 	}

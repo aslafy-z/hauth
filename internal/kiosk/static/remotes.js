@@ -44,16 +44,29 @@ const waitsForLogin = (r) => needsLogin(r) && (isolated(r) || r.state !== "runni
 // Sessions of agents: which kind each server-side method is.
 const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
 
+// Failed setups that were read on this device, by session, so that they leave
+// the list.
+const READ_KEY = "hauth.read";
+const readFailures = () => { try { return JSON.parse(localStorage.getItem(READ_KEY)) || []; } catch { return []; } };
+function markRead(id) {
+  try { localStorage.setItem(READ_KEY, JSON.stringify([...readFailures(), id].slice(-20))); } catch { /* private mode */ }
+}
+
 function seedRemoteSessions() {
   for (const [id, v] of Object.entries(state.remotes.sessions || {})) {
     const s = state.sessions[id];
-    if (!s && v.state === "running") {
+    const tool = TOOL_OF_METHOD[v.method];
+    // One that could not be prepared stays listed until it is read: nothing
+    // else says why it is missing.
+    const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
+    if (!s && (v.state === "running" || failed)) {
       state.sessions[id] = {
-        id: v.id, state: v.state, tool: TOOL_OF_METHOD[v.method], signIn: v.method === "device" ? "GitHub" : "Claude",
+        id: v.id, state: v.state, tool, signIn: v.method === "device" ? "GitHub" : "Claude",
         input: v.method === "paste_code" ? "code" : "none",
         url: v.url, code: v.code, prompt: v.prompt,
       };
     } else if (s && s.id === v.id) {
+      s.tool ||= tool; // started elsewhere: its first event does not say what it is
       s.url ||= v.url;
       s.code ||= v.code;
       s.prompt ||= v.prompt;
@@ -153,7 +166,7 @@ async function allow(agents) {
 function pendingAgents() {
   return Object.entries(state.sessions)
     .filter(([id, s]) => s.tool === "create" && s.state !== "canceled" && !view(id) && !state.remotes.remotes.some((r) => r.id === id))
-    .map(([id, s]) => ({ id, name: s.title || id, failed: s.state === "failed", ready: s.state === "succeeded" }));
+    .map(([id, s]) => ({ id, name: s.title || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", ready: s.state === "succeeded" }));
 }
 
 // parentName is the agent that started this one, if one did.

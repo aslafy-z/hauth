@@ -36,10 +36,15 @@ type projectList struct {
 func (l *projectList) get(ctx context.Context, a *App) kiosk.ProjectsView {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if time.Since(l.at) > keepList {
-		l.view, l.at = a.Projects(ctx), time.Now()
+	if time.Since(l.at) < keepList {
+		return l.view
 	}
-	return l.view
+	// Whoever asks may go away before the end; the others still get it all.
+	view := a.Projects(context.WithoutCancel(ctx))
+	if view.Error == "" {
+		l.view, l.at = view, time.Now()
+	}
+	return view
 }
 
 // openDoors listens for each agent that may start others, and stops listening
@@ -356,6 +361,10 @@ func (a *App) startChild(ctx context.Context, parent, project, task string) (str
 	return told + " It has its task.", nil
 }
 
+// failedChild is an agent that could not be prepared, and the session that
+// says why.
+type failedChild struct{ slot, session string }
+
 // reserve makes room for an agent that parent asked for: it is on record only
 // once it is prepared, which can take minutes.
 func (a *App) reserve(parent string) error {
@@ -365,7 +374,7 @@ func (a *App) reserve(parent string) error {
 		return err
 	}
 	if a.preparing == nil {
-		a.preparing, a.failed = map[string]int{}, map[string]string{}
+		a.preparing, a.failed = map[string]int{}, map[string]failedChild{}
 	}
 	a.preparing[parent]++
 	return nil
@@ -382,17 +391,14 @@ func (a *App) release(parent, id string, state session.State) {
 	if id == "" || state == session.StateSucceeded {
 		return
 	}
-	if old := a.failed[parent]; old != "" && old != id {
-		if s := a.sessions[a.byHarness[old]]; s != nil {
-			if state, _ := s.State(); state == session.StateRunning {
-				return
-			}
-			delete(a.sessions, a.byHarness[old])
-			delete(a.byHarness, old)
-			delete(a.artifacts, old)
+	if old, ok := a.failed[parent]; ok {
+		delete(a.sessions, old.session)
+		if a.byHarness[old.slot] == old.session {
+			delete(a.byHarness, old.slot)
+			delete(a.artifacts, old.slot)
 		}
 	}
-	a.failed[parent] = id
+	a.failed[parent] = failedChild{slot: id, session: a.byHarness[id]}
 }
 
 func notGiven(task string) string {

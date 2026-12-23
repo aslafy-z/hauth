@@ -48,7 +48,7 @@ type App struct {
 	answered  map[string]time.Time // remote -> when Claude's question was last answered
 	answering bool
 	preparing map[string]int                // agent that may start others -> how many are being prepared for it
-	failed    map[string]string             // same agent -> the last one that could not be prepared
+	failed    map[string]failedChild        // same agent -> the last one that could not be prepared
 	doors     map[string]context.CancelFunc // agent that may start others -> closes its socket
 
 	projects projectList
