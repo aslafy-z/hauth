@@ -12,7 +12,7 @@ import (
 // The helper process stands in for hauth as a container's first process.
 func TestMain(m *testing.M) {
 	if script := os.Getenv("HAUTH_TEST_INIT"); script != "" {
-		if err := runAsInit("/bin/sh", []string{"sh", "-c", script}); err != nil {
+		if err := runAsInit("/bin/sh", []string{"sh", "-c", script}, true); err != nil {
 			os.Stdout.WriteString(err.Error())
 			os.Exit(1)
 		}

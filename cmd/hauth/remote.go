@@ -79,8 +79,13 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 					last = r.Log[n-1]
 				}
 				state := string(r.State)
-				if r.NeedsLogin {
+				switch {
+				case r.NeedsLogin:
 					state, last = "needs sign-in", "hauth remote login "+r.ID
+				case r.AsksConsent:
+					state, last = "needs your yes", "hauth remote connect "+r.ID
+				case r.Link != "":
+					last = r.Link
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, state, r.Name, r.Dir, last)
 			}
@@ -216,6 +221,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		}),
 		newServeCmd(f),
 		newLoginInsideCmd(f),
+		newQuietlyCmd(),
 		newWatchCmd(manager),
 		newEnsureCmd(manager),
 		&cobra.Command{
@@ -278,6 +284,16 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&s.Repo, "repo", "", "repository to clone into an empty folder")
 	cmd.Flags().BoolVar(&keep, "keep", false, "stay up and try again when the server ends")
 	return cmd
+}
+
+func newQuietlyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "quietly -- <command>...",
+		Short:  "Run a server without the repeats of its status (used by units)",
+		Hidden: true,
+		Args:   cobra.MinimumNArgs(1),
+		RunE:   func(_ *cobra.Command, args []string) error { return remote.ServeQuietly(args) },
+	}
 }
 
 func newLoginInsideCmd(f *rootFlags) *cobra.Command {

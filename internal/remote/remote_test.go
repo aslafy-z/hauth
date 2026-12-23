@@ -21,6 +21,7 @@ import (
 type fakeSystemd struct {
 	calls []string
 	show  string
+	log   string
 	down  bool
 }
 
@@ -28,6 +29,9 @@ func (f *fakeSystemd) run(_ context.Context, name string, args ...string) (strin
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	if f.down {
 		return "", "Failed to connect to bus", 1, nil
+	}
+	if name == "journalctl" && f.log != "" {
+		return f.log, "", 0, nil
 	}
 	if name == "journalctl" {
 		return "first\n\nlast line\n", "", 0, nil

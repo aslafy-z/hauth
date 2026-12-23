@@ -134,13 +134,14 @@ func TestRemoteRoutes(t *testing.T) {
 		{"/api/remotes", `{"harness":"claude","dir":"web","trust_folder":true}`},
 		{"/api/remotes/claude-x/restart", ""},
 		{"/api/remotes/claude-x/session/connect", ""},
+		{"/api/remotes/claude-x/allow", ""},
 		{"/api/remotes/claude-x/remove", ""},
 	} {
 		if c := post(r[0], r[1]); c != http.StatusOK {
 			t.Errorf("POST %s: %d", r[0], c)
 		}
 	}
-	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,connect claude-x,remove claude-x" {
+	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,connect claude-x,allow claude-x,remove claude-x" {
 		t.Errorf("calls = %q", got)
 	}
 }

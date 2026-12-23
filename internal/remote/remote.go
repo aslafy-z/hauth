@@ -57,6 +57,13 @@ type Remote struct {
 	NeedsLogin bool `json:"needs_login,omitempty"`
 	// LoginEndsAt is when the sandboxes' login ends, when known.
 	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
+	// Link opens the agent in Claude, once its server has said where.
+	Link string `json:"link,omitempty"`
+	// Starting is set for the moment a server takes to say it.
+	Starting bool `json:"starting,omitempty"`
+	// AsksConsent is set while Claude waits for its user to allow Remote
+	// Control, which it asks once per login.
+	AsksConsent bool `json:"asks_consent,omitempty"`
 	// Log holds the server's last lines when it is not running.
 	Log []string `json:"log,omitempty"`
 	// ChangedAt is when it was added or last changed; the page offers the
@@ -197,10 +204,22 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		}
 		if r.State != StateRunning {
 			r.Log = m.Log(ctx, id, 6)
+			r.AsksConsent = r.Harness == "claude" && slices.ContainsFunc(r.Log, asksConsent)
+		} else if r.Harness == "claude" {
+			r.Link = m.link(ctx, r)
+			r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
 		}
 		remotes = append(remotes, r)
 	}
 	return remotes, nil
+}
+
+// startingFor bounds how long a server without an address counts as starting,
+// should Claude stop printing one.
+const startingFor = 30 * time.Second
+
+func asksConsent(line string) bool {
+	return strings.Contains(line, "Enable Remote Control?") && strings.Contains(line, "no answer")
 }
 
 func stateOf(active, sub string) State {
@@ -233,20 +252,8 @@ func printable(line string) string {
 
 // Log returns the server's last output lines, oldest first.
 func (m *Manager) Log(ctx context.Context, id string, n int) []string {
-	if !idPattern.MatchString(id) {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	// These two fields select what the server printed, without the messages
-	// systemd and Podman log about it.
-	out, _, code, err := m.cfg.Runner(ctx, "journalctl", "--user", "--quiet", "--no-pager",
-		"--output=cat", fmt.Sprintf("--lines=%d", n), "_SYSTEMD_USER_UNIT="+unitName(id), "_TRANSPORT=stdout")
-	if err != nil || code != 0 {
-		return nil
-	}
 	var lines []string
-	for line := range strings.Lines(out) {
+	for line := range strings.Lines(m.journal(ctx, id, fmt.Sprintf("--lines=%d", n))) {
 		line = strings.TrimSpace(printable(line))
 		// Codex mixes machine-readable events with its messages, and podman
 		// echoes the name of the container it stops.
@@ -783,6 +790,28 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 		am.Env = env
 	}
 	return am, nil
+}
+
+// Allow returns the command that gives Claude the user's yes to Remote
+// Control. Call it only when the user said so: it answers for them.
+func (m *Manager) Allow(id string) (adapter.Method, error) {
+	s, err := m.known(id)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	if s.Harness != "claude" {
+		return adapter.Method{}, fmt.Errorf("%s does not ask for this", s.Harness)
+	}
+	am, err := m.Connect(id)
+	am.Timeout = 2 * time.Minute
+	am.Grace = 10 * time.Second
+	am.Detect = func() adapter.Detector {
+		return adapter.NewLineDetector(
+			adapter.Rule{Pattern: regexp.MustCompile(`Enable Remote Control\? \(y/n\)`), Kind: adapter.EventPrompt, Once: true, Respond: "y\r"},
+			adapter.Rule{Pattern: regexp.MustCompile(`\bConnected\b`), Kind: adapter.EventSuccess, Once: true},
+		)
+	}
+	return am, err
 }
 
 func (m *Manager) opencodeEnv() (map[string]string, error) {

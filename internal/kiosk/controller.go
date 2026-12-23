@@ -39,6 +39,9 @@ type Controller interface {
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
 	RestartRemote(ctx context.Context, id string) error
 	RemoveRemote(ctx context.Context, id string) error
+	// AllowRemote answers Claude's one-time question about Remote Control
+	// with the yes the user just gave.
+	AllowRemote(ctx context.Context, id string) error
 	// RemoteSession opens a session for a remote: "connect" is the
 	// vendor's pairing or first-run confirmation, "login" and "github" the
 	// sign-ins of a container, "shell" a terminal inside it. Sessions of a remote carry

@@ -227,6 +227,10 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			add(Fail, "remote "+r.ID, "waiting for a sign-in", "sign in from the kiosk, or: hauth remote login "+r.ID)
 			continue
 		}
+		if r.AsksConsent {
+			add(Fail, "remote "+r.ID, "Claude asks whether you allow Remote Control", "answer on the page, or: hauth remote connect "+r.ID)
+			continue
+		}
 		detail := string(r.State)
 		if n := len(r.Log); n > 0 {
 			detail += ": " + r.Log[n-1]

@@ -58,7 +58,7 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 
 Agents' output is stripped of terminal control sequences before hauth prints it.
 
-Accepting a project's own hooks and settings, Claude's consent to skip permissions, and its question about Remote Control are always left to the person.
+Accepting a project's own hooks and settings, Claude's consent to skip permissions, and its question about Remote Control are always left to the person: the page answers that last one only when you tap "Allow".
 
 ## Externally managed credentials
 

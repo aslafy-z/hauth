@@ -402,12 +402,29 @@ const TOOL_HINTS = {
   shell: "This terminal is where the agent works. What you install here stays.",
 };
 
+// over tells a session that ended as it should. Leaving a terminal is not a
+// failure, whatever its exit code.
+const over = (s) => s.state === "succeeded" || (s.state !== "running" && (s.tool === "connect" || s.tool === "shell"));
+
 function renderFlow(h, s) {
   if (s.state === "canceled" && !s.tool) {
     // Back to where the sign-in started.
     delete state.sessions[h.name];
     closeTerm();
     renderOpen();
+    return;
+  }
+  if (over(s)) {
+    // Success needs no page of its own: go back to what it was for.
+    if (!s.leaving) {
+      s.leaving = true;
+      (async () => {
+        await (state.remote ? refreshRemotes() : refreshStatus());
+        if (state.sessions[h.name] === s) delete state.sessions[h.name];
+        closeTerm();
+        if (state.remote || state.selected) renderOpen();
+      })();
+    }
     return;
   }
   sheetBody.textContent = "";
@@ -488,18 +505,10 @@ function renderFlow(h, s) {
   }
 
   if (finished) {
-    const ok = s.state === "succeeded";
-    // Leaving a terminal is not a failure, whatever its exit code.
-    const closable = s.tool === "connect" || s.tool === "shell";
-    const msg = s.tool
-      ? (s.tool === "create" ? (ok ? "All set" : "Setup failed. Show details to see why.") : "Closed")
-      : s.install
-      ? (ok ? "Installed" : "Could not install. Show details to see why.")
-      : (ok ? (h.synced ? "Signed in, on your other machines too." : "Signed in") : "Could not sign in. Show details to see why.");
-    const out = el("div", `outcome ${ok || closable ? "ok" : "bad"}`, msg);
-    sheetBody.append(out);
+    const what = s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
+    sheetBody.append(el("div", "outcome bad", `${what} Show details to see why.`));
     const done = el("div", "actions");
-    done.append(actionBtn(ok || closable ? "Continue" : "Back", "primary wide", async () => {
+    done.append(actionBtn("Back", "primary wide", async () => {
       delete state.sessions[h.name];
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();

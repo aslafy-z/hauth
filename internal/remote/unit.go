@@ -128,7 +128,7 @@ func (m *Manager) command(s Spec) ([]string, error) {
 	}
 	switch s.Harness {
 	case "claude":
-		return append([]string{bin}, claudeArgs(s)...), nil
+		return append([]string{m.cfg.Self, "remote", "quietly", "--", bin}, claudeArgs(s)...), nil
 	case "codex":
 		return []string{m.cfg.Self, "remote", "hold-codex"}, nil
 	case "opencode":

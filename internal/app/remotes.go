@@ -154,6 +154,42 @@ func (a *App) RemoveRemote(ctx context.Context, id string) error {
 	return a.cfg.Remotes.Remove(ctx, id, false)
 }
 
+// AllowRemote implements kiosk.Controller.
+func (a *App) AllowRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	m, err := a.cfg.Remotes.Allow(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	connected := make(chan struct{}, 1)
+	s, err := session.Start(ctx, id, m, session.Options{Home: a.cfg.Home, StateDir: a.cfg.StateDir, OnEvent: func(ev adapter.Event) {
+		if ev.Kind == adapter.EventSuccess {
+			connected <- struct{}{}
+		}
+	}})
+	if err != nil {
+		return err
+	}
+	select {
+	case <-connected:
+		s.Cancel()
+	case <-s.Done():
+	}
+	<-s.Done()
+	if err := a.cfg.Remotes.EndTool(ctx, m); err != nil {
+		a.cfg.Logf("could not remove the container of %s: %v", id, err)
+	}
+	if state, _ := s.State(); state != session.StateSucceeded {
+		return errors.New("could not start Claude: start it in a terminal to see why")
+	}
+	a.wakeRemotes(func(r remote.Remote) bool { return r.AsksConsent || r.ID == id })
+	return nil
+}
+
 // RemoteSession implements kiosk.Controller.
 func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error) {
 	if a.cfg.Remotes == nil {
@@ -226,7 +262,7 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
-				now = append(now, r.ID+" "+string(r.State))
+				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))
 			}
 			if last != nil && !slices.Equal(last, now) {
 				a.remotesChanged()

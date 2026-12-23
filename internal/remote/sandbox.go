@@ -498,7 +498,7 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
 		defer func() { _ = os.Remove(servingFile) }()
 	}
-	return runAsInit(bin, append([]string{s.Harness}, claudeArgs(s)...))
+	return runAsInit(bin, append([]string{s.Harness}, claudeArgs(s)...), true)
 }
 
 // ServeLogin runs a CLI's own sign-in inside a container.
@@ -511,7 +511,7 @@ func (m *Manager) ServeLogin(ctx context.Context, name string, logf func(string,
 	if err != nil {
 		return err
 	}
-	if err := runAsInit(bin, am.Argv); err != nil {
+	if err := runAsInit(bin, am.Argv, false); err != nil {
 		return err
 	}
 	if name == "claude" {
@@ -521,7 +521,7 @@ func (m *Manager) ServeLogin(ctx context.Context, name string, logf func(string,
 	}
 	if name == "gh" {
 		// Lets git push and pull with the same login.
-		return runAsInit(bin, []string{"gh", "auth", "setup-git"})
+		return runAsInit(bin, []string{"gh", "auth", "setup-git"}, false)
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ const nextStepEl = $("#next-step");
 const sharedEl = $("#shared");
 const sharedListEl = $("#shared-list");
 
+let startingTimer;
+
 async function refreshRemotes() {
   try {
     const res = await fetch("/api/remotes");
@@ -17,6 +19,8 @@ async function refreshRemotes() {
   } catch { return; }
   seedRemoteSessions();
   render();
+  clearTimeout(startingTimer);
+  if (state.remotes.remotes.some((r) => r.starting)) startingTimer = setTimeout(refreshRemotes, 1500);
 }
 
 function signedOut(harness) {
@@ -78,6 +82,8 @@ function remoteStatus(r) {
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
+  if (r.asks_consent) return ["Needs your OK", "wait"];
+  if (r.starting) return ["Starting…", "busy"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
   return ["Stopped", r.state === "stopped" ? "off" : "bad"];
 }
@@ -115,6 +121,14 @@ function renderNextStep() {
     box.append(text, actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl));
     nextStepEl.append(box);
   }
+  const asking = state.remotes.remotes.filter((r) => r.asks_consent && !waitsForLogin(r));
+  if (asking.length) {
+    const box = el("div", "callout");
+    const text = el("div");
+    text.append(el("h2", null, "Allow Remote Control"), el("p", null, CONSENT));
+    box.append(text, actionBtn("Allow", "primary", () => allow(asking), nextStepEl));
+    nextStepEl.append(box);
+  }
   if (!state.remotes.remotes.length && !pendingAgents().length) {
     const box = el("div", "welcome");
     const steps = el("ol", "plain-steps");
@@ -124,6 +138,15 @@ function renderNextStep() {
     box.append(el("h2", null, "Put an agent to work on a project"), steps);
     nextStepEl.append(box);
   }
+}
+
+const CONSENT = "Claude asks once. It lets you use your agents from claude.ai and the Claude app.";
+
+// allow answers for each login that Claude asks about.
+async function allow(agents) {
+  const logins = new Map(agents.map((r) => [sharesLogin(r) ? "shared" : r.place === "kubernetes" ? r.id : "server", r]));
+  for (const r of logins.values()) await api(`/api/remotes/${r.id}/allow`);
+  await refreshRemotes();
 }
 
 // pendingAgents are being set up, and not on record yet.
@@ -232,6 +255,11 @@ function renderRemoteSheet() {
       ? "One sign-in is enough for all agents that see only their project."
       : isolated(r) ? "An agent in a cluster has its own sign-in." : `It uses the ${NAMES[r.harness]} account of the server.`),
       actionBtn(`Sign in to ${NAMES[r.harness]}`, "primary wide", () => signInTo(r)));
+  } else if (r.asks_consent) {
+    sheetBody.append(el("p", "hint", CONSENT),
+      actionBtn("Allow Remote Control", "primary wide", () => allow([r])));
+  } else if (r.starting) {
+    sheetBody.append(el("p", "hint", "It takes a few seconds."));
   } else if (r.state === "running") {
     if (endsSoon(r)) {
       sheetBody.append(el("p", "hint", "After that date, your agents stop until you sign in again."),
@@ -240,13 +268,12 @@ function renderRemoteSheet() {
     talk(r);
   } else {
     sheetBody.append(el("p", "hint", r.state === "retrying"
-      ? "It keeps stopping. hauth starts it again every few seconds."
+      ? "It keeps stopping. hauth tries again every two minutes."
       : "It is not running."));
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
     if (r.harness === "claude") {
-      // Claude asks once per login whether Remote Control may be enabled.
-      sheetBody.append(el("p", "hint", "Claude may be waiting for your answer to a question it only asks in a terminal."),
-        actionBtn("Answer in a terminal", "primary wide", () => remoteSession(r, "connect")));
+      sheetBody.append(el("p", "hint", "Claude may be asking something it only asks in a terminal."),
+        actionBtn("Start it in a terminal", "primary wide", () => remoteSession(r, "connect")));
     }
   }
 
@@ -291,7 +318,13 @@ function renderRemoteSheet() {
 function talk(r) {
   const steps = el("ol", "plain-steps");
   const add = (...lines) => { for (const t of lines) steps.append(el("li", null, t)); };
-  if (r.harness === "claude") {
+  if (r.link) {
+    const a = el("a", "btn primary wide", "Open in Claude");
+    a.href = r.link;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    sheetBody.append(a, el("p", "help", `Or in the Claude app: Code, then "${r.name}".`));
+  } else if (r.harness === "claude") {
     add("Open the Claude app.", "Tap Code.", `Pick "${r.name}".`);
     const a = el("a", "btn wide", "Or open claude.ai/code");
     a.href = "https://claude.ai/code";

@@ -40,6 +40,14 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("POST /api/remotes/{id}/allow", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.AllowRemote(r.Context(), r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/remotes/{id}/remove", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.ctrl.RemoveRemote(r.Context(), r.PathValue("id")); err != nil {
 			writeErr(w, http.StatusConflict, err)
