@@ -196,12 +196,26 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	if err != nil {
 		add(Fail, "remotes", err.Error(), "")
 	}
+	if err := h.cfg.Remotes.Podman(); err != nil {
+		add(Warn, "sandboxes", err.Error(), "")
+	} else if err := h.cfg.Remotes.MicroVM(); err != nil {
+		add(OK, "sandboxes", "containers; "+err.Error(), "")
+	} else {
+		add(OK, "sandboxes", "containers and micro-VMs", "")
+	}
+
 	used := map[string]bool{}
 	for _, r := range remotes {
 		// opencode runs with any provider key, or none.
-		used[r.Harness] = r.Harness != "opencode"
+		if !r.Sandboxed() {
+			used[r.Harness] = r.Harness != "opencode"
+		}
 		if r.State == remote.StateRunning {
 			add(OK, "remote "+r.ID, "running", "")
+			continue
+		}
+		if r.NeedsLogin {
+			add(Fail, "remote "+r.ID, "waiting for a sign-in", "sign in from the kiosk, or: hauth remote login "+r.ID)
 			continue
 		}
 		detail := string(r.State)

@@ -36,6 +36,9 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}
+	if err := a.cfg.Remotes.MicroVM(); err != nil {
+		v.NoMicroVM = err.Error()
+	}
 	a.mu.Lock()
 	for slot, id := range a.byHarness {
 		s := a.sessions[id]
@@ -66,12 +69,16 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if s.Place != remote.PlaceContainer {
+	if s.Place == remote.PlaceHost {
 		defer a.remotesChanged()
 		id, err := a.cfg.Remotes.Add(ctx, s, io.Discard)
 		return id, "", err
 	}
-	if err := a.cfg.Remotes.Podman(); err != nil {
+	usable := a.cfg.Remotes.Podman
+	if s.Place == remote.PlaceMicroVM {
+		usable = a.cfg.Remotes.MicroVM
+	}
+	if err := usable(); err != nil {
 		return "", "", err
 	}
 	// Building the sandbox can take minutes: run our own command in a
@@ -129,8 +136,13 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error
 		return "", err
 	}
 	return a.startTool(ctx, id, m, func(session.State) {
+		end, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := a.cfg.Remotes.EndTool(end, m); err != nil {
+			a.cfg.Logf("could not remove the container of %s: %v", id, err)
+		}
 		if kind != "shell" {
-			a.wakeRemotes(func(r remote.Remote) bool { return r.Place == remote.PlaceContainer || r.ID == id })
+			a.wakeRemotes(func(r remote.Remote) bool { return r.Sandboxed() || r.ID == id })
 		}
 	})
 }
@@ -153,6 +165,9 @@ func (a *App) wakeRemotes(match func(remote.Remote) bool) {
 func (a *App) pollRemotes(ctx context.Context) {
 	if a.cfg.Remotes == nil || a.cfg.Remotes.Available(ctx) != nil {
 		return
+	}
+	if err := a.cfg.Remotes.EndTools(ctx); err != nil {
+		a.cfg.Logf("could not remove old terminals: %v", err)
 	}
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()

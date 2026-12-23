@@ -136,7 +136,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	}
 	add.Flags().StringVar(&spec.Name, "name", "", "name shown on the phone (default: the folder's name)")
 	add.Flags().StringVar(&spec.URL, "url", "", "opencode only: address the phone uses to reach it")
-	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host or container (rootless Podman, sees only the folder)")
+	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder) or microvm (same, with its own kernel)")
 	add.Flags().StringVar(&spec.Access, "access", remote.AccessAsk, "what it may do: ask (it asks you first) or full (it never asks)")
 	add.Flags().StringVar(&spec.Repo, "repo", "", "repository to clone when the folder is empty")
 	add.Flags().StringVar(&spec.Image, "image", "", "container image to use instead of hauth's own")
@@ -178,14 +178,14 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			am, err := m.Login(id, "gh")
 			return runMethod(ctx, am, err)
 		}),
-		byID("login", "Sign in to the CLI used by a container", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("login", "Sign in to the CLI used by sandboxes", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Login(id, "")
 			if err := runMethod(ctx, am, err); err != nil {
 				return err
 			}
 			return m.Restart(ctx, id)
 		}),
-		byID("shell", "Open a terminal inside a container", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("shell", "Open a terminal in a sandbox", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Shell(ctx, id)
 			return runMethod(ctx, am, err)
 		}),

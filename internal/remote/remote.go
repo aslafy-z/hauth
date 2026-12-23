@@ -168,7 +168,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		s := specs[id]
 		p := props[unitName(id)]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, NeedsLogin: s.Place == PlaceContainer && !m.signedIn(),
+			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !m.signedIn(),
 			State: stateOf(p["ActiveState"], p["SubState"])}
 		var unix int64
 		if _, err := fmt.Sscanf(p["StateChangeTimestamp"], "@%d", &unix); err == nil {
@@ -214,8 +214,9 @@ func (m *Manager) Log(ctx context.Context, id string, n int) []string {
 	var lines []string
 	for line := range strings.Lines(out) {
 		line = strings.TrimSpace(line)
-		// Codex mixes machine-readable events with its messages.
-		if line != "" && !strings.HasPrefix(line, "{") {
+		// Codex mixes machine-readable events with its messages, and podman
+		// echoes the name of the container it stops.
+		if line != "" && !strings.HasPrefix(line, "{") && line != containerName(id) {
 			lines = append(lines, line)
 		}
 	}
@@ -254,15 +255,15 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	case "":
 		s.Place = PlaceHost
 	case PlaceHost:
-	case PlaceContainer:
+	case PlaceContainer, PlaceMicroVM:
 		if s.Harness != "claude" {
-			return s, fmt.Errorf("%s cannot run in a container yet", s.Harness)
+			return s, fmt.Errorf("%s cannot run in a sandbox yet", s.Harness)
 		}
 		if strings.ContainsAny(s.Dir, ":,") {
-			return s, errors.New("a container cannot use a folder with a colon or a comma in its path")
+			return s, errors.New("a sandbox cannot use a folder with a colon or a comma in its path")
 		}
 	default:
-		return s, fmt.Errorf("unknown place %q (host or container)", s.Place)
+		return s, fmt.Errorf("unknown place %q (host, container or microvm)", s.Place)
 	}
 	switch s.Access {
 	case "":
@@ -275,8 +276,8 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	default:
 		return s, fmt.Errorf("unknown access %q (ask or full)", s.Access)
 	}
-	if s.Image != "" && (s.Place != PlaceContainer || strings.HasPrefix(s.Image, "-")) {
-		return s, errors.New("an image only applies to a container")
+	if s.Image != "" && (!s.sandboxed() || strings.HasPrefix(s.Image, "-")) {
+		return s, errors.New("an image only applies to a sandbox")
 	}
 	if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
 		s.Name = s.Harness
@@ -400,6 +401,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 	if err := m.Available(ctx); err != nil {
 		return "", err
 	}
+	if s.Place == PlaceMicroVM {
+		if err := m.MicroVM(); err != nil {
+			return "", err
+		}
+	}
 	if s.Place == PlaceHost {
 		if err := clone(ctx, s, out); err != nil {
 			return "", err
@@ -412,14 +418,14 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	id := s.ID()
-	if old, err := m.known(id); err == nil && old.Place == PlaceContainer {
+	if old, err := m.known(id); err == nil && old.sandboxed() {
 		_, _ = m.systemctl(ctx, "stop", unitName(id))
 		if err := m.removeContainer(ctx, id); err != nil {
 			return "", err
 		}
 	}
 	switch {
-	case s.Place == PlaceContainer:
+	case s.sandboxed():
 		if err := m.createContainer(ctx, s, out); err != nil {
 			return "", err
 		}
@@ -486,7 +492,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	_, err = m.systemctl(ctx, "daemon-reload")
 	// Fails when the unit left no trace, which is the goal.
 	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
-	if s.Place == PlaceContainer {
+	if s.sandboxed() {
 		err = errors.Join(err, m.removeContainer(ctx, id))
 	}
 	return err
@@ -516,7 +522,7 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	if s.Place == PlaceContainer {
+	if s.sandboxed() {
 		return adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute,
 			Argv: m.runArgs(s, s.serveArgs()...)}, nil
 	}

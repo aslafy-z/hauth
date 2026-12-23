@@ -23,8 +23,11 @@ function signedOut(harness) {
   return !!h && (h.source === "none" || h.validity === "invalid");
 }
 
+const PLACE_NAMES = { container: "sandbox", microvm: "micro-VM" };
+const sandboxed = (r) => r.place in PLACE_NAMES;
+
 function needsLogin(r) {
-  if (r.place === "container") return !!r.needs_login;
+  if (sandboxed(r)) return !!r.needs_login;
   return r.harness !== "opencode" && signedOut(r.harness);
 }
 
@@ -70,7 +73,7 @@ function renderRemotes() {
     row.type = "button";
     row.append(el("span", remoteDot(r)));
     const name = el("span", "name", r.name);
-    const about = [r.name === r.harness ? "" : r.harness, r.place === "container" ? "sandbox" : "", r.access === "full" ? "full access" : ""];
+    const about = [r.name === r.harness ? "" : r.harness, PLACE_NAMES[r.place] || "", r.access === "full" ? "full access" : ""];
     if (about.some(Boolean)) name.append(el("span", "account", about.filter(Boolean).join(" · ")));
     const st = el("span", "state", remoteWording(r));
     if (state.sessions[r.id] && state.sessions[r.id].state === "running") st.classList.add("busy");
@@ -115,7 +118,7 @@ function renderRemoteSheet() {
   sheetBody.append(line);
 
   if (signIn) {
-    sheetBody.append(el("p", "hint", r.place === "container"
+    sheetBody.append(el("p", "hint", sandboxed(r)
       ? `Sandboxes have their own ${r.harness} login, shared by all of them. The agent starts right after.`
       : "The agent starts right after."));
   } else if (r.state === "running") {
@@ -136,7 +139,7 @@ function renderRemoteSheet() {
       kv.append(row);
     };
     add("folder", r.dir, true);
-    add("runs", r.place === "container" ? "in a sandbox that sees only this folder" : "directly on this host");
+    add("runs", sandboxed(r) ? `in a ${PLACE_NAMES[r.place]} that sees only this folder` : "directly on this host");
     add("access", r.access === "full" ? "never asks" : "asks you first");
     sheetBody.append(kv);
   }
@@ -144,7 +147,7 @@ function renderRemoteSheet() {
   const actions = el("div", "actions");
   if (signIn) {
     actions.append(actionBtn(`Sign in to ${r.harness}`, "primary", async () => {
-      if (r.place === "container") await remoteSession(r, "login");
+      if (sandboxed(r)) await remoteSession(r, "login");
       else openSheet(r.harness, state.returnFocus);
     }));
   } else if (r.harness === "claude") {
@@ -153,7 +156,7 @@ function renderRemoteSheet() {
   } else if (r.state === "running" && (r.harness !== "opencode" || r.url)) {
     actions.append(actionBtn("Pair a phone", "primary", () => remoteSession(r, "connect")));
   }
-  if (r.place === "container") {
+  if (sandboxed(r)) {
     actions.append(actionBtn("Terminal", "", () => remoteSession(r, "shell")));
     actions.append(actionBtn("Sign in to GitHub", "", async () => {
       if (!confirm("The agents in your sandboxes will have the same access to GitHub as you. For one repository only, use a fine-grained token in the terminal instead: gh auth login --with-token.")) return;
@@ -166,7 +169,7 @@ function renderRemoteSheet() {
     await refreshRemotes();
   }));
   actions.append(actionBtn("Remove", "danger", async () => {
-    const lost = r.place === "container" ? " What was installed in its sandbox is lost." : "";
+    const lost = sandboxed(r) ? " What was installed in its sandbox is lost." : "";
     if (!confirm(`Stop ${r.name} and remove it? The project folder stays.${lost}`)) return;
     await api(`/api/remotes/${r.id}/remove`);
     closeSheet();
@@ -264,7 +267,7 @@ function renderRemoteForm() {
       : "I trust this folder: Claude will run its hooks and settings.";
   };
   const access = () => choice("Access", [
-    ["full", "Never asks", req.place === "container" ? "Best in a sandbox: the rest of the host is out of reach." : "Risky here: it can touch everything on this host."],
+    ["full", "Never asks", sandboxed(req) ? "Best in a sandbox: the rest of the host is out of reach." : "Risky here: it can touch everything on this host."],
     ["ask", "Asks me first", "Each sensitive action waits for you on the phone."],
   ], req.access, (v) => { req.access = v; describeTrust(); });
 
@@ -276,11 +279,12 @@ function renderRemoteForm() {
       accessBox.append(access());
       fields.append(field("Where it runs", choice("Where it runs", [
         ["container", "In a sandbox", noContainer || "It sees only this folder, and can install what it wants.", noContainer],
+        ["microvm", "In a micro-VM", state.remotes.no_microvm || "Same as a sandbox, with its own kernel. Stronger isolation, experimental.", state.remotes.no_microvm],
         ["host", "On this host", "It works with your tools and logins."],
       ], req.place, (v) => {
         req.place = v;
         // Each place has its own sensible default.
-        req.access = v === "container" ? "full" : "ask";
+        req.access = sandboxed(req) ? "full" : "ask";
         accessBox.replaceChildren(access());
         describeTrust();
       })));

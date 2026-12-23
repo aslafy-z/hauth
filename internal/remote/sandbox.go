@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +25,13 @@ import (
 const (
 	PlaceHost      = "host"
 	PlaceContainer = "container"
+	PlaceMicroVM   = "microvm" // the same container, started with its own kernel
 )
+
+func (s Spec) sandboxed() bool { return s.Place == PlaceContainer || s.Place == PlaceMicroVM }
+
+// Sandboxed reports whether the remote runs apart from the host.
+func (r Remote) Sandboxed() bool { return r.Place == PlaceContainer || r.Place == PlaceMicroVM }
 
 // What an agent may do without asking.
 const (
@@ -32,9 +41,11 @@ const (
 
 // containerfile is the default sandbox: a plain Debian where the agent can
 // install what it needs. The CLIs are not in it; they live in the sandbox
-// home, where their own updaters keep them current.
+// home, where their own updaters keep them current. apt's own download user is
+// off because it does not exist where the host maps few user IDs.
 const containerfile = `FROM docker.io/library/debian:stable-slim
-RUN apt-get update \
+RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90hauth \
+ && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client sudo \
     build-essential python3 python3-venv ripgrep jq less procps unzip xz-utils \
  && rm -rf /var/lib/apt/lists/* \
@@ -65,6 +76,46 @@ func (m *Manager) Podman() error {
 	return nil
 }
 
+// MicroVM reports why micro-VMs cannot run here, or nil.
+func (m *Manager) MicroVM() error {
+	if err := m.Podman(); err != nil {
+		return err
+	}
+	kvm, err := os.OpenFile("/dev/kvm", os.O_RDWR, 0)
+	if errors.Is(err, os.ErrPermission) {
+		return errors.New("micro-VMs need access to /dev/kvm: sudo chmod 666 /dev/kvm")
+	}
+	if err != nil {
+		return errors.New("micro-VMs need /dev/kvm, which this server does not have")
+	}
+	_ = kvm.Close()
+	if _, err := exec.LookPath("krun"); err != nil {
+		return errors.New("micro-VMs need krun (package crun-krun on Fedora, krun on Arch)")
+	}
+	return nil
+}
+
+// podman starts a podman command line with the runtime the place needs.
+func (s Spec) podman(args ...string) []string {
+	if s.Place == PlaceMicroVM {
+		return append([]string{"podman", "--runtime", "krun"}, args...)
+	}
+	return append([]string{"podman"}, args...)
+}
+
+// vmSize gives a micro-VM half of the host's memory, within reason. The
+// memory is only taken from the host as the micro-VM touches it.
+func vmSize() (mib, cpus int) {
+	mib = 2048
+	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
+		var kb int
+		if _, err := fmt.Sscanf(string(data), "MemTotal: %d kB", &kb); err == nil {
+			mib = min(max(kb/1024/2, 1024), 8192)
+		}
+	}
+	return mib, min(runtime.NumCPU(), 16)
+}
+
 // signedIn reports whether the sandbox home holds a Claude login.
 func (m *Manager) signedIn() bool {
 	_, err := os.Lstat(filepath.Join(m.sandboxHome(), ".claude", ".credentials.json"))
@@ -76,7 +127,7 @@ func (m *Manager) signedIn() bool {
 // git worktrees and messages make sense on both sides.
 func (m *Manager) containerArgs(s Spec) []string {
 	home := m.cfg.Home
-	return []string{
+	args := []string{
 		// Same user inside as outside, not root: files stay the user's, and
 		// Claude refuses full access to root.
 		"--userns=keep-id",
@@ -89,6 +140,25 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--volume", m.cfg.Self + ":/usr/local/bin/hauth:ro",
 		"--workdir", s.Dir,
 	}
+	if s.Place == PlaceMicroVM {
+		mib, cpus := vmSize()
+		args = append(args, "--annotation", "krun.ram_mib="+strconv.Itoa(mib),
+			"--annotation", "krun.cpus="+strconv.Itoa(cpus),
+			// The micro-VM reaches files with the rights of the process that
+			// runs it: as the plain user, sudo inside could not even read its
+			// own configuration. asUser steps down again.
+			"--user", "0:0")
+	}
+	return args
+}
+
+// asUser is the command line that runs argv as the sandbox's normal user.
+func (s Spec) asUser(argv []string) []string {
+	if s.Place != PlaceMicroVM {
+		return argv
+	}
+	return append([]string{"setpriv", "--reuid", strconv.Itoa(os.Getuid()),
+		"--regid", strconv.Itoa(os.Getgid()), "--clear-groups"}, argv...)
 }
 
 func (s Spec) image() string {
@@ -108,8 +178,9 @@ func (s Spec) serveArgs() []string {
 
 // runArgs is a one-off interactive container.
 func (m *Manager) runArgs(s Spec, command ...string) []string {
-	args := append([]string{"podman", "run", "--rm", "--interactive", "--tty"}, m.containerArgs(s)...)
-	return append(append(args, s.image()), command...)
+	args := append(s.podman("run", "--rm", "--interactive", "--tty",
+		"--name", containerName(s.ID())+toolInfix+rand.Text()[:8]), m.containerArgs(s)...)
+	return append(append(args, s.image()), s.asUser(command)...)
 }
 
 func (m *Manager) stream(ctx context.Context, out io.Writer, stdin string, name string, args ...string) error {
@@ -140,9 +211,40 @@ func (m *Manager) createContainer(ctx context.Context, s Spec, out io.Writer) er
 			}
 		}
 	}
-	args := append([]string{"create", "--replace", "--name", containerName(s.ID())}, m.containerArgs(s)...)
-	args = append(append(args, s.image()), s.serveArgs()...)
-	return m.stream(ctx, out, "", "podman", args...)
+	args := append(s.podman("create", "--replace", "--name", containerName(s.ID())), m.containerArgs(s)...)
+	args = append(append(args, s.image()), s.asUser(s.serveArgs())...)
+	return m.stream(ctx, out, "", args[0], args[1:]...)
+}
+
+// toolInfix marks the temporary containers of sign-ins and terminals.
+const toolInfix = "-tool-"
+
+// EndTool removes the temporary container behind a method, if it has one. It
+// outlives its podman command when that is killed, as closing a terminal on
+// the kiosk does.
+func (m *Manager) EndTool(ctx context.Context, am adapter.Method) error {
+	for _, a := range am.Argv {
+		if strings.HasPrefix(a, "hauth-") && strings.Contains(a, toolInfix) {
+			return m.stream(ctx, io.Discard, "", "podman", "rm", "--force", "--ignore", "--time", "0", a)
+		}
+	}
+	return nil
+}
+
+// EndTools removes every temporary container left by an earlier kiosk.
+func (m *Manager) EndTools(ctx context.Context) error {
+	if m.Podman() != nil {
+		return nil
+	}
+	out, _, _, err := m.cfg.Runner(ctx, "podman", "ps", "--all", "--filter", "name=^hauth-.*"+toolInfix, "--format", "{{.Names}}")
+	if err != nil {
+		return err
+	}
+	names := strings.Fields(out)
+	if len(names) == 0 {
+		return nil
+	}
+	return m.stream(ctx, io.Discard, "", "podman", append([]string{"rm", "--force", "--ignore", "--time", "0"}, names...)...)
 }
 
 func (m *Manager) removeContainer(ctx context.Context, id string) error {
@@ -219,7 +321,7 @@ func (m *Manager) Login(id, name string) (adapter.Method, error) {
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	if s.Place != PlaceContainer {
+	if !s.sandboxed() {
 		return adapter.Method{}, fmt.Errorf("%s uses this host's own %s login", id, s.Harness)
 	}
 	if name == "" {
@@ -249,10 +351,14 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	if s.Place != PlaceContainer {
-		return adapter.Method{}, fmt.Errorf("%s does not run in a container", id)
+	if !s.sandboxed() {
+		return adapter.Method{}, fmt.Errorf("%s does not run in a sandbox", id)
 	}
 	argv := m.runArgs(s, "bash")
+	// Nothing can enter a running micro-VM: its terminal is always a new one.
+	if s.Place == PlaceMicroVM {
+		return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: argv}, nil
+	}
 	if out, err := m.systemctl(ctx, "show", "--property=ActiveState", "--value", unitName(id)); err == nil && strings.TrimSpace(out) == "active" {
 		argv = []string{"podman", "exec", "--interactive", "--tty", containerName(id), "bash"}
 	}

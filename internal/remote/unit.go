@@ -26,7 +26,7 @@ type Spec struct {
 	Name    string
 	Dir     string // project folder; the home directory for per-host remotes
 	URL     string // opencode only: address the phone uses to reach it
-	Place   string // PlaceHost or PlaceContainer
+	Place   string // PlaceHost, PlaceContainer or PlaceMicroVM
 	Access  string // AccessAsk or AccessFull
 	Image   string // container image; empty for hauth's own
 	Repo    string // cloned into Dir when the folder has no repository yet
@@ -99,7 +99,7 @@ func (m *Manager) opencodeEnvPath() string {
 
 // command returns the foreground command of a remote.
 func (m *Manager) command(s Spec) ([]string, error) {
-	if s.Place == PlaceContainer {
+	if s.sandboxed() {
 		bin, err := exec.LookPath("podman")
 		if err != nil {
 			return nil, m.Podman()
@@ -148,8 +148,15 @@ func (m *Manager) render(s Spec) (string, error) {
 		restart = "90"
 		// Remote Control needs the claude.ai login; these override it.
 		extra = "UnsetEnvironment=CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\n"
-		if s.Place == PlaceContainer {
-			extra = "ExecStop=" + quoteArg(argv[0]) + " stop --time 25 " + containerName(s.ID()) + "\n"
+		if s.sandboxed() {
+			// The stop signal does not reach the inside of a micro-VM.
+			grace := "25"
+			if s.Place == PlaceMicroVM {
+				grace = "3"
+			}
+			podman, name := quoteArg(argv[0]), containerName(s.ID())
+			extra = "ExecStop=" + podman + " stop --time " + grace + " " + name + "\n" +
+				"ExecStopPost=-" + podman + " container cleanup " + name + "\n"
 		}
 	case "opencode":
 		extra = "EnvironmentFile=" + escapeValue(m.opencodeEnvPath()) + "\n"
@@ -231,7 +238,9 @@ func AgentUnit(home, self, owner string) string {
 	if owner != "" {
 		fmt.Fprintf(&b, "Environment=%s\n", quoteEnv("HAUTH_OWNER="+owner))
 	}
-	fmt.Fprintf(&b, "ExecStart=%s agent\nRestart=always\nRestartSec=5\nUMask=0022\n\n", quoteArg(self))
+	fmt.Fprintf(&b, "ExecStart=%s agent\nRestart=always\nRestartSec=5\nUMask=0022\n", quoteArg(self))
+	// An open terminal ignores the stop signal and would hold up a restart.
+	b.WriteString("KillMode=mixed\nTimeoutStopSec=15\n\n")
 	b.WriteString("[Install]\nWantedBy=default.target\n")
 	return b.String()
 }

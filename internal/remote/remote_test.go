@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
 )
 
 type fakeSystemd struct {
@@ -456,5 +459,57 @@ func TestCloneOnHost(t *testing.T) {
 	mkdir(t, s.Dir, ".git")
 	if err := clone(context.Background(), s, io.Discard); err != nil {
 		t.Errorf("an existing repository was cloned over: %v", err)
+	}
+}
+
+func TestMicroVM(t *testing.T) {
+	m, _, home := newTest(t)
+	dir := filepath.Join(home, "app")
+	mkdir(t, dir, ".git")
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: dir, Place: PlaceMicroVM, Access: AccessFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(m.runArgs(s, "bash"), " ")
+	if !strings.HasPrefix(args, "podman --runtime krun run --rm") || !strings.Contains(args, "krun.ram_mib=") ||
+		!strings.Contains(args, " setpriv --reuid ") {
+		t.Errorf("args = %s", args)
+	}
+	// Sharing the host's network would open its loopback services.
+	if strings.Contains(args, "--network") {
+		t.Errorf("a sandbox must keep its own network: %s", args)
+	}
+	s.Place = PlaceContainer
+	if args := strings.Join(m.runArgs(s, "bash"), " "); strings.Contains(args, "krun") {
+		t.Errorf("container args = %s", args)
+	}
+}
+
+func TestEndTool(t *testing.T) {
+	m, _, home := newTest(t)
+	dir := filepath.Join(home, "app")
+	mkdir(t, dir, ".git")
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: dir, Place: PlaceContainer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, name string, args ...string) error {
+		calls = append(calls, name+" "+strings.Join(args, " "))
+		return nil
+	}
+	am := adapter.Method{Argv: m.runArgs(s, "bash")}
+	if err := m.EndTool(context.Background(), am); err != nil {
+		t.Fatal(err)
+	}
+	want := am.Argv[slices.Index(am.Argv, "--name")+1]
+	if len(calls) != 1 || !strings.HasSuffix(calls[0], " "+want) || want == containerName(s.ID()) {
+		t.Errorf("calls = %q, want the removal of %s", calls, want)
+	}
+	// Leaving a terminal of the agent's own container must not stop it.
+	calls = nil
+	_ = m.EndTool(context.Background(), adapter.Method{Argv: []string{"podman", "exec", containerName(s.ID()), "bash"}})
+	if len(calls) != 0 {
+		t.Errorf("calls = %q", calls)
 	}
 }
