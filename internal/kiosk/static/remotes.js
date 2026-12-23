@@ -317,7 +317,16 @@ async function openAlerts(focusOrigin) {
   const address = textInput("alerts-address", "https://ntfy.sh/my-topic");
   address.inputMode = "url";
   address.required = true;
-  address.value = now || `https://ntfy.sh/hauth-${[...crypto.getRandomValues(new Uint8Array(12))].map((b) => (b % 36).toString(36)).join("")}`;
+  // Installing the app takes a while: the topic subscribed to there must still
+  // be the one proposed here after a reload.
+  const kept = "hauth.topic";
+  let topic;
+  try { topic = localStorage.getItem(kept); } catch { /* private mode */ }
+  if (!topic) {
+    topic = `https://ntfy.sh/hauth-${[...crypto.getRandomValues(new Uint8Array(12))].map((b) => (b % 36).toString(36)).join("")}`;
+    try { localStorage.setItem(kept, topic); } catch { /* private mode */ }
+  }
+  address.value = now || topic;
   const go = el("button", "btn primary wide", now ? "Save and send a test" : "Turn on");
   go.type = "submit";
   form.append(steps, field("Topic", address, "Anyone who knows it can read your alerts. Your own ntfy server works too."), go);

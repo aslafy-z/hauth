@@ -21,13 +21,17 @@ func TestWatch(t *testing.T) {
 	stopped := func(r *remote.Remote) { r.State = remote.StateStopped }
 	endsSoon := func(r *remote.Remote) { r.LoginEndsAt = now.Add(48 * time.Hour) }
 
+	unreachable := false
 	// run polls every 15 seconds, as the page's server does.
 	run := func(w *watch, minutes int, list func(tick int) []remote.Remote) string {
 		var titles []string
 		for i := range minutes * 4 {
 			now = now.Add(15 * time.Second)
-			for _, n := range w.due(list(i), now) {
-				titles = append(titles, n.title)
+			for key, n := range w.due(list(i), now) {
+				w.settle(key, !unreachable)
+				if !unreachable {
+					titles = append(titles, n.title)
+				}
 			}
 		}
 		return strings.Join(titles, "; ")
@@ -61,6 +65,25 @@ func TestWatch(t *testing.T) {
 	}
 	if got := run(&watch{}, 60, flapping); got != "shop keeps failing" {
 		t.Errorf("failing: %s", got)
+	}
+	// So does one that builds its image for minutes before it fails.
+	slow := func(i int) []remote.Remote {
+		if i%26 < 20 {
+			return always(agent("shop", ok))(i)
+		}
+		return always(agent("shop", failing))(i)
+	}
+	if got := run(&watch{}, 60, slow); got != "shop keeps failing" {
+		t.Errorf("failing slowly: %s", got)
+	}
+	// A network that is down takes the agents and the alert with it.
+	w, unreachable = &watch{}, true
+	if got := run(w, 10, always(agent("shop", failing))); got != "" {
+		t.Errorf("no network: %s", got)
+	}
+	unreachable = false
+	if got := run(w, 60, always(agent("shop", failing))); got != "shop keeps failing" {
+		t.Errorf("network back: %s", got)
 	}
 	if got := run(&watch{}, 60, always(agent("a", endsSoon), agent("b", endsSoon))); got != "Sign in to Claude before Jan 12" {
 		t.Errorf("sign-in about to end: %s", got)

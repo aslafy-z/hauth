@@ -148,11 +148,15 @@ func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.Stat
 	if s.StartsAgents {
 		argv = append(argv, "--can-start-agents")
 	}
-	m := adapter.Method{ID: "create", Title: "Prepare the agent", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	m := adapter.Method{ID: "create", Title: s.Name, Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	return a.startSetup(ctx, s.ID(), m, done)
+}
+
+func (a *App) startSetup(ctx context.Context, id string, m adapter.Method, done func(session.State)) (string, error) {
 	started := time.Now()
-	return a.startTool(ctx, s.ID(), m, func(state session.State) {
+	return a.startTool(ctx, id, m, func(state session.State) {
 		a.remotesChanged()
-		a.tellSetup(s.Name, started, state)
+		a.tellSetup(m.Title, started, state)
 		if done != nil {
 			done(state)
 		}
@@ -167,7 +171,7 @@ func (a *App) prepareAgain(ctx context.Context, id string) (string, error) {
 	if s == nil || s.Method().ID != "create" {
 		return "", errors.New("start this agent from its project again")
 	}
-	return a.startTool(ctx, id, s.Method(), func(session.State) { a.remotesChanged() })
+	return a.startSetup(ctx, id, s.Method(), nil)
 }
 
 // lastWords is what a command said last, without the marks of an error.
@@ -398,8 +402,10 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			a.answerClaude(list)
 			a.openDoors(ctx, list)
-			for _, n := range needs.due(list, time.Now()) {
-				a.tell(n)
+			if a.alerts.Address() != "" {
+				for key, n := range needs.due(list, time.Now()) {
+					a.tell(n, func(arrived bool) { needs.settle(key, arrived) })
+				}
 			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
