@@ -31,7 +31,11 @@ const (
 func (s Spec) sandboxed() bool { return s.Place == PlaceContainer || s.Place == PlaceMicroVM }
 
 // Sandboxed reports whether the remote runs apart from the host.
-func (r Remote) Sandboxed() bool { return r.Place == PlaceContainer || r.Place == PlaceMicroVM }
+func (r Remote) Sandboxed() bool { return r.Place != PlaceHost }
+
+// SharesLogin reports whether the remote uses the login common to this
+// host's sandboxes. One in a cluster has its own.
+func (r Remote) SharesLogin() bool { return r.Place == PlaceContainer || r.Place == PlaceMicroVM }
 
 // What an agent may do without asking.
 const (
@@ -276,7 +280,10 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 
 // Serve is what a container runs: clone the repository if there is none yet,
 // trust the folder, and run the vendor's server until it ends.
-func (m *Manager) Serve(ctx context.Context, s Spec, out io.Writer, logf func(string, ...any)) error {
+func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, logf func(string, ...any)) error {
+	if keep {
+		return keepServing(ctx, out, func() error { return m.Serve(ctx, s, false, out, logf) })
+	}
 	if s.Harness != "claude" {
 		return fmt.Errorf("%s cannot run in a container yet", s.Harness)
 	}
@@ -289,6 +296,9 @@ func (m *Manager) Serve(ctx context.Context, s Spec, out io.Writer, logf func(st
 	}
 	if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
 		return err
+	}
+	if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
+		defer func() { _ = os.Remove(servingFile) }()
 	}
 	return runAsInit(bin, append([]string{s.Harness}, claudeArgs(s)...))
 }
@@ -321,7 +331,7 @@ func (m *Manager) Login(id, name string) (adapter.Method, error) {
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	if !s.sandboxed() {
+	if s.Place == PlaceHost {
 		return adapter.Method{}, fmt.Errorf("%s uses this host's own %s login", id, s.Harness)
 	}
 	if name == "" {
@@ -331,7 +341,12 @@ func (m *Manager) Login(id, name string) (adapter.Method, error) {
 	if !ok || (name != s.Harness && name != "gh") {
 		return adapter.Method{}, fmt.Errorf("cannot sign in to %s in a sandbox", name)
 	}
-	am.Argv = m.runArgs(s, "hauth", "remote", "login-inside", name)
+	am.Argv = []string{"hauth", "remote", "login-inside", name}
+	if s.Place == PlaceKubernetes {
+		am.Argv = s.kubeTool(am.Argv...)
+	} else {
+		am.Argv = m.runArgs(s, am.Argv...)
+	}
 	am.Env = nil
 	return am, nil
 }
@@ -350,6 +365,10 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 	s, err := m.known(id)
 	if err != nil {
 		return adapter.Method{}, err
+	}
+	if s.Place == PlaceKubernetes {
+		return s.kubeMethod("shell", "Terminal", 2*time.Hour,
+			"bash", "-c", `cd "$0" 2>/dev/null; exec bash`, s.Dir), nil
 	}
 	if !s.sandboxed() {
 		return adapter.Method{}, fmt.Errorf("%s does not run in a sandbox", id)

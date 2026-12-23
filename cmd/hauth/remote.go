@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -136,10 +137,13 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	}
 	add.Flags().StringVar(&spec.Name, "name", "", "name shown on the phone (default: the folder's name)")
 	add.Flags().StringVar(&spec.URL, "url", "", "opencode only: address the phone uses to reach it")
-	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder) or microvm (same, with its own kernel)")
+	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder), microvm (same, with its own kernel) or kubernetes")
 	add.Flags().StringVar(&spec.Access, "access", remote.AccessAsk, "what it may do: ask (it asks you first) or full (it never asks)")
 	add.Flags().StringVar(&spec.Repo, "repo", "", "repository to clone when the folder is empty")
 	add.Flags().StringVar(&spec.Image, "image", "", "container image to use instead of hauth's own")
+	add.Flags().StringVar(&spec.Context, "context", "", "kubernetes only: kubectl context of the cluster")
+	add.Flags().StringVar(&spec.Namespace, "namespace", "", "kubernetes only: existing namespace (default \"default\")")
+	add.Flags().StringVar(&spec.Runtime, "runtime-class", "", "kubernetes only: runtime class, e.g. gvisor or kata")
 	add.Flags().BoolVarP(&yes, "yes", "y", false, "trust the folder without asking")
 
 	byID := func(use, short string, run func(ctx context.Context, m *remote.Manager, id string) error) *cobra.Command {
@@ -191,6 +195,16 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		}),
 		newServeCmd(f),
 		newLoginInsideCmd(f),
+		newWatchCmd(manager),
+		&cobra.Command{
+			Use:   "containerfile",
+			Short: "Print the Containerfile of the sandbox image, to publish it for a cluster",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				_, err := fmt.Fprint(cmd.OutOrStdout(), remote.Containerfile())
+				return err
+			},
+		},
 		newHoldCodexCmd(),
 	)
 	return cmd
@@ -212,7 +226,10 @@ func runMethod(ctx context.Context, am adapter.Method, err error) error {
 }
 
 func newServeCmd(f *rootFlags) *cobra.Command {
-	var s remote.Spec
+	var (
+		s    remote.Spec
+		keep bool
+	)
 	cmd := &cobra.Command{
 		Use:    "serve <harness>",
 		Short:  "Run a remote in the foreground (used inside containers)",
@@ -228,7 +245,7 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			s.Harness = args[0]
-			return m.Serve(cmd.Context(), s, cmd.OutOrStdout(), func(format string, args ...any) {
+			return m.Serve(cmd.Context(), s, keep, cmd.OutOrStdout(), func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			})
 		},
@@ -237,6 +254,7 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&s.Name, "name", "", "name shown on the phone")
 	cmd.Flags().StringVar(&s.Access, "access", remote.AccessAsk, "ask or full")
 	cmd.Flags().StringVar(&s.Repo, "repo", "", "repository to clone into an empty folder")
+	cmd.Flags().BoolVar(&keep, "keep", false, "stay up and try again when the server ends")
 	return cmd
 }
 
@@ -285,4 +303,36 @@ func newHoldCodexCmd() *cobra.Command {
 			}, 0)
 		},
 	}
+}
+
+func newWatchCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:    "watch <id>",
+		Short:  "Follow a remote that runs in a cluster (used by its service)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return m.Watch(ctx, args[0], sdNotify, cmd.OutOrStdout())
+		},
+	}
+}
+
+// sdNotify sends a state to systemd; it does nothing outside a unit.
+func sdNotify(state string) {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return
+	}
+	conn, err := net.Dial("unixgram", addr)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte(state))
 }

@@ -49,6 +49,7 @@ type Remote struct {
 	URL     string    `json:"url,omitempty"`
 	Place   string    `json:"place"`
 	Access  string    `json:"access"`
+	Cluster string    `json:"cluster,omitempty"` // context and namespace
 	State   State     `json:"state"`
 	Since   time.Time `json:"since,omitzero"`
 	// NeedsLogin is set for a container whose own login is missing.
@@ -149,7 +150,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		units = append(units, unitName(id))
 	}
 	args := append([]string{"show", "--timestamp=unix",
-		"--property=Id,ActiveState,SubState,StateChangeTimestamp"}, units...)
+		"--property=Id,ActiveState,SubState,StateChangeTimestamp,StatusText"}, units...)
 	out, err := m.systemctl(ctx, args...)
 	if err != nil {
 		return nil, err
@@ -168,8 +169,15 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		s := specs[id]
 		p := props[unitName(id)]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !m.signedIn(),
+			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !m.signedIn() || p["StatusText"] == statusNeedsLogin,
 			State: stateOf(p["ActiveState"], p["SubState"])}
+		// The unit of a cluster remote is only active once the agent serves.
+		if s.Place == PlaceKubernetes {
+			r.Cluster = s.Context + "/" + s.Namespace
+			if p["ActiveState"] == "activating" {
+				r.State = StateRetrying
+			}
+		}
 		var unix int64
 		if _, err := fmt.Sscanf(p["StateChangeTimestamp"], "@%d", &unix); err == nil {
 			r.Since = time.Unix(unix, 0)
@@ -233,18 +241,26 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 		if strings.Contains(s.Dir, "://") {
 			s.Repo, s.Dir = s.Dir, ""
 		}
-		if s.Repo != "" {
+		if s.Place == PlaceKubernetes {
+			kube, err := s.resolveKube()
+			if err != nil {
+				return s, err
+			}
+			s = kube
+		} else if s.Repo != "" {
 			dir, err := m.cloneDir(s.Repo, s.Dir)
 			if err != nil {
 				return s, err
 			}
 			s.Dir = dir
 		}
-		dir, err := m.projectDir(s.Dir)
-		if err != nil {
-			return s, err
+		if s.Place != PlaceKubernetes {
+			dir, err := m.projectDir(s.Dir)
+			if err != nil {
+				return s, err
+			}
+			s.Dir = dir
 		}
-		s.Dir = dir
 	} else {
 		if s.Dir != "" && s.Dir != m.cfg.Home {
 			return s, fmt.Errorf("%s serves the whole host: leave the folder out", s.Harness)
@@ -255,6 +271,10 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	case "":
 		s.Place = PlaceHost
 	case PlaceHost:
+	case PlaceKubernetes:
+		if s.Harness != "claude" {
+			return s, fmt.Errorf("%s cannot run in a cluster yet", s.Harness)
+		}
 	case PlaceContainer, PlaceMicroVM:
 		if s.Harness != "claude" {
 			return s, fmt.Errorf("%s cannot run in a sandbox yet", s.Harness)
@@ -263,7 +283,7 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 			return s, errors.New("a sandbox cannot use a folder with a colon or a comma in its path")
 		}
 	default:
-		return s, fmt.Errorf("unknown place %q (host, container or microvm)", s.Place)
+		return s, fmt.Errorf("unknown place %q (host, container, microvm or kubernetes)", s.Place)
 	}
 	switch s.Access {
 	case "":
@@ -276,7 +296,7 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	default:
 		return s, fmt.Errorf("unknown access %q (ask or full)", s.Access)
 	}
-	if s.Image != "" && (!s.sandboxed() || strings.HasPrefix(s.Image, "-")) {
+	if s.Image != "" && ((!s.sandboxed() && s.Place != PlaceKubernetes) || strings.HasPrefix(s.Image, "-")) {
 		return s, errors.New("an image only applies to a sandbox")
 	}
 	if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
@@ -284,6 +304,9 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 		if s.perProject() {
 			s.Name = filepath.Base(s.Dir)
 		}
+	}
+	if s.Place != PlaceKubernetes && s.Context+s.Namespace+s.Runtime != "" {
+		return s, errors.New("a context, namespace or runtime class only applies to Kubernetes")
 	}
 	if strings.HasPrefix(s.Name, "-") {
 		return s, errors.New("the name cannot start with a dash")
@@ -297,7 +320,7 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 			return s, fmt.Errorf("%q is not an http(s) URL", s.URL)
 		}
 	}
-	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo} {
+	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo, "context": s.Context, "runtime class": s.Runtime} {
 		if err := checkText(what, v); err != nil {
 			return s, err
 		}
@@ -305,22 +328,26 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	return s, nil
 }
 
+func parseRepo(repo string) (*url.URL, error) {
+	u, err := url.Parse(repo)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return nil, fmt.Errorf("%q is not an https:// repository address", repo)
+	}
+	if u.User != nil {
+		return nil, errors.New("leave the credentials out of the repository address: sign in to GitHub instead")
+	}
+	return u, nil
+}
+
 // cloneDir checks a repository address and creates the folder it goes to,
 // ~/projects/<name> by default.
 func (m *Manager) cloneDir(repo, dir string) (string, error) {
-	u, err := url.Parse(repo)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return "", fmt.Errorf("%q is not an https:// repository address", repo)
-	}
-	if u.User != nil {
-		return "", errors.New("leave the credentials out of the repository address: sign in to GitHub instead")
+	name, err := repoName(repo)
+	if err != nil {
+		return "", err
 	}
 	if dir != "" {
 		return dir, nil
-	}
-	name := strings.TrimSuffix(filepath.Base(u.Path), ".git")
-	if name == "" || strings.HasPrefix(name, ".") || name == "/" {
-		return "", fmt.Errorf("%q does not name a repository", repo)
 	}
 	dir = filepath.Join(m.cfg.Home, "projects", name)
 	return dir, os.MkdirAll(dir, 0o755)
@@ -429,6 +456,10 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 		if err := m.createContainer(ctx, s, out); err != nil {
 			return "", err
 		}
+	case s.Place == PlaceKubernetes:
+		if err := m.deploy(ctx, s, out); err != nil {
+			return "", err
+		}
 	case s.Harness == "claude":
 		if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
 			return "", fmt.Errorf("trust %s: %w", s.Dir, err)
@@ -468,10 +499,16 @@ func (m *Manager) known(id string) (Spec, error) {
 
 // Restart restarts one remote.
 func (m *Manager) Restart(ctx context.Context, id string) error {
-	if _, err := m.known(id); err != nil {
+	s, err := m.known(id)
+	if err != nil {
 		return err
 	}
-	_, err := m.systemctl(ctx, "restart", "--no-block", unitName(id))
+	if s.Place == PlaceKubernetes {
+		if err := m.restartPod(ctx, s); err != nil {
+			return err
+		}
+	}
+	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return err
 }
 
@@ -483,6 +520,12 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if s.Place == PlaceKubernetes {
+		// First, so that an unreachable cluster leaves no forgotten agent.
+		if err := m.undeploy(ctx, s); err != nil {
+			return err
+		}
+	}
 	if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
 		return err
 	}
@@ -521,6 +564,9 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 	s, err := m.known(id)
 	if err != nil {
 		return adapter.Method{}, err
+	}
+	if s.Place == PlaceKubernetes {
+		return s.kubeMethod("remote", "Connect a phone", 15*time.Minute, s.serveArgs()...), nil
 	}
 	if s.sandboxed() {
 		return adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute,

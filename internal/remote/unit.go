@@ -26,10 +26,15 @@ type Spec struct {
 	Name    string
 	Dir     string // project folder; the home directory for per-host remotes
 	URL     string // opencode only: address the phone uses to reach it
-	Place   string // PlaceHost, PlaceContainer or PlaceMicroVM
+	Place   string // PlaceHost, PlaceContainer, PlaceMicroVM or PlaceKubernetes
 	Access  string // AccessAsk or AccessFull
 	Image   string // container image; empty for hauth's own
 	Repo    string // cloned into Dir when the folder has no repository yet
+
+	// Kubernetes only.
+	Context   string // kubectl context, never guessed
+	Namespace string
+	Runtime   string // runtime class, e.g. gvisor or kata; empty for the default
 }
 
 var (
@@ -46,10 +51,18 @@ func (s Spec) ID() string {
 		return s.Harness
 	}
 	slug := strings.Trim(slugPattern.ReplaceAllString(strings.ToLower(filepath.Base(s.Dir)), "-"), "-")
-	if len(slug) > 40 {
-		slug = strings.Trim(slug[:40], "-")
+	limit := 40
+	if s.Place == PlaceKubernetes {
+		limit = 30 // a StatefulSet's name takes at most 52 characters
 	}
-	sum := sha256.Sum256([]byte(s.Dir))
+	if len(slug) > limit {
+		slug = strings.Trim(slug[:limit], "-")
+	}
+	where := s.Dir
+	if s.Place == PlaceKubernetes {
+		where = strings.Join([]string{s.Context, s.Namespace, s.Repo}, "\n")
+	}
+	sum := sha256.Sum256([]byte(where))
 	parts := []string{s.Harness}
 	if slug != "" {
 		parts = append(parts, slug)
@@ -99,6 +112,9 @@ func (m *Manager) opencodeEnvPath() string {
 
 // command returns the foreground command of a remote.
 func (m *Manager) command(s Spec) ([]string, error) {
+	if s.Place == PlaceKubernetes {
+		return []string{m.cfg.Self, "remote", "watch", s.ID()}, nil
+	}
 	if s.sandboxed() {
 		bin, err := exec.LookPath("podman")
 		if err != nil {
@@ -165,7 +181,12 @@ func (m *Manager) render(s Spec) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Written by hauth. Change it with `hauth remote`, not by hand.\n")
 	fmt.Fprintf(&b, "[Unit]\nDescription=%s remote control (%s)\nStartLimitIntervalSec=0\n\n", s.Harness, escapeValue(s.Name))
-	fmt.Fprintf(&b, "[Service]\nType=exec\nWorkingDirectory=%s\n", escapeValue(s.Dir))
+	kind, dir := "Type=exec", s.Dir
+	if s.Place == PlaceKubernetes {
+		// Starting lasts until the agent serves, however long that takes.
+		kind, dir, restart = "Type=notify\nNotifyAccess=main\nTimeoutStartSec=infinity", m.cfg.Home, "15"
+	}
+	fmt.Fprintf(&b, "[Service]\n%s\nWorkingDirectory=%s\n", kind, escapeValue(dir))
 	fmt.Fprintf(&b, "Environment=%s\n%s", quoteEnv("PATH="+servicePath(m.cfg.Home)), extra)
 	fmt.Fprintf(&b, "ExecStart=%s\n", strings.Join(args, " "))
 	fmt.Fprintf(&b, "StandardInput=null\nRestart=always\nRestartSec=%s\n", restart)
@@ -177,7 +198,8 @@ func (m *Manager) render(s Spec) (string, error) {
 	b.WriteString("KillMode=mixed\nTimeoutStopSec=30\nOOMPolicy=continue\n\n")
 	b.WriteString("[Install]\nWantedBy=default.target\n\n")
 	fmt.Fprintf(&b, "[X-Hauth]\nHarness=%s\nName=%s\nDir=%s\n", s.Harness, s.Name, s.Dir)
-	for _, kv := range [][2]string{{"URL", s.URL}, {"Place", s.Place}, {"Access", s.Access}, {"Image", s.Image}, {"Repo", s.Repo}} {
+	for _, kv := range [][2]string{{"URL", s.URL}, {"Place", s.Place}, {"Access", s.Access}, {"Image", s.Image}, {"Repo", s.Repo},
+		{"Context", s.Context}, {"Namespace", s.Namespace}, {"Runtime", s.Runtime}} {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 		}
@@ -221,6 +243,12 @@ func parseSpec(unit string) (Spec, bool) {
 			s.Image = v
 		case "Repo":
 			s.Repo = v
+		case "Context":
+			s.Context = v
+		case "Namespace":
+			s.Namespace = v
+		case "Runtime":
+			s.Runtime = v
 		}
 	}
 	return s, s.Harness != "" && s.Dir != ""

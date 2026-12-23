@@ -23,7 +23,7 @@ function signedOut(harness) {
   return !!h && (h.source === "none" || h.validity === "invalid");
 }
 
-const PLACE_NAMES = { container: "sandbox", microvm: "micro-VM" };
+const PLACE_NAMES = { container: "sandbox", microvm: "micro-VM", kubernetes: "cluster" };
 const sandboxed = (r) => r.place in PLACE_NAMES;
 
 function needsLogin(r) {
@@ -119,7 +119,7 @@ function renderRemoteSheet() {
 
   if (signIn) {
     sheetBody.append(el("p", "hint", sandboxed(r)
-      ? `Sandboxes have their own ${r.harness} login, shared by all of them. The agent starts right after.`
+      ? r.cluster ? `This agent has its own ${r.harness} login, kept in the cluster.` : `Sandboxes have their own ${r.harness} login, shared by all of them. The agent starts right after.`
       : "The agent starts right after."));
   } else if (r.state === "running") {
     sheetBody.append(el("p", "hint", {
@@ -139,7 +139,8 @@ function renderRemoteSheet() {
       kv.append(row);
     };
     add("folder", r.dir, true);
-    add("runs", sandboxed(r) ? `in a ${PLACE_NAMES[r.place]} that sees only this folder` : "directly on this host");
+    add("runs", r.cluster ? `in the cluster ${r.cluster}` :
+      sandboxed(r) ? `in a ${PLACE_NAMES[r.place]} that sees only this folder` : "directly on this host");
     add("access", r.access === "full" ? "never asks" : "asks you first");
     sheetBody.append(kv);
   }
@@ -169,8 +170,8 @@ function renderRemoteSheet() {
     await refreshRemotes();
   }));
   actions.append(actionBtn("Remove", "danger", async () => {
-    const lost = sandboxed(r) ? " What was installed in its sandbox is lost." : "";
-    if (!confirm(`Stop ${r.name} and remove it? The project folder stays.${lost}`)) return;
+    const lost = sandboxed(r) ? r.cluster ? " Its clone and its login in the cluster are deleted." : " What was installed in its sandbox is lost." : "";
+    if (!confirm(`Stop ${r.name} and remove it?${r.cluster ? "" : " The project folder stays."}${lost}`)) return;
     await api(`/api/remotes/${r.id}/remove`);
     closeSheet();
     await refreshRemotes();

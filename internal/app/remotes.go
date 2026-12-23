@@ -142,7 +142,7 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error
 			a.cfg.Logf("could not remove the container of %s: %v", id, err)
 		}
 		if kind != "shell" {
-			a.wakeRemotes(func(r remote.Remote) bool { return r.Sandboxed() || r.ID == id })
+			a.wakeRemotes(func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
 		}
 	})
 }
