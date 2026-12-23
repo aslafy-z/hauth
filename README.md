@@ -26,6 +26,7 @@ Underneath are the **official** remote control servers of Claude Code, Codex and
 - **One binary.** No database, no web server, no account. Agents are systemd user services that you can read.
 - **Sandboxed by default on the page.** Each agent gets a rootless container that sees its project and nothing else of your server.
 - **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you.
+- **Agents can start agents**, if you allow it: at most five, with no more rights than the one that asks.
 - **Sign in from your phone.** No browser on the server, no port forwarding for a login.
 - **Your projects are already there.** Folders of the server, your GitHub repositories, any `https://` repository, or a name for a new one.
 
