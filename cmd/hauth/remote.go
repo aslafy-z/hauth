@@ -155,6 +155,10 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if m.Stopped(cmd.Context(), id) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s is saved, and stays stopped. To start it: hauth remote start %s\n", id, id)
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s started. State: hauth remote list. Connect a phone: hauth remote connect %s\n", id, id)
 			return nil
 		},

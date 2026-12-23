@@ -564,12 +564,12 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		}
 		s = settled
 	}
-	replaces := err == nil && old.sandboxed()
+	recorded := err == nil
+	replaces, stopped := recorded && old.sandboxed(), recorded && m.Stopped(ctx, id)
 	if replaces {
-		_, disabled := m.systemctl(ctx, "is-enabled", unitName(id))
 		_, _ = m.systemctl(ctx, "stop", unitName(id))
 		defer func() {
-			if failure != nil && disabled == nil {
+			if failure != nil && !stopped {
 				// Whatever is on record starts again, with its container.
 				_, _ = m.systemctl(context.WithoutCancel(ctx), "start", "--no-block", unitName(id))
 			}
@@ -594,7 +594,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 			return "", err
 		}
 	case s.Place == PlaceKubernetes:
-		if err := m.deploy(ctx, s, out); err != nil {
+		if err := m.deploy(ctx, s, !stopped, out); err != nil {
 			return "", err
 		}
 	case s.Harness == "claude":
@@ -617,14 +617,27 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := common.WriteFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
 		return "", err
 	}
-	if _, err := m.systemctl(ctx, "daemon-reload"); err != nil {
-		return "", err
+	_, err = m.systemctl(ctx, "daemon-reload")
+	if err == nil && stopped {
+		return id, nil // new settings are no reason to start it
 	}
-	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+	if err == nil {
+		_, err = m.systemctl(ctx, "enable", unitName(id))
+	}
+	if err != nil {
+		if !recorded { // or the next try would take it for one that was stopped
+			_ = os.Remove(filepath.Join(m.unitDir(), unitName(id)))
+		}
 		return "", err
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return id, err
+}
+
+// Stopped reports whether the owner stopped a remote.
+func (m *Manager) Stopped(ctx context.Context, id string) bool {
+	out, err := m.systemctl(ctx, "show", "--property=UnitFileState", "--value", unitName(id))
+	return err == nil && strings.TrimSpace(out) == "disabled"
 }
 
 // Refresh writes the units of all remotes again after an update of hauth, or a
@@ -666,8 +679,13 @@ func (m *Manager) NeedsInstall(s Spec) bool {
 	if s.Place != PlaceHost {
 		return false
 	}
-	_, err := m.lookPath(s.Harness)
-	return err != nil
+	return m.missing(s.Harness)
+}
+
+// missing reports whether this host has no copy of a CLI that could run.
+func (m *Manager) missing(name string) bool {
+	path, err := m.lookPath(name)
+	return err != nil || installer.CutShort(path)
 }
 
 func (m *Manager) install(ctx context.Context, harness string, out io.Writer) error {
@@ -680,11 +698,17 @@ func (m *Manager) install(ctx context.Context, harness string, out io.Writer) er
 		return err
 	}
 	defer unlock()
-	if _, err := m.lookPath(harness); err == nil {
+	if !m.missing(harness) {
 		return nil // another agent's setup just did it
 	}
 	fmt.Fprintf(out, "Installing %s, once.\n", harness)
-	return run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) })
+	if err := run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }); err != nil {
+		return err
+	}
+	if path, err := m.lookPath(harness); err == nil && installer.CutShort(path) {
+		return fmt.Errorf("%s is damaged and its installer left it so: delete it and try again", path)
+	}
+	return nil
 }
 
 // ResolveChange is Resolve for the page, whose form does not show everything:
@@ -751,7 +775,13 @@ func (m *Manager) lockFile(ctx context.Context, name string) (unlock func(), err
 
 // Stop stops one remote until Start, also across reboots.
 func (m *Manager) Stop(ctx context.Context, id string) error {
-	return m.turn(ctx, id, 0, "disable", "--now")
+	if err := m.turn(ctx, id, 0, "disable", "--now"); err != nil {
+		return err
+	}
+	// One that ended badly when told to stop is stopped all the same. There is
+	// nothing to forget about the others, which systemd calls an error.
+	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
+	return nil
 }
 
 // Start starts one that was stopped.
@@ -778,21 +808,32 @@ func (m *Manager) turn(ctx context.Context, id string, pods int, verb ...string)
 	return err
 }
 
-// Restart restarts one remote.
+// Restart restarts one remote, or starts one that was stopped.
 func (m *Manager) Restart(ctx context.Context, id string) error {
+	return m.restart(ctx, id, true)
+}
+
+// restart leaves a remote that was stopped as it is, unless told otherwise.
+func (m *Manager) restart(ctx context.Context, id string, evenStopped bool) error {
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if !evenStopped && m.Stopped(ctx, id) {
+		return nil
+	}
 	s, err := m.known(id)
 	if err != nil {
 		return err
 	}
 	if s.Place == PlaceKubernetes {
-		if err := m.restartPod(ctx, s); err != nil {
+		if err := errors.Join(m.scale(ctx, s, 1), m.restartPod(ctx, s)); err != nil {
 			return err
 		}
+	}
+	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+		return err
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return err
@@ -852,7 +893,7 @@ func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
 	var errs []error
 	for _, r := range remotes {
 		if r.State != StateRunning && r.State != StateStopped && match(r) {
-			errs = append(errs, m.Restart(ctx, r.ID))
+			errs = append(errs, m.restart(ctx, r.ID, false))
 		}
 	}
 	return errors.Join(errs...)

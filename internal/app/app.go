@@ -55,6 +55,7 @@ type App struct {
 
 	projects projectList
 	alerts   *alert.Sender
+	needs    watch
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event
@@ -226,7 +227,8 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 
 	a.mu.Lock()
 	if id, ok := a.byHarness[name]; ok {
-		if s := a.sessions[id]; s != nil {
+		// The setup of an agent that has the name of its CLI is not a sign-in.
+		if s := a.sessions[id]; s != nil && s.Method().ID != "create" {
 			state, _ := s.State()
 			v.SessionID = id
 			v.SessionMethod, v.SessionInput, v.SessionSite = s.Method().ID, s.Method().Input.String(), s.Method().Site

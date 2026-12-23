@@ -85,6 +85,18 @@ func TestWatch(t *testing.T) {
 	if got := run(w, 60, always(agent("shop", failing))); got != "shop keeps failing" {
 		t.Errorf("network back: %s", got)
 	}
+	// Its owner acts, it holds for four minutes, then fails again.
+	run(w, 1, always(agent("shop", ok)))
+	w.forget("claude-shop")
+	run(w, 3, always(agent("shop", ok)))
+	if got := run(w, 60, always(agent("shop", failing))); got != "shop keeps failing" {
+		t.Errorf("a repair that did not hold: %s", got)
+	}
+	// While hauth answers Claude for one agent, the others wait their turn.
+	inTurn := func(r *remote.Remote) { r.State, r.Starting = remote.StateRetrying, true }
+	if got := run(&watch{}, 20, always(agent("a", inTurn))); got != "" {
+		t.Errorf("about to be answered: %s", got)
+	}
 	if got := run(&watch{}, 60, always(agent("a", endsSoon), agent("b", endsSoon))); got != "Sign in to Claude before Jan 12" {
 		t.Errorf("sign-in about to end: %s", got)
 	}

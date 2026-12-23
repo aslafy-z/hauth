@@ -199,7 +199,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 				"give this server a tag: https://tailscale.com/kb/1068/tags")
 		}
 	} else if _, err := exec.LookPath("tailscale"); err == nil {
-		add(Warn, "access", "no owner set: behind `tailscale serve`, everyone on your tailnet could use the kiosk", "hauth setup --owner <your Tailscale login>")
+		add(Warn, "access", "no owner set: the page refuses what comes through `tailscale serve`", "hauth setup --owner <your Tailscale login>")
 	}
 	if c, ok := h.memory(); ok {
 		out = append(out, c)
@@ -214,9 +214,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	}
 	if err := h.cfg.Remotes.Podman(); err != nil {
 		add(Warn, "sandboxes", err.Error(), "")
-	} else if !h.mapsUsers() {
+	} else if free, ok := h.mapsUsers(); !ok {
 		add(Fail, "sandboxes", "Podman has no user IDs to give to containers",
-			fmt.Sprintf("sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 %s && podman system migrate", h.user()))
+			fmt.Sprintf("sudo usermod --add-subuids %[1]d-%[2]d --add-subgids %[1]d-%[2]d %[3]s && podman system migrate", free, free+65535, h.user()))
 	} else if err := h.cfg.Remotes.MicroVM(); err != nil {
 		add(OK, "sandboxes", "containers; "+err.Error(), "")
 	} else {
@@ -298,9 +298,11 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 	return []Check{{OK, name, "signed in", ""}}
 }
 
-// mapsUsers reports whether this user has the ranges rootless Podman needs.
-// Hosts that keep them elsewhere than in files get the benefit of the doubt.
-func (h *Host) mapsUsers() bool {
+// mapsUsers reports whether this user has the ranges rootless Podman needs, and
+// where the next free one starts. Hosts that keep them elsewhere than in files
+// get the benefit of the doubt.
+func (h *Host) mapsUsers() (free int, ok bool) {
+	free, ok = 100000, true
 	for _, file := range []string{"/etc/subuid", "/etc/subgid"} {
 		data, err := os.ReadFile(filepath.Join(h.cfg.Root, file))
 		if err != nil {
@@ -308,14 +310,17 @@ func (h *Host) mapsUsers() bool {
 		}
 		found := false
 		for line := range strings.Lines(string(data)) {
-			who, _, _ := strings.Cut(line, ":")
-			found = found || who == h.user() || who == strconv.Itoa(h.cfg.UID)
+			parts := strings.Split(strings.TrimSpace(line), ":")
+			found = found || parts[0] == h.user() || parts[0] == strconv.Itoa(h.cfg.UID)
+			if len(parts) == 3 {
+				start, _ := strconv.Atoi(parts[1])
+				size, _ := strconv.Atoi(parts[2])
+				free = max(free, start+size)
+			}
 		}
-		if !found {
-			return false
-		}
+		ok = ok && found
 	}
-	return true
+	return free, ok
 }
 
 // disk warns before the sandboxes' image, builds and clones fill it.

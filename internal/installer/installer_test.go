@@ -471,6 +471,23 @@ func TestInstalledSeesDamage(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv("HOME", t.TempDir())
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "whole"), program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "half"), program[:len(program)/2], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if CutShort(filepath.Join(dir, "whole")) || !CutShort(filepath.Join(dir, "half")) {
+		t.Error("a whole program and half of it look the same")
+	}
 	for name, c := range map[string]struct {
 		content string
 		want    bool
@@ -485,6 +502,13 @@ func TestInstalledSeesDamage(t *testing.T) {
 		}
 		if got := Installed("claude"); got != c.want {
 			t.Errorf("%s: installed = %v", name, got)
+		}
+		// codex has no oldest version, so it is never run to be checked.
+		if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(c.content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := Installed("codex"); got != c.want && name != "crashes" {
+			t.Errorf("codex, %s: installed = %v", name, got)
 		}
 	}
 }

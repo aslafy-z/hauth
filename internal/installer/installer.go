@@ -7,8 +7,10 @@ package installer
 
 import (
 	"context"
+	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,6 +206,9 @@ type verdict struct {
 // recent reports whether the CLI at path is at least s.Since. One that does
 // not tell its version gets the benefit of the doubt.
 func (s spec) recent(path string) bool {
+	if CutShort(path) {
+		return false
+	}
 	if s.Since == "" {
 		return true
 	}
@@ -224,7 +229,7 @@ func (s spec) recent(path string) bool {
 	if err == nil {
 		version = versionNumber.FindString(string(out))
 	}
-	if damaged(info, err) {
+	if damaged(err) {
 		return false
 	}
 	ok := version == "" || !older(version, s.Since)
@@ -236,10 +241,33 @@ func (s spec) recent(path string) bool {
 	return ok
 }
 
-// damaged reports whether a download was cut short: installing again is then
-// the only way out.
-func damaged(info os.FileInfo, err error) bool {
-	if info.Size() == 0 || errors.Is(err, syscall.ENOEXEC) {
+// CutShort reports whether the file of a CLI is only the beginning of one,
+// after a power cut or on a full disk: installing it again is then the only
+// way out. It does not run the file.
+func CutShort(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false // one that only runs is fine
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return err == nil
+	}
+	magic := make([]byte, len(elf.ELFMAG))
+	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != elf.ELFMAG {
+		return false // a script
+	}
+	program, err := elf.NewFile(f)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(program.Progs, func(p *elf.Prog) bool { return p.Off+p.Filesz > uint64(info.Size()) })
+}
+
+// damaged reports whether a CLI failed in the way of one that is cut short.
+func damaged(err error) bool {
+	if errors.Is(err, syscall.ENOEXEC) {
 		return true
 	}
 	var exit *exec.ExitError

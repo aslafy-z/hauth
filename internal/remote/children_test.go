@@ -262,6 +262,14 @@ func TestChildLeavesDotfiles(t *testing.T) {
 			t.Errorf("%s is where %s leads", dir, link)
 		}
 	}
+	// The address of the repository leads to the same folder.
+	git := mkdir(t, home, "projects/dotfiles/.git")
+	if err := os.WriteFile(filepath.Join(git, "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/you/dotfiles.git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := m.Child(boss, "https://github.com/you/dotfiles"); err == nil {
+		t.Errorf("opened %s through its address", s.Dir)
+	}
 	mkdir(t, home, "projects/plain")
 	if _, err := m.Child(boss, "projects/plain"); err != nil {
 		t.Error(err)
