@@ -47,9 +47,11 @@ const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
 // Failed setups that were read on this device, by session, so that they leave
 // the list.
 const READ_KEY = "hauth.read";
-const readFailures = () => { try { return JSON.parse(localStorage.getItem(READ_KEY)) || []; } catch { return []; } };
+let readHere = []; // for browsers that keep nothing
+const readFailures = () => { try { return [...readHere, ...(JSON.parse(localStorage.getItem(READ_KEY)) || [])]; } catch { return readHere; } };
 function markRead(id) {
-  try { localStorage.setItem(READ_KEY, JSON.stringify([...readFailures(), id].slice(-20))); } catch { /* private mode */ }
+  readHere = [...readHere, id].slice(-20);
+  try { localStorage.setItem(READ_KEY, JSON.stringify([...new Set(readFailures())].slice(-20))); } catch { /* private mode */ }
 }
 
 function seedRemoteSessions() {
@@ -66,12 +68,18 @@ function seedRemoteSessions() {
         url: v.url, code: v.code, prompt: v.prompt,
       };
     } else if (s && s.id === v.id) {
-      s.tool ||= tool; // started elsewhere: its first event does not say what it is
+      s.tool = tool; // started elsewhere: its first event does not say what it is
       s.url ||= v.url;
       s.code ||= v.code;
       s.prompt ||= v.prompt;
       if (s.state === "running") s.state = v.state;
     }
+  }
+  // A setup that ended leaves the list, unless it is the last word of its
+  // agent, and a failure at that, or is on screen.
+  for (const [id, s] of Object.entries(state.sessions)) {
+    const v = state.remotes.sessions?.[id];
+    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) delete state.sessions[id];
   }
 }
 
