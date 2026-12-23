@@ -811,6 +811,7 @@ function renderOtherForm(harness) {
     go.disabled = true;
     try {
       const res = await api("/api/remotes", harness === "opencode" ? { harness, url: url.value.trim() } : { harness });
+      if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: NAMES[harness] });
       state.remote = res.id;
       await refreshRemotes();
     } catch (err) { toastError(err); }

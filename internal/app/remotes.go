@@ -106,7 +106,7 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if s.Place == remote.PlaceKubernetes || (s.Place == remote.PlaceHost && s.Repo == "") {
+	if s.Place == remote.PlaceKubernetes || (s.Place == remote.PlaceHost && s.Repo == "" && !a.cfg.Remotes.NeedsInstall(s)) {
 		defer a.remotesChanged()
 		ctx, cancel := detached(ctx)
 		defer cancel()
@@ -127,19 +127,23 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	return s.ID(), sessionID, err
 }
 
-// prepare adds an agent with our own command, in a session: cloning or
-// building the sandbox can take minutes, and the page shows the progress.
+// prepare adds an agent with our own command, in a session: installing a CLI,
+// cloning or building the sandbox can take minutes, and the page shows the progress.
 func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.State)) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	argv := []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access,
-		"--repo", s.Repo, "--image", s.Image, "--parent", s.Parent, "--yes"}
+	argv := []string{self, "remote", "add", s.Harness}
+	if s.Harness == "claude" { // the others serve the whole host
+		argv = append(argv, s.Dir)
+	}
+	argv = append(argv, "--name", s.Name, "--in", s.Place, "--access", s.Access,
+		"--repo", s.Repo, "--image", s.Image, "--parent", s.Parent, "--url", s.URL, "--yes")
 	if s.StartsAgents {
 		argv = append(argv, "--can-start-agents")
 	}
-	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	m := adapter.Method{ID: "create", Title: "Prepare the agent", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
 	return a.startTool(ctx, s.ID(), m, func(state session.State) {
 		a.remotesChanged()
 		if done != nil {

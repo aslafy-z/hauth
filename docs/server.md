@@ -21,14 +21,16 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 ~/.local/bin/hauth setup   # starts the page now and at every boot
 ```
 
-`hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay.
+Plan for 4 GB of memory, swap included, and 10 GB of free disk.
+
+hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay.
 
 ## Open the page
 
 It only listens on `127.0.0.1:43117`.
 
-- **SSH**: `ssh -L 43117:127.0.0.1:43117 agent@server`, then <http://localhost:43117>.
-- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests. Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
+- **SSH**: `ssh -L 43117:127.0.0.1:43117 you@server` with any login of the server, then <http://localhost:43117>.
+- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
 
 Do not put it behind a public reverse proxy: whoever opens the page can run commands on the server.
 

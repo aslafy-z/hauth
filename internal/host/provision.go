@@ -59,7 +59,11 @@ func (h *Host) Provision(ctx context.Context, name, owner string, podman bool, o
 	if owner != "" {
 		args = append(args, "--owner", owner)
 	}
-	return h.stream(ctx, out, "runuser", args...)
+	if err := h.stream(ctx, out, "runuser", args...); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "note  hauth runs as %s. Its commands start with: sudo -iu %s hauth\n", name, name)
+	return nil
 }
 
 func homeOf(name string) string {

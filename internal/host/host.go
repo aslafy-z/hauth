@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -37,6 +38,8 @@ type Config struct {
 	Runner  common.Runner
 	MemInfo string // path of /proc/meminfo, overridden in tests
 	Root    string // prefix of absolute paths, for tests
+	// FreeBytes is the space left where a path is; replaced in tests.
+	FreeBytes func(path string) (uint64, error)
 	// Stream runs a command with its output going to out; replaced in tests.
 	Stream func(ctx context.Context, out io.Writer, name string, args ...string) error
 }
@@ -82,7 +85,7 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 		return nil, fmt.Errorf("%q is not a Tailscale login", owner)
 	}
 	if err := h.cfg.Remotes.Available(ctx); err != nil {
-		return nil, fmt.Errorf("%w\nlog in to this user over SSH (not with su or sudo) and try again", err)
+		return nil, fmt.Errorf("%w\nopen a session of this user (over SSH, or with sudo -iu) and try again", err)
 	}
 	if owner == "" {
 		owner = h.owner() // running setup again keeps the owner
@@ -167,10 +170,12 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	add := func(l Level, name, detail, fix string) { out = append(out, Check{l, name, detail, fix}) }
 
 	if h.cfg.UID == 0 {
-		add(Fail, "user", "running as root: agents would own the whole machine", "create a user for them and run hauth as that user")
+		add(Fail, "user", "this is root; hauth runs as the agents' own user",
+			"sudo -iu agent hauth doctor, or to create that user: hauth setup --as agent")
+		return out
 	}
 	if err := h.cfg.Remotes.Available(ctx); err != nil {
-		add(Fail, "systemd", err.Error(), "log in to this user over SSH, not with su or sudo")
+		add(Fail, "systemd", err.Error(), "open a session of this user: over SSH, or sudo -iu "+h.user())
 		return out
 	}
 	add(OK, "systemd", "user services available", "")
@@ -194,6 +199,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		add(Warn, "access", "no owner set: behind `tailscale serve`, everyone on your tailnet could use the kiosk", "hauth setup --owner <your Tailscale login>")
 	}
 	if c, ok := h.memory(); ok {
+		out = append(out, c)
+	}
+	if c, ok := h.disk(); ok {
 		out = append(out, c)
 	}
 
@@ -278,6 +286,29 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 		return []Check{{Warn, name, "the login ends on " + st.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth login " + name}}
 	}
 	return []Check{{OK, name, "signed in", ""}}
+}
+
+// disk warns before the sandboxes' image, builds and clones fill it.
+func (h *Host) disk() (Check, bool) {
+	free := h.cfg.FreeBytes
+	if free == nil {
+		free = freeBytes
+	}
+	n, err := free(h.cfg.Home)
+	if err != nil {
+		return Check{}, false
+	}
+	detail := fmt.Sprintf("%.1f GB free", float64(n)/1e9)
+	if n < 5e9 {
+		return Check{Warn, "disk", detail + ": the sandboxes, their tools and your projects need more", "free some space: podman system df shows what the sandboxes take"}, true
+	}
+	return Check{OK, "disk", detail, ""}, true
+}
+
+func freeBytes(path string) (uint64, error) {
+	var st syscall.Statfs_t
+	err := syscall.Statfs(path, &st)
+	return st.Bavail * uint64(st.Bsize), err
 }
 
 // memory warns about hosts where one build can take everything down.

@@ -28,6 +28,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/claude"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/installer"
 )
 
 // State of a remote, derived from its systemd unit.
@@ -90,6 +91,8 @@ type Config struct {
 	// Stream runs a long command with its output going to out; replaced in
 	// tests.
 	Stream func(ctx context.Context, out io.Writer, stdin, name string, args ...string) error
+	// Install puts a vendor's CLI on this host; replaced in tests.
+	Install func(ctx context.Context, harness string, logf func(string, ...any)) error
 }
 
 // Manager creates, lists, and removes remotes.
@@ -504,6 +507,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	// Everything that takes long or may fail comes before touching the agent
 	// that already runs, if there is one.
+	if m.NeedsInstall(s) {
+		if err := m.install(ctx, s.Harness, out); err != nil {
+			return "", err
+		}
+	}
 	if _, err := m.program(s); err != nil {
 		return "", err
 	}
@@ -610,6 +618,25 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return id, err
+}
+
+// NeedsInstall reports whether adding s first installs its CLI on this host.
+// Sandboxes and clusters bring their own.
+func (m *Manager) NeedsInstall(s Spec) bool {
+	if s.Place != PlaceHost {
+		return false
+	}
+	_, err := m.lookPath(s.Harness)
+	return err != nil
+}
+
+func (m *Manager) install(ctx context.Context, harness string, out io.Writer) error {
+	run := m.cfg.Install
+	if run == nil {
+		run = installer.Install
+	}
+	fmt.Fprintf(out, "Installing %s, once.\n", harness)
+	return run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) })
 }
 
 // ResolveChange is Resolve for the page, whose form does not show everything:

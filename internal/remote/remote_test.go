@@ -79,6 +79,29 @@ func mkdir(t *testing.T, parts ...string) string {
 	return p
 }
 
+func TestAddInstallsAMissingCLI(t *testing.T) {
+	m, _, home := newTest(t)
+	bin := filepath.Join(home, ".local", "bin", "claude")
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	host := Spec{Harness: "claude", Dir: mkdir(t, home, "shop"), Place: PlaceHost}
+	if !m.NeedsInstall(host) || m.NeedsInstall(Spec{Harness: "claude", Place: PlaceContainer}) {
+		t.Error("only an agent on the host needs the host's CLI")
+	}
+	m.cfg.Install = func(context.Context, string, func(string, ...any)) error { return errors.New("no network") }
+	if _, err := m.Add(context.Background(), host, io.Discard); err == nil || !strings.Contains(err.Error(), "no network") {
+		t.Errorf("got %v", err)
+	}
+	m.cfg.Install = func(_ context.Context, harness string, _ func(string, ...any)) error {
+		return os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755)
+	}
+	if _, err := m.Add(context.Background(), host, io.Discard); err != nil || m.NeedsInstall(host) {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestAddClaudeWritesUnitTrustsAndStarts(t *testing.T) {
 	m, f, home := newTest(t)
 	dir := mkdir(t, home, "projects", `50% $HOME "x"`)
