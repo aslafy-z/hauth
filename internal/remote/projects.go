@@ -226,15 +226,7 @@ func repoKey(address string) string {
 // than run git, which would obey whatever configuration an agent left there.
 func originOf(dir string) string {
 	path := filepath.Join(dir, ".git", "config")
-	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
-		return ""
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	data, err := readSmall(path)
 	if err != nil {
 		return ""
 	}

@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aslafy-z/hauth/internal/adapter/all"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
 // record writes the unit of an agent, as Add would.
@@ -230,5 +233,37 @@ func TestChildFollowsItsParentsRights(t *testing.T) {
 	record(t, m, parent)
 	if _, err := m.settleChild(child); err == nil {
 		t.Error("its parent may no longer start others")
+	}
+}
+
+// What a sandbox can reach is not trusted further than it has to be. Whoever
+// writes in the folder that the home's own files come from has the
+// host.
+func TestChildLeavesDotfiles(t *testing.T) {
+	m, _, home := newTest(t)
+	mkdir(t, home, "projects/boss")
+	boss := record(t, m, Spec{Harness: "claude", Dir: "~/projects/boss", Place: PlaceContainer, StartsAgents: true})
+	all.Register(common.Config{Home: home})
+	if got, err := m.Login(boss, SignIn{CLI: "gh", Host: "github.com", Method: "device"}); err != nil || strings.Join(got.Links, " ") != "github.com" {
+		t.Errorf("links = %q, %v", got.Links, err)
+	}
+	for dir, link := range map[string]string{"dotfiles": ".bashrc", "conf": ".config/nvim", "tools": ".local/bin/deploy"} {
+		file := filepath.Join(mkdir(t, home, "projects/"+dir), "file")
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, link)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(file, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Child(boss, "projects/"+dir); err == nil {
+			t.Errorf("%s is where %s leads", dir, link)
+		}
+	}
+	mkdir(t, home, "projects/plain")
+	if _, err := m.Child(boss, "projects/plain"); err != nil {
+		t.Error(err)
 	}
 }

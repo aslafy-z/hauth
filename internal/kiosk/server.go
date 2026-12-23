@@ -256,14 +256,17 @@ func (s *Server) routes() http.Handler {
 // sandboxes on the host can reach it, so what comes from there is refused.
 //
 // Without an owner, starting and entering agents still takes a loopback or
-// allowed Host: these requests run commands on the host.
+// allowed Host: these requests run commands on the host. A client can write
+// any Host through a proxy that passes it on, as `tailscale serve` does, so
+// loopback only counts for requests that no proxy marked as its own.
 func (s *Server) checkOwner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, login, forwarded := hostnameOf(r.Host), r.Header.Get("Tailscale-User-Login"), r.Header.Values("X-Forwarded-For")
 		refusal := ""
 		switch {
 		case s.owner == "":
-			if (s.localOnly || s.reachesAgents(r)) && !s.hostAllowed(host) {
+			direct := isLoopbackHost(host) && !proxied(r)
+			if (s.localOnly || s.reachesAgents(r)) && !direct && !s.allowedHosts[host] {
 				refusal = fmt.Sprintf("open the kiosk through localhost, or run `hauth setup --owner <Tailscale login>` to use it as %q", host)
 			}
 		case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
@@ -281,6 +284,16 @@ func (s *Server) checkOwner(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// proxied reports whether a request came through a proxy that says so.
+func proxied(r *http.Request) bool {
+	for name := range r.Header {
+		if name == "Forwarded" || strings.HasPrefix(name, "X-Forwarded-") || strings.HasPrefix(name, "Tailscale-") {
+			return true
+		}
+	}
+	return false
 }
 
 // reachesAgents reports whether a request starts an agent, enters one, or
@@ -344,15 +357,15 @@ func (s *Server) checkOriginHost(next http.Handler) http.Handler {
 				return
 			}
 		}
+		// A page of another site can only send this type after a preflight,
+		// which the kiosk never grants. Tools that post to an address found in
+		// a repository, like git-lfs, send another type.
+		if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); r.Method == http.MethodPost && t != "application/json" {
+			writeErr(w, http.StatusUnsupportedMediaType, errors.New("requests must be application/json"))
+			return
+		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) hostAllowed(host string) bool {
-	if host == "" {
-		return false
-	}
-	return isLoopbackHost(host) || s.allowedHosts[host]
 }
 
 // sameHost compares an origin with a Host header, port included. Some proxies
@@ -426,11 +439,6 @@ func ensureLoopbackAddr(listen string) error {
 }
 
 func decodeBody(r *http.Request, v any) error {
-	// A page of another site can only send this type after a preflight, which
-	// the kiosk never grants.
-	if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
-		return errors.New("the request body must be application/json")
-	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("invalid request body: %w", err)

@@ -340,6 +340,7 @@ func TestInstallRoute(t *testing.T) {
 	ctrl := newStubController()
 	s := newTestServer(t, ctrl)
 	req := httptest.NewRequest("POST", "/api/harness/claude/install", nil)
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "127.0.0.1:43117"
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)

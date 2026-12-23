@@ -70,6 +70,7 @@ func TestWithoutOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Content-Type", "application/json")
 		req.Host = tc.host
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
@@ -103,16 +104,57 @@ func TestAgentSessionsNeedAKnownHost(t *testing.T) {
 }
 
 // Another site can send a form or plain text without asking first.
-func TestBodyMustBeJSON(t *testing.T) {
+func TestPostsMustBeJSON(t *testing.T) {
 	ctrl := newStubController()
 	s := newTestServer(t, ctrl)
-	req := httptest.NewRequest("POST", "/api/remotes", strings.NewReader(`{"harness":"claude","dir":"web","trust_folder":true}`))
-	req.Host = "localhost"
-	req.Header.Set("Content-Type", "text/plain")
-	rec := httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest || len(ctrl.remoteCalls) != 0 {
-		t.Errorf("%d, %v", rec.Code, ctrl.remoteCalls)
+	for _, kind := range []string{"", "text/plain", "application/vnd.git-lfs+json"} {
+		for path, body := range map[string]string{
+			"/api/remotes":                      `{"harness":"claude","dir":"web","trust_folder":true}`,
+			"/api/remotes/claude-x/remove?x=/a": "",
+			"/api/harness/claude/logout":        "",
+		} {
+			req := httptest.NewRequest("POST", path, strings.NewReader(body))
+			req.Host = "localhost"
+			req.Header.Set("Content-Type", kind)
+			rec := httptest.NewRecorder()
+			s.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnsupportedMediaType || len(ctrl.remoteCalls) != 0 {
+				t.Errorf("%s as %q: %d, %v", path, kind, rec.Code, ctrl.remoteCalls)
+			}
+		}
+	}
+}
+
+// Through `tailscale serve`, a client writes the Host it likes.
+func TestWithoutOwnerNoProxy(t *testing.T) {
+	ctrl := newStubController()
+	for name, c := range map[string]struct {
+		opts   Options
+		path   string
+		header string
+		want   int
+	}{
+		"direct":                   {Options{LocalOnly: true}, "/api/status", "", 200},
+		"forwarded":                {Options{LocalOnly: true}, "/api/status", "X-Forwarded-For", 403},
+		"tagged device":            {Options{LocalOnly: true}, "/api/projects", "Tailscale-Headers-Info", 403},
+		"projects in a workspace":  {Options{}, "/api/projects", "X-Forwarded-For", 403},
+		"accounts in a workspace":  {Options{}, "/api/status", "X-Forwarded-For", 200},
+		"a front that was allowed": {Options{LocalOnly: true, AllowedOrigins: []string{"localhost"}}, "/api/projects", "X-Forwarded-For", 200},
+	} {
+		s, err := New(ctrl, c.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", c.path, nil)
+		req.Host = "localhost"
+		if c.header != "" {
+			req.Header.Set(c.header, "100.64.0.9")
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("%s: %d, want %d", name, rec.Code, c.want)
+		}
 	}
 }
 

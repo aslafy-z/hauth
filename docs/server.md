@@ -27,7 +27,7 @@ hauth runs as that user. From your own login, its commands start with `sudo -iu 
 
 ## Open the page
 
-It only listens on `127.0.0.1:43117`.
+It only listens on `127.0.0.1:43117`, and has no password: every account and program of the server can open it and run commands as `agent`. Use a server where you are the only one.
 
 - **SSH**: `ssh -L 43117:127.0.0.1:43117 you@server` with any login of the server, then <http://localhost:43117>.
 - **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
@@ -38,7 +38,7 @@ Do not put it behind a public reverse proxy: whoever opens the page can run comm
 
 <img src="screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="600" />
 
-Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub or GitLab repositories (see [below](#github-gitlab-and-your-own-servers)), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change what it can do". From a terminal:
+Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub or GitLab repositories (see [below](#github-gitlab-and-your-own-servers)), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change its settings". From a terminal:
 
 ```sh
 hauth remote add claude https://github.com/you/shop --in container --access full

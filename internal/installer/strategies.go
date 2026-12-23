@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,7 +25,7 @@ import (
 var (
 	apiBase    = "https://api.github.com"
 	gitlabBase = "https://gitlab.com/api/v4"
-	httpClient = &http.Client{Timeout: 5 * time.Minute}
+	httpClient = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: staySecure}
 	osArch     = runtime.GOOS + "/" + runtime.GOARCH
 )
 
@@ -419,4 +420,15 @@ func runStreaming(ctx context.Context, logf func(string, ...any), env []string, 
 		}
 	}
 	return err
+}
+
+// staySecure refuses redirects that would download a program in the clear.
+func staySecure(req *http.Request, via []*http.Request) error {
+	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing to follow %s to an address without https", via[0].URL.Host)
+	}
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	return nil
 }
