@@ -1,0 +1,8 @@
+]11;?\[6n[0;33mWARNING:[0m The operating system keyring is unavailable. Storing credentials as plaintext in the configuration file.
+- Signing into gitlab.com
+
+First copy your one-time code: J7GH6JQ0
+Then open this URL on any device to authorize: https://gitlab.com/oauth/device
+
+Waiting for authorization...
+✓ Logged in as octocat

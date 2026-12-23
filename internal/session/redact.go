@@ -12,6 +12,8 @@ const redactedMark = "[REDACTED]"
 // replace with the same marker.
 var secretRes = []*regexp.Regexp{
 	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
+	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
+	regexp.MustCompile(`glpat-[A-Za-z0-9_.-]{20,}`),
 	regexp.MustCompile(`sk-ant-[A-Za-z0-9_-]{10,}`),
 	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
 	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`),
@@ -31,6 +33,7 @@ func Redact(p []byte) []byte {
 // to decide, otherwise a token split across two reads escapes redaction.
 var secretMarkers = [][]byte{
 	[]byte("ghp_"), []byte("gho_"), []byte("ghu_"), []byte("ghs_"), []byte("ghr_"),
+	[]byte("github_pat_"), []byte("glpat-"),
 	[]byte("sk-"), []byte("eyJ"), []byte("Bearer "), []byte("bearer "),
 }
 

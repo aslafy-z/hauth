@@ -194,6 +194,17 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	})
 	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
 
+	var to remote.SignIn
+	login := byID("login", "Sign in to the CLI used by sandboxes, or to GitHub or GitLab for them", func(ctx context.Context, m *remote.Manager, id string) error {
+		am, err := m.Login(id, to)
+		if err := runMethod(ctx, am, err); err != nil || to.CLI != "" {
+			return err
+		}
+		return m.Restart(ctx, id)
+	})
+	login.Flags().StringVar(&to.CLI, "with", "", "gh for GitHub, glab for GitLab")
+	signInFlags(login, &to)
+
 	cmd.AddCommand(list, add,
 		byID("restart", "Restart a remote", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Restart(ctx, id)
@@ -209,17 +220,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			am, err := m.Connect(id)
 			return runMethod(ctx, am, err)
 		}),
-		byID("login-github", "Sign in to GitHub inside the sandboxes", func(ctx context.Context, m *remote.Manager, id string) error {
-			am, err := m.Login(id, "gh")
-			return runMethod(ctx, am, err)
-		}),
-		byID("login", "Sign in to the CLI used by sandboxes", func(ctx context.Context, m *remote.Manager, id string) error {
-			am, err := m.Login(id, "")
-			if err := runMethod(ctx, am, err); err != nil {
-				return err
-			}
-			return m.Restart(ctx, id)
-		}),
+		login,
 		byID("shell", "Open a terminal in a sandbox", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Shell(ctx, id)
 			return runMethod(ctx, am, err)
@@ -332,7 +333,8 @@ func newAskCmd() *cobra.Command {
 }
 
 func newLoginInsideCmd(f *rootFlags) *cobra.Command {
-	return &cobra.Command{
+	var to remote.SignIn
+	cmd := &cobra.Command{
 		Use:    "login-inside <cli>",
 		Short:  "Sign in to a CLI (used inside containers)",
 		Hidden: true,
@@ -346,11 +348,19 @@ func newLoginInsideCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return m.ServeLogin(cmd.Context(), args[0], func(format string, args ...any) {
+			to.CLI = args[0]
+			return m.ServeLogin(cmd.Context(), to, func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			})
 		},
 	}
+	signInFlags(cmd, &to)
+	return cmd
+}
+
+func signInFlags(cmd *cobra.Command, to *remote.SignIn) {
+	cmd.Flags().StringVar(&to.Host, "host", "", "your own GitHub Enterprise or GitLab server")
+	cmd.Flags().StringVar(&to.Method, "method", "", "login method id (default: the first one)")
 }
 
 func newHoldCodexCmd() *cobra.Command {

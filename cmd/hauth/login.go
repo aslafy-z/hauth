@@ -16,6 +16,7 @@ import (
 func newLoginCmd(f *rootFlags) *cobra.Command {
 	var (
 		method  string
+		host    string
 		noStore bool
 	)
 	cmd := &cobra.Command{
@@ -36,7 +37,7 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown harness %q (known: %s)", harness, knownHarnesses())
 			}
-			m, err := pickMethod(ad, method)
+			m, err := adapter.FindMethod(ad, host, method)
 			if err != nil {
 				return err
 			}
@@ -44,6 +45,7 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&method, "method", "", "login method id (default: the harness's first method)")
+	cmd.Flags().StringVar(&host, "host", "", "your own GitHub Enterprise (gh) or GitLab (glab) server")
 	cmd.Flags().BoolVar(&noStore, "no-store", false, "do not push the result to the store")
 	return cmd
 }
@@ -57,29 +59,6 @@ func knownHarnesses() string {
 		names += ad.Name()
 	}
 	return names
-}
-
-func pickMethod(ad adapter.Adapter, id string) (adapter.Method, error) {
-	methods := ad.Methods()
-	if len(methods) == 0 {
-		return adapter.Method{}, fmt.Errorf("harness %q has no login methods", ad.Name())
-	}
-	if id == "" {
-		return methods[0], nil
-	}
-	for _, m := range methods {
-		if m.ID == id {
-			return m, nil
-		}
-	}
-	ids := ""
-	for i, m := range methods {
-		if i > 0 {
-			ids += ", "
-		}
-		ids += m.ID
-	}
-	return adapter.Method{}, fmt.Errorf("harness %q has no method %q (available: %s)", ad.Name(), id, ids)
 }
 
 // lockedWriter serializes writes: session output and detection events reach

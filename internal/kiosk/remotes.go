@@ -3,6 +3,8 @@ package kiosk
 import (
 	"errors"
 	"net/http"
+
+	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 func (s *Server) remoteRoutes(mux *http.ServeMux) {
@@ -57,7 +59,14 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("POST /api/remotes/{id}/session/{kind}", func(w http.ResponseWriter, r *http.Request) {
-		id, err := s.ctrl.RemoteSession(r.Context(), r.PathValue("id"), r.PathValue("kind"))
+		var to remote.SignIn
+		if r.PathValue("kind") == "site" {
+			if err := decodeBody(r, &to); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		id, err := s.ctrl.RemoteSession(r.Context(), r.PathValue("id"), r.PathValue("kind"), to)
 		if err != nil {
 			writeErr(w, http.StatusConflict, err)
 			return

@@ -10,7 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+
+	"github.com/aslafy-z/hauth/internal/adapter/gh"
+	"github.com/aslafy-z/hauth/internal/adapter/glab"
 )
 
 // An agent may be allowed to start others. It asks through a socket that only
@@ -95,10 +99,8 @@ func (m *Manager) Child(parent, project string) (Spec, error) {
 		if dir, err = m.projectNamed(project); err != nil {
 			return Spec{}, err
 		}
-	} else if !strings.HasPrefix(project, "https://github.com/") {
-		// The download runs on the host, which reaches more than the sandbox
-		// that asks for it.
-		return Spec{}, errors.New("only repositories of github.com can be downloaded for an agent: the user can add others on hauth's page")
+	} else if err := m.mayDownload(project); err != nil {
+		return Spec{}, err
 	}
 	s, err := m.Resolve(Spec{Harness: "claude", Dir: dir, Place: p.Place, Access: p.Access, Image: p.Image, Parent: parent})
 	if err != nil {
@@ -108,6 +110,23 @@ func (m *Manager) Child(parent, project string) (Spec, error) {
 		return Spec{}, fmt.Errorf("%s already has an agent", s.Name)
 	}
 	return s, nil
+}
+
+// mayDownload limits where an agent can have hauth download from: that runs on
+// the host, which reaches more than the sandbox that asks for it.
+func (m *Manager) mayDownload(repo string) error {
+	u, err := parseRepo(repo)
+	if err != nil {
+		return err
+	}
+	allowed := []string{gh.DefaultHost, glab.DefaultHost}
+	for _, s := range m.Sites() {
+		allowed = append(allowed, s.Host)
+	}
+	if slices.Contains(allowed, strings.ToLower(u.Host)) {
+		return nil
+	}
+	return fmt.Errorf("only repositories of %s can be downloaded for an agent: the user can add others on hauth's page", strings.Join(slices.Compact(slices.Sorted(slices.Values(allowed))), ", "))
 }
 
 // settleChild checks a new child again at the moment it is recorded: its

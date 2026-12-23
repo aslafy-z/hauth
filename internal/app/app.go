@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -171,6 +172,12 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 	for _, m := range ad.Methods() {
 		v.Methods = append(v.Methods, kiosk.MethodView{ID: m.ID, Title: m.Title, Input: m.Input.String()})
 	}
+	if h, ok := ad.(adapter.Hosted); ok {
+		v.DefaultHost = h.DefaultHost()
+		for _, s := range st.Hosts {
+			v.Hosts = append(v.Hosts, kiosk.HostView{Host: s.Host, Account: s.Account, Validity: s.Valid.String()})
+		}
+	}
 	// A cheap probe that cannot decide validity means a real check costs a
 	// network call (or worse); surface an explicit button instead.
 	v.CheckIsExpensive = st.Valid == adapter.ValidityUnknown
@@ -219,7 +226,7 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		if s := a.sessions[id]; s != nil {
 			state, _ := s.State()
 			v.SessionID = id
-			v.SessionMethod = s.MethodID()
+			v.SessionMethod, v.SessionInput, v.SessionSite = s.Method().ID, s.Method().Input.String(), s.Method().Site
 			v.SessionState = string(state)
 			if art := a.artifacts[name]; art != nil {
 				v.SessionURL = art.url
@@ -268,31 +275,15 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
-func findMethod(ad adapter.Adapter, id string) (adapter.Method, error) {
-	methods := ad.Methods()
-	if len(methods) == 0 {
-		return adapter.Method{}, fmt.Errorf("harness %q has no login methods", ad.Name())
-	}
-	if id == "" {
-		return methods[0], nil
-	}
-	for _, m := range methods {
-		if m.ID == id {
-			return m, nil
-		}
-	}
-	return adapter.Method{}, fmt.Errorf("harness %q has no method %q", ad.Name(), id)
-}
-
 // StartLogin implements kiosk.Controller. Starting a new session for a
 // harness cancels the previous one. For rotating harnesses backed by a
 // store, the lease is acquired first so the login's result may be pushed.
-func (a *App) StartLogin(ctx context.Context, harness, method string) (string, error) {
+func (a *App) StartLogin(ctx context.Context, harness, host, method string) (string, error) {
 	ad, ok := adapter.Get(harness)
 	if !ok {
 		return "", fmt.Errorf("unknown harness %q", harness)
 	}
-	m, err := findMethod(ad, method)
+	m, err := adapter.FindMethod(ad, host, method)
 	if err != nil {
 		return "", err
 	}
@@ -450,13 +441,41 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 	return nil
 }
 
+// LogoutHost implements kiosk.Controller. The store follows: it gets the file
+// that is left.
+func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
+	ad, _ := adapter.Get(harness)
+	h, ok := ad.(adapter.Hosted)
+	if !ok || !slices.Contains(h.Hosts(), host) {
+		return fmt.Errorf("%s is not signed in to %s", harness, host)
+	}
+	if len(h.Hosts()) == 1 {
+		return a.Logout(ctx, harness)
+	}
+	src, _ := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
+	if src == adapter.SourceEnv {
+		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
+	}
+	if err := h.LogoutHost(ctx, host); err != nil {
+		return err
+	}
+	if src == adapter.SourceStore && a.cfg.Syncer != nil {
+		if err := a.cfg.Syncer.Adopt(ctx, harness); err != nil {
+			return fmt.Errorf("signed out here, but the store still has it: %w", err)
+		}
+	}
+	a.invalidate(harness)
+	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+	return nil
+}
+
 // Relogin implements kiosk.Controller: logout, then the default method, as
 // one operation so the user never ends up half logged out.
 func (a *App) Relogin(ctx context.Context, harness string) (string, error) {
 	if err := a.Logout(ctx, harness); err != nil {
 		return "", err
 	}
-	return a.StartLogin(ctx, harness, "")
+	return a.StartLogin(ctx, harness, "", "")
 }
 
 // Install implements kiosk.Controller: run the harness CLI installation in
@@ -493,7 +512,7 @@ func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done
 	a.mu.Lock()
 	if oldID, ok := a.byHarness[slot]; ok {
 		if old := a.sessions[oldID]; old != nil {
-			if state, _ := old.State(); state == session.StateRunning && old.MethodID() == "create" {
+			if state, _ := old.State(); state == session.StateRunning && old.Method().ID == "create" {
 				a.mu.Unlock()
 				return "", errors.New("this agent is still being prepared")
 			}

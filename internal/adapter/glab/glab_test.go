@@ -1,0 +1,156 @@
+package glab
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/session"
+)
+
+func testCfg(t *testing.T) common.Config {
+	t.Helper()
+	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST"} {
+		t.Setenv(k, "")
+	}
+	return common.Config{Home: t.TempDir(), StateDir: t.TempDir()}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	untouched = "git_protocol: ssh\nhosts:\n    gitlab.com:\n        api_protocol: https\n        token:\n"
+	signedIn  = untouched + "    gitlab.example.com:\n        token: abc\n        user: jo\n"
+)
+
+func TestDeviceDetector(t *testing.T) {
+	raw, err := os.ReadFile("../../../testdata/glab-device.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code, url string
+	success := false
+	for _, e := range common.ReplayTranscript(New(testCfg(t)).Methods()[0].Detect(), raw) {
+		switch e.Kind {
+		case adapter.EventCode:
+			code = e.Code
+		case adapter.EventURL:
+			url = e.URL
+		case adapter.EventSuccess:
+			success = true
+		}
+	}
+	if code != "J7GH6JQ0" || url != "https://gitlab.com/oauth/device" || !success {
+		t.Fatalf("code=%q url=%q success=%v", code, url, success)
+	}
+}
+
+func TestProbe(t *testing.T) {
+	cfg := testCfg(t)
+	file := filepath.Join(cfg.Home, configPath)
+	write(t, file, untouched)
+	st, err := New(cfg).Probe(context.Background(), true)
+	if err != nil || st.Source != adapter.SourceNone {
+		t.Fatalf("a file with settings only: %+v, %v", st, err)
+	}
+	write(t, file, signedIn)
+	st, _ = New(cfg).Probe(context.Background(), true)
+	if st.Source != adapter.SourceFileExternal || st.Account != "jo" || len(st.Hosts) != 1 || st.Valid != adapter.ValidityUnknown {
+		t.Fatalf("cheap: %+v", st)
+	}
+	for code, want := range map[int]adapter.Validity{0: adapter.ValidityValid, 1: adapter.ValidityInvalid} {
+		cfg.Runner = func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+			if args[len(args)-1] != "gitlab.example.com" {
+				t.Errorf("asked about %v", args)
+			}
+			return "", "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as joe (config.yml)\n", code, nil
+		}
+		if st, _ = New(cfg).Probe(context.Background(), false); st.Valid != want {
+			t.Errorf("exit %d: %+v", code, st)
+		}
+	}
+}
+
+func TestStoreOnlyTakesTokens(t *testing.T) {
+	f := New(testCfg(t)).(adapter.FileFilter)
+	for content, want := range map[string]bool{
+		untouched: false, signedIn: true,
+		"hosts:\n    gitlab.com:\n        use_keyring: \"true\"\n        user: jo\n": false,
+	} {
+		if _, ok := f.FilterFile(configPath, []byte(content)); ok != want {
+			t.Errorf("%q: %v", content, ok)
+		}
+	}
+}
+
+// A token is checked before it is stored: glab would keep a wrong one.
+func TestTokenMethod(t *testing.T) {
+	cfg := testCfg(t)
+	calls := filepath.Join(cfg.Home, "calls")
+	bin := filepath.Join(cfg.Home, "bin")
+	write(t, filepath.Join(bin, "glab"), `#!/bin/sh
+case "$1" in
+api) echo "check $GITLAB_HOST $GITLAB_TOKEN" >>"`+calls+`"; [ "$GITLAB_TOKEN" = good ] ;;
+auth) echo "store $4 $(cat)" >>"`+calls+`" ;;
+esac
+`)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	m, err := adapter.FindMethod(New(cfg), "https://gitlab.example.com:8443/x", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for token, want := range map[string]struct {
+		state session.State
+		calls string
+	}{
+		"good": {session.StateSucceeded, "check gitlab.example.com:8443 good\nstore gitlab.example.com:8443 good\n"},
+		"bad":  {session.StateFailed, "check gitlab.example.com:8443 bad\n"},
+	} {
+		_ = os.Remove(calls)
+		asked, page := make(chan bool, 1), make(chan string, 1)
+		s, err := session.Start(context.Background(), "glab", m, session.Options{Home: cfg.Home, StateDir: cfg.StateDir, OnEvent: func(e adapter.Event) {
+			switch e.Kind {
+			case adapter.EventPrompt:
+				asked <- true
+			case adapter.EventURL:
+				page <- e.URL
+			}
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-asked:
+		case <-time.After(10 * time.Second):
+			t.Fatal("it did not ask for the token")
+		}
+		if err := s.SendLine(token); err != nil {
+			t.Fatal(err)
+		}
+		<-s.Done()
+		got, _ := os.ReadFile(calls)
+		if state, _ := s.State(); state != want.state || string(got) != want.calls {
+			t.Errorf("%s: %s, %q", token, state, got)
+		}
+		if p := <-page; !strings.HasPrefix(p, "https://gitlab.example.com:8443/-/user_settings/personal_access_tokens?") {
+			t.Errorf("page %q", p)
+		}
+	}
+}

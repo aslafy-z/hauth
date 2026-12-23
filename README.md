@@ -28,7 +28,7 @@ Underneath are the **official** remote control servers of Claude Code, Codex and
 - **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you.
 - **Agents can start agents**, if you allow it: at most five, with no more rights than the one that asks.
 - **Sign in from your phone.** No browser on the server, no port forwarding for a login.
-- **Your projects are already there.** Folders of the server, your GitHub repositories, any `https://` repository, or a name for a new one.
+- **Your projects are already there.** Folders of the server, your GitHub and GitLab repositories, self-hosted ones included, any `https://` repository, or a name for a new one.
 
 ## Get started
 
@@ -72,7 +72,7 @@ Then open <http://localhost:43117>. For your phone, use [Tailscale](docs/server.
 | **Kubernetes** (experimental) | its own clone, in a pod | work that goes on when the server is off |
 | **The server** | everything your user can | looking after the server itself |
 
-Each agent also either asks you before sensitive actions, on your phone, or never asks. The sandboxes of a server share one Claude and one GitHub login. What each place protects, and what it does not, is in the [threat model](docs/threat-model.md).
+Each agent also either asks you before sensitive actions, on your phone, or never asks. The sandboxes of a server share one Claude login, and those to GitHub and GitLab. What each place protects, and what it does not, is in the [threat model](docs/threat-model.md).
 
 ## How it works
 
@@ -136,7 +136,7 @@ Run the install command again to update: settings and agents stay. To remove it,
 
 ## In a cloud workspace
 
-hauth began as a way to sign in to `gh`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as Coder. It still does that, with ready-made Coder templates: see [docs/workspaces.md](docs/workspaces.md).
+hauth began as a way to sign in to `gh`, `glab`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as Coder. It still does that, with ready-made Coder templates: see [docs/workspaces.md](docs/workspaces.md).
 
 ## Other ways to install
 

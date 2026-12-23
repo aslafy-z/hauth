@@ -341,38 +341,112 @@ func TestRepositoryFolders(t *testing.T) {
 	repo("https://github.com/me/shop.git", "shop")
 	// The same name from someone else must not land in my folder.
 	repo("https://github.com/you/shop", "you-shop")
+	mkdir(t, home, "projects", "you-shop", ".git")
+	repo("https://gitlab.com/web/you/shop", "web-you-shop")
 }
 
-func TestGitHub(t *testing.T) {
+func writeUnder(t *testing.T, content string, parts ...string) {
+	t.Helper()
+	path := filepath.Join(parts...)
+	mkdir(t, filepath.Dir(path))
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const (
+	ghFile   = "github.com:\n    user: me\n    oauth_token: x\nghe.example.com:\n    user: jo\n"
+	glabFile = "git_protocol: https\nhosts:\n    gitlab.com:\n        api_protocol: https\n        token:\n" +
+		"    gitlab.example.com:8443:\n        token: x\n        user: jo\nhost: gitlab.com\n"
+)
+
+func noSiteEnv(t *testing.T) {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST"} {
+		t.Setenv(k, "")
+	}
+}
+
+func TestSites(t *testing.T) {
+	noSiteEnv(t)
+	m, _, home := newTest(t)
+	if got := m.Sites(); len(got) != 0 {
+		t.Errorf("signed out: %+v", got)
+	}
+	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
+	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
+	want := []Site{{"gh", "github.com", "me"}, {"gh", "ghe.example.com", "jo"}, {"glab", "gitlab.example.com:8443", "jo"}}
+	if got := m.Sites(); !slices.Equal(got, want) {
+		t.Errorf("Sites = %+v", got)
+	}
+	t.Setenv("GITLAB_TOKEN", "x")
+	t.Setenv("GITHUB_TOKEN", "x")
+	if got := m.Sites(); !slices.Equal(got, append(want, Site{CLI: "glab", Host: "gitlab.com"})) {
+		t.Errorf("with the environment: %+v", got)
+	}
+}
+
+func TestOnline(t *testing.T) {
+	noSiteEnv(t)
 	m, _, home := newTest(t)
 	ctx := context.Background()
-	signedIn := false
+	if got, err := m.Online(ctx, nil); len(got) != 0 || err != nil {
+		t.Errorf("signed out: %+v, %v", got, err)
+	}
 	m.cfg.Runner = func(_ context.Context, name string, args ...string) (string, string, int, error) {
-		if args[0] == "auth" {
-			if signedIn {
-				return "token", "", 0, nil
-			}
-			return "", "", 1, nil
+		who := filepath.Base(name) + " " + args[2]
+		if name == "env" {
+			who = filepath.Base(args[1]) + " " + strings.TrimPrefix(args[0], "GITLAB_HOST=")
 		}
-		return `[{"full_name":"me/new","clone_url":"https://github.com/me/new.git","private":true},
-			{"full_name":"me/old","clone_url":"https://github.com/me/old.git","archived":true},
-			{"full_name":"me/shop","clone_url":"https://github.com/me/shop.git"}]`, "", 0, nil
+		switch who {
+		case "gh github.com":
+			return `[{"full_name":"me/new","clone_url":"https://github.com/me/new.git","private":true,"pushed_at":"2026-01-01T00:00:00Z"},
+				{"full_name":"me/old","clone_url":"https://github.com/me/old.git","archived":true},
+				{"full_name":"me/shop","clone_url":"https://github.com/me/shop.git"}]`, "", 0, nil
+		case "glab gitlab.example.com:8443":
+			return `[{"path_with_namespace":"web/front/site","http_url_to_repo":"https://gitlab.example.com:8443/web/front/site.git",
+				"visibility":"private","last_activity_at":"2026-02-01T00:00:00Z"},
+				{"path_with_namespace":"web/plain","http_url_to_repo":"http://gitlab.example.com/web/plain.git"}]`, "", 0, nil
+		}
+		return "", "\n   ERROR  \n\n  it is down\nmore", 1, nil
 	}
-	mkdir(t, home, ".local", "bin")
-	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "gh"), nil, 0o755); err != nil {
-		t.Fatal(err)
+	writeUnder(t, "", home, ".local", "bin", "gh")
+	writeUnder(t, "", home, ".local", "bin", "glab")
+	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
+	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
+	writeUnder(t, "[remote \"origin\"]\nurl = https://github.com/me/shop\n", home, "shop", ".git", "config")
+	got, err := m.Online(ctx, m.Folders())
+	if err == nil || err.Error() != "ghe.example.com: it is down" {
+		t.Errorf("err = %v", err)
 	}
-	if _, err := m.GitHub(ctx, nil); !errors.Is(err, ErrNoGitHub) {
-		t.Errorf("err = %v, want ErrNoGitHub", err)
+	if len(got) != 2 || got[0].Name != "web/front/site" || got[0].Host != "gitlab.example.com:8443" || !got[0].Private ||
+		got[1].Name != "me/new" || got[1].Host != "github.com" || !got[1].Private {
+		t.Errorf("Online = %+v", got)
 	}
-	signedIn = true
-	mkdir(t, home, "shop", ".git")
-	if err := os.WriteFile(filepath.Join(home, "shop", ".git", "config"), []byte("[remote \"origin\"]\nurl = https://github.com/me/shop\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := m.GitHub(ctx, m.Folders())
-	if err != nil || len(got) != 1 || got[0].Name != "me/new" || !got[0].Private {
-		t.Errorf("GitHub = %+v, %v", got, err)
+}
+
+// The clone of a private repository uses the login of its own site only.
+func TestCloneUsesTheSiteLogin(t *testing.T) {
+	noSiteEnv(t)
+	m, _, home := newTest(t)
+	writeUnder(t, "", home, ".local", "bin", "gh")
+	writeUnder(t, "", home, ".local", "bin", "glab")
+	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
+	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
+	writeUnder(t, "#!/bin/sh\necho \"$@\"\n", home, "bin", "git")
+	t.Setenv("PATH", filepath.Join(home, "bin")+":/usr/bin:/bin")
+	for repo, helper := range map[string]string{
+		"https://github.com/a/b":              "https://github.com.helper=!'" + home + "/.local/bin/gh' auth git-credential",
+		"https://ghe.example.com/a/b":         "https://ghe.example.com.helper=!'" + home + "/.local/bin/gh' auth git-credential",
+		"https://gitlab.example.com:8443/a/b": "https://gitlab.example.com:8443.helper=!'" + home + "/.local/bin/glab' auth git-credential",
+		"https://gitlab.com/a/b":              "",
+	} {
+		var out strings.Builder
+		if err := m.gitClone(context.Background(), Spec{Repo: repo}, "dir", &out); err != nil {
+			t.Fatal(err)
+		}
+		if helper == "" && strings.Contains(out.String(), "credential") || !strings.Contains(out.String(), helper) || strings.Count(out.String(), "auth git-credential") > 1 {
+			t.Errorf("%s: %s", repo, out.String())
+		}
 	}
 }
 
@@ -966,19 +1040,35 @@ func TestSandboxLogin(t *testing.T) {
 	}
 }
 
-func TestSharedGitHubLogin(t *testing.T) {
+func TestSharedSites(t *testing.T) {
 	m, _, _ := newTest(t)
-	hosts := filepath.Join(m.sandboxHome(), ".config", "gh", "hosts.yml")
-	if err := os.MkdirAll(filepath.Dir(hosts), 0o700); err != nil {
-		t.Fatal(err)
+	for content, want := range map[string]int{"": 0, "{}\n": 0, ghFile: 2, "../../x:\n    user: me\n": 0} {
+		writeUnder(t, content, m.sandboxHome(), ".config", "gh", "hosts.yml")
+		if got := m.SharedLogins().Sites; len(got) != want {
+			t.Errorf("%q: %+v", content, got)
+		}
 	}
-	for content, want := range map[string]bool{"": false, "{}\n": false, "github.com:\n    user: me\n": true} {
-		if err := os.WriteFile(hosts, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got := m.SharedLogins().GitHub; got != want {
-			t.Errorf("%q: %v", content, got)
-		}
+	// What a sandbox left there is not read by this host's own listing.
+	noSiteEnv(t)
+	if got := m.Sites(); len(got) != 0 {
+		t.Errorf("host: %+v", got)
+	}
+}
+
+func TestSandboxTrustsAddedAuthorities(t *testing.T) {
+	m, _, home := newTest(t)
+	added, all := addedCAs, allCAs
+	t.Cleanup(func() { addedCAs, allCAs = added, all })
+	addedCAs, allCAs = []string{filepath.Join(home, "added", "*.crt")}, []string{filepath.Join(home, "none"), filepath.Join(home, "all.crt")}
+	writeUnder(t, "", home, "all.crt")
+	s := Spec{Harness: "claude", Dir: home, Place: PlaceContainer}
+	mount := home + "/all.crt:" + sandboxCAs + ":ro"
+	if slices.Contains(m.containerArgs(s), mount) {
+		t.Error("mounted without an added authority")
+	}
+	writeUnder(t, "", home, "added", "company.crt")
+	if !slices.Contains(m.containerArgs(s), mount) {
+		t.Errorf("not mounted: %q", m.containerArgs(s))
 	}
 }
 

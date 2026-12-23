@@ -63,12 +63,15 @@ function seedRemoteSessions() {
     const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
     if (!s && (v.state === "running" || failed)) {
       state.sessions[id] = {
-        id: v.id, state: v.state, tool, signIn: v.method === "device" ? "GitHub" : "Claude",
-        input: v.method === "paste_code" ? "code" : "none",
+        id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
         url: v.url, code: v.code, prompt: v.prompt,
       };
     } else if (s && s.id === v.id) {
       s.tool = tool; // started elsewhere: its first event does not say what it is
+      s.site = v.site || s.site;
+      s.cli ||= v.cli;
+      s.method ||= v.method;
+      if (!tool) s.input = v.input;
       s.url ||= v.url;
       s.code ||= v.code;
       s.prompt ||= v.prompt;
@@ -153,7 +156,7 @@ function renderNextStep() {
   if (!state.remotes.remotes.length && !pendingAgents().length) {
     const box = el("div", "welcome");
     const steps = el("ol", "plain-steps");
-    steps.append(el("li", null, "Pick a project on this server or on GitHub."),
+    steps.append(el("li", null, "Pick a project on this server, GitHub or GitLab."),
       el("li", null, "Sign in to Claude once."),
       el("li", null, "Talk to your agent from the Claude app, wherever you are."));
     box.append(el("h2", null, "Put an agent to work on a project"), steps);
@@ -228,7 +231,7 @@ function renderRemotes() {
   sharedEl.hidden = false;
   sharedListEl.textContent = "";
   const shared = state.remotes.shared || {};
-  const account = (name, about, on, soon, kind) => {
+  const account = (name, about, on, soon, start) => {
     const row = el("button", "row");
     row.type = "button";
     const label = el("span", "name", name);
@@ -236,17 +239,41 @@ function renderRemotes() {
     row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : "Not signed in")), icon("chevron"));
     row.addEventListener("click", async () => {
       if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it.`)) return;
-      if (kind === "github" && !on && !confirm(GITHUB_WARNING)) return;
       openRemote(first.id, row);
-      try { await remoteSession(first, kind); } catch (err) { toastError(err); }
+      try { await start(); } catch (err) { toastError(err); }
     });
     sharedListEl.append(row);
   };
-  account("Claude", "One sign-in for all of them", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "", "login");
-  account("GitHub", "Optional, to push code", shared.github, "", "github");
+  account("Claude", "One sign-in for all of them", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "", () => remoteSession(first, "login"));
+  const sites = shared.sites || [];
+  const signIn = (cli, host) => () => signInToSite(first, { cli, host });
+  for (const [cli, host] of Object.entries(SITES)) {
+    const on = sites.find((s) => s.host === host);
+    account(NAMES[cli], on && on.account || "Optional, to push code", !!on, "", signIn(cli, host));
+  }
+  for (const s of sites) {
+    if (!Object.values(SITES).includes(s.host)) account(s.host, s.account || NAMES[s.cli], true, "", signIn(s.cli, s.host));
+  }
+  const more = el("button", "row more");
+  more.type = "button";
+  more.append(el("span", "name", "Your own GitLab or GitHub"), el("span"), icon("chevron"));
+  more.addEventListener("click", () => ownSite(first, more));
+  sharedListEl.append(more);
 }
 
-const GITHUB_WARNING = "Your agents will be able to do anything you can on GitHub.\n\nTo limit them to one repository, open an agent's terminal instead and run: gh auth login --with-token";
+// signInToSite lets the agents that share r's login push to a site.
+async function signInToSite(r, to) {
+  const host = siteHost(to.cli, to.host);
+  const known = (state.remotes.shared?.sites || []).some((s) => s.host === host);
+  if (!(known && sharesLogin(r)) && !confirm(`Your agents will be able to do anything you can on ${siteName(host)}.\n\nTo limit them, sign in with an access token that has fewer rights.`)) return;
+  await remoteSession(r, "site", to);
+}
+
+function ownSite(r, focusOrigin) {
+  openRemote(r.id, focusOrigin);
+  state.remote = "new"; // keeps background refreshes from redrawing the form
+  addressForm(["glab", "gh"], (to) => signInToSite(r, to));
+}
 
 $("#new-agent").addEventListener("click", (e) => openRemote("new", e.currentTarget));
 
@@ -268,7 +295,7 @@ function renderRemoteSheet() {
   const s = state.sessions[id];
   if (!r && !s) { closeSheet(); return; }
   const name = r ? (r.harness === "claude" ? r.name : NAMES[r.harness]) : s.title || "New agent";
-  sheetName.textContent = s && !s.tool ? `Sign in to ${s.signIn || "Claude"}` : name;
+  sheetName.textContent = s && !s.tool ? `Sign in to ${s.site ? siteName(s.site) : r ? NAMES[r.harness] : "Claude"}` : name;
   if (s) { renderFlow({ name: id, synced: false }, s); return; }
   closeTerm();
   sheetBody.textContent = "";
@@ -324,9 +351,10 @@ function renderRemoteSheet() {
   if (isolated(r)) {
     menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
     if (!sharesLogin(r)) {
-      menu.append(menuItem("Sign in to GitHub", "Lets it push code and open pull requests", async () => {
-        if (confirm(GITHUB_WARNING)) await remoteSession(r, "github");
-      }));
+      for (const [cli, host] of Object.entries(SITES)) {
+        menu.append(menuItem(`Sign in to ${NAMES[cli]}`, "Lets it push code", () => signInToSite(r, { cli, host })));
+      }
+      menu.append(menuItem("Your own GitLab or GitHub", "Sign in to another server", async () => ownSite(r, state.returnFocus)));
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
@@ -372,14 +400,15 @@ function talk(r) {
   }
 }
 
-async function remoteSession(r, kind) {
-  const res = await api(`/api/remotes/${r.id}/session/${kind}`);
-  const tool = kind === "login" || kind === "github" ? undefined : kind;
+// remoteSession opens a session of an agent; to is the site of a "site" one.
+async function remoteSession(r, kind, to = {}) {
+  const res = await api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined);
+  const tool = kind === "login" || kind === "site" ? undefined : kind;
   state.sessions[r.id] = {
-    id: res.session_id, state: "running", tool,
-    signIn: kind === "github" ? "GitHub" : NAMES[r.harness],
-    input: kind === "login" ? "code" : "none",
+    id: res.session_id, state: "running", tool, cli: to.cli, method: to.method, site: to.cli && siteHost(to.cli, to.host),
+    input: kind === "login" ? "code" : to.method === "token" ? "token" : "none",
   };
+  if (state.remote === "new") state.remote = r.id;
   if (tool) toggleTerm(true); else renderOpen();
   setTimeout(refreshRemotes, 900);
 }
@@ -437,7 +466,7 @@ const projectKey = (p) => p.repo || p.dir;
 // search field also takes an address, a folder or the name of a new one.
 function projectPicker(picked, onChange) {
   const box = el("div", "picker");
-  const search = textInput("project-search", "Name, folder or GitHub link");
+  const search = textInput("project-search", "Name, folder or link");
   search.type = "search";
   const label = el("label", "k", "Which project?");
   label.htmlFor = search.id;
@@ -504,7 +533,7 @@ function projectPicker(picked, onChange) {
     const agentOf = (p) => state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
     const here = data.folders.filter(match);
     for (const p of here.filter((p) => !agentOf(p)).map(local)) put(p, p.about);
-    for (const p of data.github.filter(match)) put(p, p.private ? "On GitHub, private" : "On GitHub");
+    for (const p of data.online.filter(match)) put(p, `On ${siteName(p.host)}${p.private ? ", private" : ""}`);
     // A plain name becomes a folder of ~/projects; a path is taken as it is.
     if (text && !/:\/\//.test(text)) {
       const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
@@ -517,14 +546,32 @@ function projectPicker(picked, onChange) {
     busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));
     busyTitle.hidden = busyList.hidden = !busy.length;
     note.textContent = data.error || (text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
-    if (data.sign_in && !text) {
+    // One tap each until there is one; then a single line for the others.
+    const own = async (to) => {
+      const h = view(to.cli);
+      if (h.can_install) throw new Error(`Install ${NAMES[to.cli]} first, in the accounts of the server.`);
+      await startLogin(h, to.method, to.host);
+      state.remote = null;
+      renderSheet();
+    };
+    const connect = (title, about, go) => {
       const b = el("button", "row project");
       b.type = "button";
-      const name = el("span", "name", "Show my GitHub projects");
-      name.append(el("span", "account", "Sign in to GitHub on the server"));
+      const name = el("span", "name", title);
+      name.append(el("span", "account", about));
       b.append(el("span"), name, icon("chevron"));
-      b.addEventListener("click", () => openSheet("gh", state.returnFocus));
+      b.addEventListener("click", go);
       list.append(b);
+    };
+    if (data.sites && !text) {
+      const missing = Object.entries(SITES).filter(([, host]) => !data.sites.some((s) => s.host === host)).map(([cli]) => cli);
+      if (data.sites.length) {
+        connect("Add a site", missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : "Your own GitLab or GitHub",
+          () => addressForm(["glab", "gh"], own, missing.map((cli) => [NAMES[cli], () => signInOnServer(cli)])));
+      } else {
+        for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, `Sign in to ${NAMES[cli]} on the server`, () => signInOnServer(cli));
+        connect("Your own GitLab or GitHub", "Sign in to another server", () => addressForm(["glab", "gh"], own));
+      }
     }
     list.hidden = !list.childElementCount;
     list.scrollTop = top;
@@ -541,7 +588,7 @@ function projectPicker(picked, onChange) {
     if (!res.ok) throw new Error(res.statusText);
     return res.json();
   }).then((v) => { data = v; state.clusters = v.clusters || []; draw(); }).catch(() => {
-    data = { folders: [], github: [], error: "Could not list your projects. Paste a link, or type a folder starting with ~/." };
+    data = { folders: [], online: [], error: "Could not list your projects. Paste a link, or type a folder starting with ~/." };
     draw();
   });
   return box;
@@ -556,8 +603,8 @@ function settingsFields(req, clusters, onChange, canParent = true) {
     ["host", "The whole server", "All your files, tools and accounts."],
   ];
   if (!noMicroVM || req.place === "microvm") places.push(["microvm", "Only its project, better protected", "Inside its own small virtual machine. Experimental.", false]);
-  if (clusters.length) places.push(["kubernetes", "Only its project, in a Kubernetes cluster", "Goes on when this server is off. GitHub projects only. Experimental.", false]);
-  const parentBox = check("Can start other agents", "On any of your projects, here or on GitHub. Five at most, no more rights than it has.", req.starts_agents, (on) => { req.starts_agents = on; });
+  if (clusters.length) places.push(["kubernetes", "Only its project, in a Kubernetes cluster", "Goes on when this server is off. Online projects only. Experimental.", false]);
+  const parentBox = check("Can start other agents", "On any of your projects, here or online. Five at most, no more rights than it has.", req.starts_agents, (on) => { req.starts_agents = on; });
   const drawParent = () => {
     parentBox.hidden = req.place !== "container";
     if (parentBox.hidden) parentBox.querySelector("input").checked = req.starts_agents = false;
@@ -702,7 +749,7 @@ function renderRemoteForm() {
     go.type = "submit";
     go.disabled = !n || !!local.length;
     foot.append(go);
-    if (local.length) foot.append(el("p", "help", `A cluster can only work on GitHub projects: ${local.map((p) => p.name).join(", ")} is on this server.`));
+    if (local.length) foot.append(el("p", "help", `A cluster can only work on online projects: ${local.map((p) => p.name).join(", ")} is on this server.`));
     else if (n) foot.append(el("p", "help", `By starting, you allow Claude's Remote Control and trust ${n === 1 ? "this project: Claude runs the scripts it contains" : "these projects: Claude runs the scripts they contain"}.`));
   }
 

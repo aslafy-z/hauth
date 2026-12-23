@@ -381,7 +381,7 @@ func parseRepo(repo string) (*url.URL, error) {
 		return nil, fmt.Errorf("%q is not an https:// repository address", repo)
 	}
 	if u.User != nil {
-		return nil, errors.New("leave the credentials out of the repository address: sign in to GitHub instead")
+		return nil, errors.New("leave the credentials out of the repository address: sign in to its site instead")
 	}
 	return u, nil
 }
@@ -516,8 +516,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	local := s.perProject() && s.Place != PlaceKubernetes
 	staging := ""
 	if local && s.needsClone() {
-		// Cloned here, a private repository needs no GitHub login in the
-		// sandbox.
+		// Cloned here, a private repository needs no login in the sandbox.
 		if staging, err = m.clone(ctx, s, out); err != nil {
 			return "", err
 		}

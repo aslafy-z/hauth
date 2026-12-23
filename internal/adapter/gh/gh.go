@@ -4,6 +4,7 @@ package gh
 
 import (
 	"context"
+	"errors"
 	"os"
 	"regexp"
 	"strings"
@@ -37,14 +38,28 @@ func (g *ghAdapter) EnvAuth() []adapter.EnvAuthSpec {
 func (g *ghAdapter) EnvOverridesFiles() bool        { return true }
 func (g *ghAdapter) Refresh() adapter.RefreshPolicy { return adapter.RefreshStable }
 
+// DefaultHost is GitHub's own site.
+const DefaultHost = "github.com"
+
+func (g *ghAdapter) DefaultHost() string { return DefaultHost }
+
 func (g *ghAdapter) Methods() []adapter.Method {
+	methods, _ := g.MethodsFor(DefaultHost)
+	return methods
+}
+
+func (g *ghAdapter) MethodsFor(host string) ([]adapter.Method, error) {
+	if strings.Contains(host, ":") {
+		return nil, errors.New("gh only signs in to servers on the usual https port")
+	}
 	return []adapter.Method{
 		{
 			ID:    "device",
 			Title: "Sign in with your browser",
+			Site:  host,
 			Argv: []string{
 				"gh", "auth", "login",
-				"--hostname", "github.com",
+				"--hostname", host,
 				"--web", "--git-protocol", "https", "--skip-ssh-key",
 			},
 			Detect: func() adapter.Detector {
@@ -62,7 +77,7 @@ func (g *ghAdapter) Methods() []adapter.Method {
 					// Since 2.108 gh asks the same as a list, whose first and
 					// recommended entry is that Yes.
 					adapter.Rule{Pattern: regexp.MustCompile(`> Set up gh as your Git credential helper`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-					adapter.Rule{Pattern: regexp.MustCompile(`(?P<url>https://github\.com/login/device[^\s"']*)`), Kind: adapter.EventURL, Once: true},
+					adapter.Rule{Pattern: regexp.MustCompile(`(?P<url>https://` + regexp.QuoteMeta(host) + `/login/device[^\s"']*)`), Kind: adapter.EventURL, Once: true},
 					adapter.Rule{Pattern: regexp.MustCompile(`Logged in as \S+`), Kind: adapter.EventSuccess, Once: true},
 					adapter.Rule{Pattern: regexp.MustCompile(`authorization request was denied|Authentication failed`), Kind: adapter.EventFailure, Once: true},
 				)
@@ -70,17 +85,22 @@ func (g *ghAdapter) Methods() []adapter.Method {
 			Input:   adapter.InputNone,
 			Timeout: 15 * time.Minute,
 		},
-		{
-			ID:      "token",
-			Title:   "Use a personal access token",
-			Argv:    []string{"gh", "auth", "login", "--hostname", "github.com", "--with-token"},
-			Input:   adapter.InputToken,
-			Timeout: 5 * time.Minute,
-		},
-	}
+		common.TokenMethod(host, "https://"+host+"/settings/tokens/new?description=hauth&scopes=repo,read:org,gist,workflow",
+			`printf %s "$t" | gh auth login --hostname "$1" --git-protocol https --with-token && gh auth setup-git --hostname "$1"`),
+	}, nil
 }
 
-var statusAcctRe = regexp.MustCompile(`account (\S+)|Logged in to github\.com as (\S+)`)
+// Logins reads the servers in gh's file.
+func Logins(data []byte) []common.HostEntry { return common.HostEntries(data, "") }
+
+func (g *ghAdapter) logins() []common.HostEntry {
+	data, _ := os.ReadFile(g.cfg.Abs(".config/gh/hosts.yml"))
+	return Logins(data)
+}
+
+func (g *ghAdapter) Hosts() []string { return common.HostNames(g.logins()) }
+
+var statusAcctRe = regexp.MustCompile(`account (\S+)|Logged in to \S+ as (\S+)`)
 
 func (g *ghAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, error) {
 	src, detail := source.Resolve(g, g.cfg.Home, g.cfg.StateDir)
@@ -88,45 +108,34 @@ func (g *ghAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, erro
 	if src == adapter.SourceNone {
 		return st, nil
 	}
-	if cheap {
-		st.Account = hostsAccount(g.cfg.Abs(".config/gh/hosts.yml"))
-		return st, nil
+	for _, e := range g.logins() {
+		st.Hosts = append(st.Hosts, adapter.HostStatus{Host: e.Host, Account: e.Fields["user"]})
 	}
-	stdout, stderr, code, err := g.cfg.Run(ctx, "gh", "auth", "status", "--hostname", "github.com")
-	if err != nil {
-		// gh not installed or not runnable: leave validity unknown.
-		return st, nil
+	if src == adapter.SourceEnv {
+		st.Hosts = []adapter.HostStatus{{Host: DefaultHost}}
 	}
-	combined := stdout + stderr
-	if code == 0 {
-		st.Valid = adapter.ValidityValid
-		if m := statusAcctRe.FindStringSubmatch(combined); m != nil {
-			if m[1] != "" {
-				st.Account = m[1]
-			} else {
-				st.Account = m[2]
+	if !cheap {
+		common.CheckHosts(ctx, st.Hosts, func(ctx context.Context, h *adapter.HostStatus) {
+			stdout, stderr, code, err := g.cfg.Run(ctx, "gh", "auth", "status", "--hostname", h.Host)
+			if err != nil || ctx.Err() != nil {
+				return // gh is not installed, or the server does not answer
 			}
-		}
-	} else {
-		st.Valid = adapter.ValidityInvalid
+			h.Valid = adapter.ValidityInvalid
+			if code == 0 {
+				h.Valid = adapter.ValidityValid
+				if m := statusAcctRe.FindStringSubmatch(stdout + stderr); m != nil {
+					h.Account = m[1] + m[2]
+				}
+			}
+		})
+		st.Valid = common.Worst(st.Hosts)
 	}
+	st.Account = common.Accounts(st.Hosts)
 	return st, nil
 }
 
-// hostsAccount extracts the account name from hosts.yml without a YAML
-// dependency; the file is small and machine-written.
-func hostsAccount(path string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if v, ok := strings.CutPrefix(trimmed, "user:"); ok {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
+func (g *ghAdapter) LogoutHost(ctx context.Context, host string) error {
+	return g.cfg.LogoutHost(ctx, "gh", host)
 }
 
 func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
@@ -137,7 +146,9 @@ func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
 		return nil
 	}
 	// Provider-side revocation first, while the token is still readable.
-	_, _, _, _ = g.cfg.Run(ctx, "gh", "auth", "logout", "--hostname", "github.com")
+	for _, host := range g.Hosts() {
+		_, _, _, _ = g.cfg.Run(ctx, "gh", "auth", "logout", "--hostname", host)
+	}
 	if err := common.RemoveFiles(g.cfg.Home, g.Paths()); err != nil {
 		return err
 	}

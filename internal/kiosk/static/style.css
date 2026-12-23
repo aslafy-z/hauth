@@ -692,7 +692,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .field { margin-bottom: 20px; }
-.field .k, .picker .k { display: block; margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+.field .k, .picker .k, #sheet-body > .k { display: block; margin-bottom: 8px; font-size: 15px; font-weight: 600; }
 
 .field input, .field select, .picker input {
   width: 100%;
@@ -730,7 +730,10 @@ body.sheet-open .sheet { transform: translateY(0); }
 .choice[disabled] .radio { border-color: var(--line); }
 
 .picker .list { margin-top: 12px; background: none; }
+.picker .k[hidden] { display: none; }
 .picker p.k { margin: 20px 0 -4px; }
+#sheet-body > .btn + .btn { margin-top: 8px; }
+#sheet-body > .k { margin: 24px 0 12px; }
 .picker .row:not(.project) { min-height: 48px; }
 .picker .row.project { grid-template-columns: 22px minmax(0, 1fr) auto; }
 .picker .row[aria-checked="true"] { background: color-mix(in srgb, var(--brass) 9%, var(--surface)); }

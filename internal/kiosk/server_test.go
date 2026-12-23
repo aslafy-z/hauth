@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 type stubController struct {
@@ -50,7 +52,7 @@ func (c *stubController) Check(_ context.Context, name string, _ bool) (HarnessV
 	}
 	return HarnessView{}, errors.New("unknown harness")
 }
-func (c *stubController) StartLogin(_ context.Context, harness, method string) (string, error) {
+func (c *stubController) StartLogin(_ context.Context, harness, _, method string) (string, error) {
 	return "sess-" + harness + "-" + method, nil
 }
 func (c *stubController) SendInput(_ context.Context, id, text string) error {
@@ -65,7 +67,8 @@ func (c *stubController) CancelSession(_ context.Context, id string) error {
 	c.canceled = append(c.canceled, id)
 	return nil
 }
-func (c *stubController) Logout(context.Context, string) error { return nil }
+func (c *stubController) Logout(context.Context, string) error             { return nil }
+func (c *stubController) LogoutHost(context.Context, string, string) error { return nil }
 func (c *stubController) Relogin(_ context.Context, h string) (string, error) {
 	return "sess-" + h, nil
 }
@@ -91,7 +94,7 @@ func (c *stubController) RemoveRemote(_ context.Context, id string) error {
 	c.remoteCalls = append(c.remoteCalls, "remove "+id)
 	return nil
 }
-func (c *stubController) RemoteSession(_ context.Context, id, kind string) (string, error) {
+func (c *stubController) RemoteSession(_ context.Context, id, kind string, _ remote.SignIn) (string, error) {
 	c.remoteCalls = append(c.remoteCalls, kind+" "+id)
 	return "sess-1", nil
 }
