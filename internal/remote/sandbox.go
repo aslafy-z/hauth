@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -137,6 +138,9 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--userns=keep-id",
 		"--hostname", "sandbox",
 		"--pids-limit", "4096",
+		// The project keeps its own SELinux label, which a confined container
+		// could not read. User namespaces still separate it from the host.
+		"--security-opt", "label=disable",
 		"--env", "HOME=" + home,
 		"--env", "PATH=" + servicePath(home),
 		"--volume", m.sandboxHome() + ":" + home,
@@ -174,17 +178,31 @@ func (s Spec) image() string {
 
 func (s Spec) serveArgs() []string {
 	args := []string{"hauth", "remote", "serve", s.Harness, "--dir", s.Dir, "--name", s.Name, "--access", s.Access}
-	if s.Repo != "" {
+	if s.Repo != "" && s.Place == PlaceKubernetes {
 		args = append(args, "--repo", s.Repo)
 	}
 	return args
 }
 
+// toolImage is the image the remote's container was made from. After an update
+// of hauth it may differ from the one a new container would get.
+func (m *Manager) toolImage(s Spec) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, _, code, err := m.cfg.Runner(ctx, "podman", "container", "inspect", "--format", "{{.Image}}", containerName(s.ID()))
+	if id := strings.TrimSpace(out); err == nil && code == 0 && imageID.MatchString(id) {
+		return id
+	}
+	return s.image()
+}
+
+var imageID = regexp.MustCompile(`^(sha256:)?[0-9a-f]{64}$`)
+
 // runArgs is a one-off interactive container.
 func (m *Manager) runArgs(s Spec, command ...string) []string {
 	args := append(s.podman("run", "--rm", "--interactive", "--tty",
 		"--name", containerName(s.ID())+toolInfix+rand.Text()[:8]), m.containerArgs(s)...)
-	return append(append(args, s.image()), s.asUser(command)...)
+	return append(append(args, m.toolImage(s)), s.asUser(command)...)
 }
 
 func (m *Manager) stream(ctx context.Context, out io.Writer, stdin string, name string, args ...string) error {
@@ -200,35 +218,61 @@ func (m *Manager) stream(ctx context.Context, out io.Writer, stdin string, name 
 	return nil
 }
 
-// createContainer builds the default image when needed and (re)creates the
-// remote's container. It is kept between restarts, so packages the agent
-// installs stay until the remote is added again or removed.
+// ensureImage builds hauth's image, or downloads the one asked for, when it is
+// not here yet.
+func (m *Manager) ensureImage(ctx context.Context, s Spec, out io.Writer) error {
+	if m.stream(ctx, io.Discard, "", "podman", "image", "exists", s.image()) == nil {
+		return nil
+	}
+	if s.Image != "" {
+		return m.stream(ctx, out, "", "podman", "pull", s.Image)
+	}
+	fmt.Fprintln(out, "Building the sandbox image, once. This takes a few minutes.")
+	return m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-")
+}
+
+// EnsureContainer creates a remote's container again if something removed it,
+// as `podman system prune` does. Its service runs it before each start.
+func (m *Manager) EnsureContainer(ctx context.Context, id string, out io.Writer) error {
+	s, err := m.known(id)
+	if err != nil {
+		return err
+	}
+	if !s.sandboxed() || m.stream(ctx, io.Discard, "", "podman", "container", "exists", containerName(id)) == nil {
+		return nil
+	}
+	if err := m.ensureImage(ctx, s, out); err != nil {
+		return err
+	}
+	return m.createContainer(ctx, s, out)
+}
+
+// createContainer (re)creates the remote's container. It is kept between
+// restarts, so packages the agent installs stay until the remote is added
+// again or removed.
 func (m *Manager) createContainer(ctx context.Context, s Spec, out io.Writer) error {
 	if err := os.MkdirAll(m.sandboxHome(), 0o700); err != nil {
 		return err
-	}
-	if s.Image == "" {
-		if err := m.stream(ctx, io.Discard, "", "podman", "image", "exists", s.image()); err != nil {
-			fmt.Fprintln(out, "Building the sandbox image, once. This takes a few minutes.")
-			if err := m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-"); err != nil {
-				return err
-			}
-		}
 	}
 	args := append(s.podman("create", "--replace", "--name", containerName(s.ID())), m.containerArgs(s)...)
 	args = append(append(args, s.image()), s.asUser(s.serveArgs())...)
 	return m.stream(ctx, out, "", args[0], args[1:]...)
 }
 
-// toolInfix marks the temporary containers of sign-ins and terminals.
+// toolInfix marks the temporary containers of sign-ins and terminals. What
+// follows it is in capitals, which no remote's own container has.
 const toolInfix = "-tool-"
+
+const toolPattern = "^hauth-.*" + toolInfix + "[A-Z2-7]{8}$"
+
+var toolName = regexp.MustCompile(toolPattern)
 
 // EndTool removes the temporary container behind a method, if it has one. It
 // outlives its podman command when that is killed, as closing a terminal on
 // the kiosk does.
 func (m *Manager) EndTool(ctx context.Context, am adapter.Method) error {
 	for _, a := range am.Argv {
-		if strings.HasPrefix(a, "hauth-") && strings.Contains(a, toolInfix) {
+		if toolName.MatchString(a) {
 			return m.stream(ctx, io.Discard, "", "podman", "rm", "--force", "--ignore", "--time", "0", a)
 		}
 	}
@@ -240,7 +284,7 @@ func (m *Manager) EndTools(ctx context.Context) error {
 	if m.Podman() != nil {
 		return nil
 	}
-	out, _, _, err := m.cfg.Runner(ctx, "podman", "ps", "--all", "--filter", "name=^hauth-.*"+toolInfix, "--format", "{{.Names}}")
+	out, _, _, err := m.cfg.Runner(ctx, "podman", "ps", "--all", "--filter", "name="+toolPattern, "--format", "{{.Names}}")
 	if err != nil {
 		return err
 	}
@@ -291,8 +335,14 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err != nil {
 		return err
 	}
-	if err := m.clone(ctx, s, out); err != nil {
-		return err
+	if s.needsClone() { // in a cluster; elsewhere the host did it
+		staging, err := m.clone(ctx, s, out)
+		if err != nil {
+			return err
+		}
+		if err := settle(staging, s.Dir); err != nil {
+			return err
+		}
 	}
 	if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
 		return err

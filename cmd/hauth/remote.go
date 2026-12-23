@@ -112,6 +112,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 					}
 				}
 			}
+			if s.Place == remote.PlaceKubernetes {
+				if err := s.FindKubectl(m.Home()); err != nil {
+					return err
+				}
+			}
 			if s, err = m.Resolve(s); err != nil {
 				return err
 			}
@@ -199,6 +204,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		newServeCmd(f),
 		newLoginInsideCmd(f),
 		newWatchCmd(manager),
+		newEnsureCmd(manager),
 		&cobra.Command{
 			Use:   "containerfile",
 			Short: "Print the Containerfile of the sandbox image, to publish it for a cluster",
@@ -304,6 +310,22 @@ func newHoldCodexCmd() *cobra.Command {
 				}
 				return 0, err
 			}, 0)
+		},
+	}
+}
+
+func newEnsureCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:    "ensure <id>",
+		Short:  "Create a sandbox's container again if it is gone (used by its service)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			return m.EnsureContainer(cmd.Context(), args[0], cmd.OutOrStdout())
 		},
 	}
 }

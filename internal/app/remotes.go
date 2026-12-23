@@ -76,6 +76,12 @@ func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
 	return v
 }
 
+// detached lets a change finish when the page that asked for it goes away, as
+// it does when a phone locks.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+}
+
 func (a *App) remotesChanged() { a.publish(kiosk.Event{Type: "remotes_changed"}) }
 
 // AddRemote implements kiosk.Controller.
@@ -90,6 +96,8 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	}
 	if s.Place == remote.PlaceHost && s.Repo == "" {
 		defer a.remotesChanged()
+		ctx, cancel := detached(ctx)
+		defer cancel()
 		id, err := a.cfg.Remotes.Add(ctx, s, io.Discard)
 		return id, "", err
 	}
@@ -121,6 +129,8 @@ func (a *App) RestartRemote(ctx context.Context, id string) error {
 		return errNoRemotes
 	}
 	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	return a.cfg.Remotes.Restart(ctx, id)
 }
 
@@ -130,6 +140,8 @@ func (a *App) RemoveRemote(ctx context.Context, id string) error {
 		return errNoRemotes
 	}
 	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
 	return a.cfg.Remotes.Remove(ctx, id)
 }
 

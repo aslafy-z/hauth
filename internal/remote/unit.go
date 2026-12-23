@@ -35,6 +35,10 @@ type Spec struct {
 	Context   string // kubectl context, never guessed
 	Namespace string
 	Runtime   string // runtime class, e.g. gvisor or kata; empty for the default
+	// Where kubectl and its configuration are, when a service would not find
+	// them by itself.
+	Kubectl    string
+	Kubeconfig string
 }
 
 var (
@@ -171,7 +175,9 @@ func (m *Manager) render(s Spec) (string, error) {
 				grace = "3"
 			}
 			podman, name := quoteArg(argv[0]), containerName(s.ID())
-			extra = "ExecStop=" + podman + " stop --time " + grace + " " + name + "\n" +
+			// Long enough to build the image again.
+			extra = "TimeoutStartSec=30min\nExecStartPre=" + quoteArg(m.cfg.Self) + " remote ensure " + s.ID() + "\n" +
+				"ExecStop=" + podman + " stop --time " + grace + " " + name + "\n" +
 				"ExecStopPost=-" + podman + " container cleanup " + name + "\n"
 		}
 	case "opencode":
@@ -199,7 +205,8 @@ func (m *Manager) render(s Spec) (string, error) {
 	b.WriteString("[Install]\nWantedBy=default.target\n\n")
 	fmt.Fprintf(&b, "[X-Hauth]\nHarness=%s\nName=%s\nDir=%s\n", s.Harness, s.Name, s.Dir)
 	for _, kv := range [][2]string{{"URL", s.URL}, {"Place", s.Place}, {"Access", s.Access}, {"Image", s.Image}, {"Repo", s.Repo},
-		{"Context", s.Context}, {"Namespace", s.Namespace}, {"Runtime", s.Runtime}} {
+		{"Context", s.Context}, {"Namespace", s.Namespace}, {"Runtime", s.Runtime},
+		{"Kubectl", s.Kubectl}, {"Kubeconfig", s.Kubeconfig}} {
 		if kv[1] != "" {
 			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 		}
@@ -249,6 +256,10 @@ func parseSpec(unit string) (Spec, bool) {
 			s.Namespace = v
 		case "Runtime":
 			s.Runtime = v
+		case "Kubectl":
+			s.Kubectl = v
+		case "Kubeconfig":
+			s.Kubeconfig = v
 		}
 	}
 	return s, s.Harness != "" && s.Dir != ""
@@ -265,6 +276,8 @@ func AgentUnit(home, self, owner string) string {
 	fmt.Fprintf(&b, "Environment=%s\nEnvironment=HAUTH_STORE=none\n", quoteEnv("PATH="+servicePath(home)))
 	if owner != "" {
 		fmt.Fprintf(&b, "Environment=%s\n", quoteEnv("HAUTH_OWNER="+owner))
+	} else {
+		b.WriteString("Environment=HAUTH_LOCAL_ONLY=true\n")
 	}
 	fmt.Fprintf(&b, "ExecStart=%s agent\nRestart=always\nRestartSec=5\nUMask=0022\n", quoteArg(self))
 	// An open terminal ignores the stop signal and would hold up a restart.

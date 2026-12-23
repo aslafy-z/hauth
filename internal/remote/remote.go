@@ -18,12 +18,13 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/claude"
@@ -81,6 +82,9 @@ type Manager struct {
 	cfg Config
 	mu  sync.Mutex // serializes changes to unit files
 }
+
+// Home is the home directory the manager works in.
+func (m *Manager) Home() string { return m.cfg.Home }
 
 // New builds a Manager.
 func New(cfg Config) *Manager {
@@ -205,6 +209,19 @@ func stateOf(active, sub string) State {
 	return StateStopped
 }
 
+var escapes = regexp.MustCompile(`\x1b(\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(\x07|\x1b\\)?|[ -/]*[0-~])`)
+
+// printable drops what a terminal would obey: an agent's output is shown in
+// its owner's terminal.
+func printable(line string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, escapes.ReplaceAllString(line, ""))
+}
+
 // Log returns the server's last output lines, oldest first.
 func (m *Manager) Log(ctx context.Context, id string, n int) []string {
 	if !idPattern.MatchString(id) {
@@ -221,7 +238,7 @@ func (m *Manager) Log(ctx context.Context, id string, n int) []string {
 	}
 	var lines []string
 	for line := range strings.Lines(out) {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(printable(line))
 		// Codex mixes machine-readable events with its messages, and podman
 		// echoes the name of the container it stops.
 		if line != "" && !strings.HasPrefix(line, "{") && line != containerName(id) {
@@ -320,6 +337,9 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 			return s, fmt.Errorf("%q is not an http(s) URL", s.URL)
 		}
 	}
+	if err := m.checkNesting(s); err != nil {
+		return s, err
+	}
 	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo, "context": s.Context, "runtime class": s.Runtime} {
 		if err := checkText(what, v); err != nil {
 			return s, err
@@ -371,9 +391,9 @@ func makeDir(dir string) error {
 	return nil
 }
 
-// projectDir accepts a folder, existing or to be created, below the home directory. The home
-// directory itself is refused because trusting it would trust everything in
-// it, and dot folders because they hold credentials.
+// projectDir accepts a folder, existing or to be created, below the home
+// directory. The home directory itself is refused because trusting it would
+// trust everything in it, and dot folders because they hold credentials.
 func (m *Manager) projectDir(dir string) (string, error) {
 	if dir == "" {
 		return "", errors.New("choose a project folder")
@@ -417,6 +437,28 @@ func (m *Manager) projectDir(dir string) (string, error) {
 	return real, nil
 }
 
+// checkNesting refuses a project folder inside another one when either agent
+// is sandboxed. The outer agent could replace the inner folder with a link to
+// any place of the host, which the next start would then hand to the sandbox.
+func (m *Manager) checkNesting(s Spec) error {
+	if !s.perProject() || s.Place == PlaceKubernetes {
+		return nil
+	}
+	specs, err := m.specs()
+	if err != nil {
+		return err
+	}
+	for id, o := range specs {
+		if id == s.ID() || !o.perProject() || o.Place == PlaceKubernetes || (!s.sandboxed() && !o.sandboxed()) {
+			continue
+		}
+		if strings.HasPrefix(s.Dir+"/", o.Dir+"/") || strings.HasPrefix(o.Dir+"/", s.Dir+"/") {
+			return fmt.Errorf("%s overlaps %s, the folder of the agent %s: one of them would not stay in its sandbox", s.Dir, o.Dir, o.Name)
+		}
+	}
+	return nil
+}
+
 // Add creates (or updates) a remote, starts it, and makes it start at boot.
 // For Claude it also marks the folder as trusted: callers must have told the
 // user that the folder's own hooks and settings will run. Progress of long
@@ -434,21 +476,21 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 			return "", err
 		}
 	}
-	if s.perProject() && s.Place != PlaceKubernetes {
-		if err := makeDir(s.Dir); err != nil {
+	// Everything that takes long or may fail comes before touching the agent
+	// that already runs, if there is one.
+	if s.sandboxed() {
+		if err := m.ensureImage(ctx, s, out); err != nil {
 			return "", err
 		}
 	}
-	// Cloned here, a private repository needs no GitHub login in the sandbox.
-	// Without git here, the sandbox clones it itself.
-	if _, err := exec.LookPath("git"); s.Place == PlaceHost || (s.sandboxed() && err == nil) {
-		if err := m.clone(ctx, s, out); err != nil {
+	staging := ""
+	if s.perProject() && s.Place != PlaceKubernetes && s.needsClone() {
+		// Cloned here, a private repository needs no GitHub login in the
+		// sandbox.
+		if staging, err = m.clone(ctx, s, out); err != nil {
 			return "", err
 		}
-	}
-	unit, err := m.render(s)
-	if err != nil {
-		return "", err
+		defer func() { _ = os.RemoveAll(staging) }()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -458,6 +500,19 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 		if err := m.removeContainer(ctx, id); err != nil {
 			return "", err
 		}
+	}
+	if staging != "" {
+		if err := settle(staging, s.Dir); err != nil {
+			return "", err
+		}
+	} else if s.perProject() && s.Place != PlaceKubernetes {
+		if err := makeDir(s.Dir); err != nil {
+			return "", err
+		}
+	}
+	unit, err := m.render(s)
+	if err != nil {
+		return "", err
 	}
 	switch {
 	case s.sandboxed():
@@ -537,15 +592,19 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
 		return err
 	}
+	// The unit file is the only record: it goes last, so that whatever fails
+	// can be tried again.
+	if s.sandboxed() {
+		if err := m.removeContainer(ctx, id); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	_, err = m.systemctl(ctx, "daemon-reload")
 	// Fails when the unit left no trace, which is the goal.
 	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
-	if s.sandboxed() {
-		err = errors.Join(err, m.removeContainer(ctx, id))
-	}
 	return err
 }
 

@@ -207,15 +207,62 @@ func (m *Manager) cloneDir(repo, dir string) (string, error) {
 	return "", fmt.Errorf("~/projects already has other folders named %s", strings.Join(names, " and "))
 }
 
-// clone fills an empty project folder. git's own output explains failures.
-func (m *Manager) clone(ctx context.Context, s Spec, out io.Writer) error {
+// needsClone reports whether the project folder still has to be filled.
+func (s Spec) needsClone() bool {
 	if s.Repo == "" {
-		return nil
+		return false
 	}
-	if _, err := os.Lstat(filepath.Join(s.Dir, ".git")); err == nil {
-		return nil
+	_, err := os.Lstat(filepath.Join(s.Dir, ".git"))
+	return err != nil
+}
+
+const stagingPrefix = ".hauth-clone-"
+
+// clone downloads the repository next to its future folder and returns where.
+// Never into the folder itself: a sandbox may hold it and could slip in a
+// hook that git would run here. It also means that an interrupted download
+// is never mistaken for a project. git's own output explains failures.
+func (m *Manager) clone(ctx context.Context, s Spec, out io.Writer) (string, error) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return "", errors.New("cloning needs git on this host: sudo apt install git")
 	}
-	args := []string{"clone", "--", s.Repo, s.Dir}
+	if entries, err := os.ReadDir(s.Dir); err == nil && len(entries) > 0 {
+		return "", fmt.Errorf("%s is not empty and is not a clone of %s", s.Dir, s.Repo)
+	}
+	parent := filepath.Dir(s.Dir)
+	if err := makeDir(parent); err != nil {
+		return "", err
+	}
+	old, _ := filepath.Glob(filepath.Join(parent, stagingPrefix+"*"))
+	for _, dir := range old {
+		if info, err := os.Lstat(dir); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	staging, err := os.MkdirTemp(parent, stagingPrefix)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(staging, 0o755); err != nil {
+		return "", err
+	}
+	if err := m.gitClone(ctx, s, staging, out); err != nil {
+		_ = os.RemoveAll(staging)
+		return "", err
+	}
+	return staging, nil
+}
+
+// settle moves a finished clone to its place, which must be free or empty.
+func settle(staging, dir string) error {
+	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s is no longer empty: %w", dir, err)
+	}
+	return os.Rename(staging, dir)
+}
+
+func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Writer) error {
+	args := []string{"clone", "--", s.Repo, dir}
 	if gh, err := m.lookPath("gh"); err == nil {
 		// Private repositories, without changing the user's git settings.
 		helper := "credential.https://github.com.helper="

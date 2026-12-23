@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -49,10 +50,44 @@ func (m *Manager) Kubectl() error {
 	return nil
 }
 
+// FindKubectl records what the caller's own shell uses to reach clusters, for
+// the services that run without that shell's environment.
+func (s *Spec) FindKubectl(home string) error {
+	bin, err := exec.LookPath("kubectl")
+	if err != nil {
+		return errors.New("clusters need kubectl on this host")
+	}
+	if bin, err = filepath.Abs(bin); err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Split(servicePath(home), ":"), filepath.Dir(bin)) {
+		s.Kubectl = bin
+	}
+	var files []string
+	for f := range strings.SplitSeq(os.Getenv("KUBECONFIG"), ":") {
+		if f == "" {
+			continue
+		}
+		if f, err = filepath.Abs(f); err != nil {
+			return err
+		}
+		files = append(files, f)
+	}
+	s.Kubeconfig = strings.Join(files, ":")
+	return nil
+}
+
 // kubectl starts a kubectl command line. The context is always spelled out:
 // the current one may point at a cluster nobody meant to touch.
 func (s Spec) kubectl(args ...string) []string {
-	return append([]string{"kubectl", "--context", s.Context, "--namespace", s.Namespace}, args...)
+	argv := []string{"kubectl"}
+	if s.Kubectl != "" {
+		argv[0] = s.Kubectl
+	}
+	if s.Kubeconfig != "" {
+		argv = append([]string{"env", "KUBECONFIG=" + s.Kubeconfig}, argv...)
+	}
+	return append(append(argv, "--context", s.Context, "--namespace", s.Namespace), args...)
 }
 
 func (s Spec) pod() string { return containerName(s.ID()) + "-0" }
@@ -185,6 +220,8 @@ func WatchPod(ctx context.Context, s Spec, run common.Runner, notify Notify, out
 		poll = kubePoll
 	}
 	kubectl := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 		argv := s.kubectl(append([]string{"--request-timeout=15s"}, args...)...)
 		stdout, stderr, code, err := run(ctx, argv[0], argv[1:]...)
 		if err == nil && code != 0 {

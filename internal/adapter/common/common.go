@@ -21,10 +21,23 @@ import (
 // missing, context canceled); a non-zero exit is reported via exitCode.
 type Runner func(ctx context.Context, name string, args ...string) (stdout, stderr string, exitCode int, err error)
 
+// cappedBuffer keeps the first megabytes: the output may come from a place an
+// agent controls.
+type cappedBuffer struct{ bytes.Buffer }
+
+const maxOutput = 8 << 20
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if room := maxOutput - b.Len(); room > 0 {
+		b.Buffer.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
+}
+
 // ExecRunner is the default Runner backed by os/exec.
 func ExecRunner(ctx context.Context, name string, args ...string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	var out, errb bytes.Buffer
+	var out, errb cappedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
 	err := cmd.Run()

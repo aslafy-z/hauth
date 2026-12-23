@@ -516,9 +516,184 @@ func TestCloneOnHost(t *testing.T) {
 	if err != nil || s.Dir != filepath.Join(home, "projects", "shop") || s.Name != "shop" || s.Repo == "" {
 		t.Fatalf("Resolve = %+v, %v", s, err)
 	}
+	if !s.needsClone() {
+		t.Error("a missing folder needs no clone")
+	}
 	mkdir(t, s.Dir, ".git")
-	if err := m.clone(context.Background(), s, io.Discard); err != nil {
-		t.Errorf("an existing repository was cloned over: %v", err)
+	if s.needsClone() {
+		t.Error("an existing repository would be cloned over")
+	}
+}
+
+// fakeGit puts a git in the PATH that runs script with the folder it is asked
+// to clone into as $dir.
+func fakeGit(t *testing.T, home, script string) {
+	t.Helper()
+	bin := filepath.Join(home, ".local", "bin")
+	script = "#!/bin/sh\nfor dir; do :; done\n" + script + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+}
+
+func TestCloneStaysAwayFromTheSandbox(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	target := filepath.Join(home, "projects", "shop")
+	add := func() error {
+		_, err := m.Add(ctx, Spec{Harness: "claude", Dir: "https://example.com/me/shop"}, io.Discard)
+		return err
+	}
+	// An interrupted download is not a project, and the next try repairs it.
+	fakeGit(t, home, `mkdir "$dir/.git"; exit 1`)
+	if err := add(); err == nil {
+		t.Fatal("a failed clone was accepted")
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Error("a failed clone left a project folder")
+	}
+	// The agent can write to the project folder during the clone.
+	mkdir(t, target)
+	fakeGit(t, home, `case "$dir" in `+target+`*) exit 3;; esac; mkdir "$dir/.git"; echo hi > "$dir/README"`)
+	if err := add(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "README")); err != nil {
+		t.Error(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(home, "projects", ".*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	// Something appeared in the folder meanwhile: keep it, refuse.
+	if err := os.RemoveAll(filepath.Join(target, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(ctx, Spec{Harness: "claude", Dir: target, Repo: "https://example.com/me/shop"}, io.Discard); err == nil {
+		t.Error("a folder with files was cloned over")
+	}
+}
+
+func TestNestedProjects(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	mkdir(t, home, "work", "app", ".git")
+	mkdir(t, home, "work-notes")
+	mkdir(t, home, "other")
+	if _, err := m.Add(ctx, Spec{Harness: "claude", Dir: "work/app"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(ctx, Spec{Harness: "codex"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		dir, place string
+		ok         bool
+	}{
+		{"work", PlaceContainer, false},
+		{"work", PlaceHost, true},
+		{"work-notes", PlaceContainer, true},
+		{"other", PlaceContainer, true},
+		{"work/app", PlaceContainer, true},
+	} {
+		if _, err := m.Resolve(Spec{Harness: "claude", Dir: tc.dir, Place: tc.place}); (err == nil) != tc.ok {
+			t.Errorf("%s in %s: %v", tc.dir, tc.place, err)
+		}
+	}
+}
+
+// What can fail comes before the running agent is touched.
+func TestFailedUpdateKeepsTheAgent(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	mkdir(t, home, "web")
+	var podman []string
+	pull := error(nil)
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		podman = append(podman, strings.Join(args, " "))
+		switch args[0] {
+		case "image":
+			return errors.New("no such image")
+		case "pull":
+			return pull
+		}
+		return nil
+	}
+	fakeGit(t, home, "")
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := Spec{Harness: "claude", Dir: "web", Place: PlaceContainer, Image: "registry.example/one"}
+	id, err := m.Add(ctx, s, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podman, f.calls, pull = nil, nil, errors.New("not found")
+	s.Image = "registry.example/typo"
+	if _, err := m.Add(ctx, s, io.Discard); err == nil {
+		t.Fatal("a missing image was accepted")
+	}
+	if f.called("stop") || strings.Contains(strings.Join(podman, "\n"), "rm ") {
+		t.Errorf("the running agent was touched: %v %v", f.calls, podman)
+	}
+
+	// Removing keeps the record until the container is gone.
+	m.cfg.Stream = func(context.Context, io.Writer, string, string, ...string) error { return errors.New("busy") }
+	if err := m.Remove(ctx, id); err == nil {
+		t.Fatal("the container is still there")
+	}
+	if _, err := m.known(id); err != nil {
+		t.Errorf("forgotten: %v", err)
+	}
+}
+
+func TestEnsureContainer(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	mkdir(t, home, "web")
+	t.Setenv("PATH", filepath.Join(home, ".local", "bin"))
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gone, created := false, 0
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		switch {
+		case args[0] == "container" && gone:
+			return errors.New("no such container")
+		case args[0] == "create":
+			created++
+		}
+		return nil
+	}
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "web", Place: PlaceContainer}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, _ := os.ReadFile(filepath.Join(home, ".config/systemd/user", unitName(id)))
+	if !strings.Contains(string(unit), `ExecStartPre="/usr/local/bin/hauth" remote ensure `+id+"\n") {
+		t.Errorf("unit:\n%s", unit)
+	}
+	for _, gone = range []bool{false, true} {
+		if err := m.EnsureContainer(ctx, id, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if created != 2 {
+		t.Errorf("created %d times, want once at first and once after it vanished", created)
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain é":                            "plain é",
+		"\x1b[1;31mred\x1b[0m":               "red",
+		"a\x1b]52;c;c2VjcmV0\x07b":           "ab",
+		"a\x1b]0;title\x1b\\b\r\x08\u009b2J": "ab2J",
+		"\x1b]52;c;never ends":               "",
+	} {
+		if got := printable(in); got != want {
+			t.Errorf("printable(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -566,9 +741,12 @@ func TestEndTool(t *testing.T) {
 	if len(calls) != 1 || !strings.HasSuffix(calls[0], " "+want) || want == containerName(s.ID()) {
 		t.Errorf("calls = %q, want the removal of %s", calls, want)
 	}
-	// Leaving a terminal of the agent's own container must not stop it.
+	// Leaving a terminal of the agent's own container must not stop it, even
+	// when the project's name looks like a temporary one.
 	calls = nil
-	_ = m.EndTool(context.Background(), adapter.Method{Argv: []string{"podman", "exec", containerName(s.ID()), "bash"}})
+	for _, id := range []string{s.ID(), "claude-dev-tool-kit-1333c9", "claude-x-tool-abcdefgh"} {
+		_ = m.EndTool(context.Background(), adapter.Method{Argv: []string{"podman", "exec", containerName(id), "bash"}})
+	}
 	if len(calls) != 0 {
 		t.Errorf("calls = %q", calls)
 	}
