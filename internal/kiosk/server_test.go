@@ -23,6 +23,9 @@ type stubController struct {
 	events    chan Event
 	canceled  []string
 	installed string
+
+	remotes     RemotesView
+	remoteCalls []string
 }
 
 func newStubController() *stubController {
@@ -70,6 +73,23 @@ func (c *stubController) Adopt(context.Context, string) error { return nil }
 func (c *stubController) Install(_ context.Context, harness string) (string, error) {
 	c.installed = harness
 	return "install-1", nil
+}
+func (c *stubController) Remotes(context.Context) RemotesView { return c.remotes }
+func (c *stubController) AddRemote(_ context.Context, r RemoteRequest) (string, string, error) {
+	c.remoteCalls = append(c.remoteCalls, "add "+r.Harness+" "+r.Dir)
+	return "claude-x", "", nil
+}
+func (c *stubController) RestartRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "restart "+id)
+	return nil
+}
+func (c *stubController) RemoveRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "remove "+id)
+	return nil
+}
+func (c *stubController) RemoteSession(_ context.Context, id, kind string) (string, error) {
+	c.remoteCalls = append(c.remoteCalls, kind+" "+id)
+	return "sess-1", nil
 }
 func (c *stubController) Attach(id string) (AttachedSession, bool) {
 	if c.session == nil || id != "sess-1" {

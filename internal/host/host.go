@@ -1,0 +1,266 @@
+// Package host installs hauth on a plain Linux machine (a VPS, a home
+// server) and checks that the machine can keep it running.
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/installer"
+	"github.com/aslafy-z/hauth/internal/kiosk"
+	"github.com/aslafy-z/hauth/internal/remote"
+)
+
+const (
+	agentUnit = "hauth.service"
+	// LoginWarning is how long before a login ends hauth starts to say so.
+	LoginWarning = 5 * 24 * time.Hour
+)
+
+// Config wires a Host.
+type Config struct {
+	Home    string
+	Self    string
+	UID     int
+	Remotes *remote.Manager
+	Runner  common.Runner
+	MemInfo string // path of /proc/meminfo, overridden in tests
+}
+
+// Host is the machine hauth runs on.
+type Host struct{ cfg Config }
+
+// New builds a Host.
+func New(cfg Config) *Host {
+	if cfg.Runner == nil {
+		cfg.Runner = common.ExecRunner
+	}
+	if cfg.MemInfo == "" {
+		cfg.MemInfo = "/proc/meminfo"
+	}
+	return &Host{cfg: cfg}
+}
+
+func (h *Host) run(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, stderr, code, err := h.cfg.Runner(ctx, name, args...)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	if code != 0 {
+		return "", fmt.Errorf("%s %s: %s", name, strings.Join(args, " "), strings.TrimSpace(stderr))
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (h *Host) unitPath() string {
+	return filepath.Join(h.cfg.Home, ".config", "systemd", "user", agentUnit)
+}
+
+// Setup installs and starts the kiosk service and returns what to tell the
+// user. It never opens the host to the network: that step stays theirs.
+func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
+	if h.cfg.UID == 0 {
+		return nil, errors.New("run this as the user the agents will run as, not as root")
+	}
+	if strings.ContainsAny(owner, " \t\r\n\"\\") {
+		return nil, fmt.Errorf("%q is not a Tailscale login", owner)
+	}
+	if err := h.cfg.Remotes.Available(ctx); err != nil {
+		return nil, fmt.Errorf("%w\nlog in to this user over SSH (not with su or sudo) and try again", err)
+	}
+	if owner == "" {
+		owner = h.owner() // running setup again keeps the owner
+	}
+	if err := os.MkdirAll(filepath.Dir(h.unitPath()), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(h.unitPath(), []byte(remote.AgentUnit(h.cfg.Home, h.cfg.Self, owner)), 0o644); err != nil {
+		return nil, err
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", agentUnit}, {"restart", agentUnit}} {
+		if _, err := h.run(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
+			return nil, err
+		}
+	}
+	notes := []string{"ok    the kiosk runs on http://" + kiosk.DefaultListen + " and starts with this service: " + agentUnit}
+	if !h.lingering(ctx) {
+		_, _ = h.run(ctx, "loginctl", "enable-linger")
+	}
+	if h.lingering(ctx) {
+		notes = append(notes, "ok    it starts at boot, without anyone logged in")
+	} else {
+		notes = append(notes, "todo  let it start at boot: sudo loginctl enable-linger "+h.user())
+	}
+	port := kiosk.DefaultListen[strings.LastIndex(kiosk.DefaultListen, ":")+1:]
+	if _, err := exec.LookPath("tailscale"); err == nil && owner != "" {
+		notes = append(notes, "todo  open it to your own devices: sudo tailscale serve --bg "+port)
+	} else {
+		if owner == "" {
+			notes = append(notes, "note  to reach it through Tailscale, first run: hauth setup --owner <your Tailscale login>")
+		}
+		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:127.0.0.1:%s <this host>, then http://localhost:%s", port, port, port))
+	}
+	return append(notes, "next  hauth doctor"), nil
+}
+
+func (h *Host) user() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return strconv.Itoa(h.cfg.UID)
+}
+
+func (h *Host) lingering(ctx context.Context) bool {
+	out, err := h.run(ctx, "loginctl", "show-user", strconv.Itoa(h.cfg.UID), "--property=Linger")
+	return err == nil && out == "Linger=yes"
+}
+
+func (h *Host) owner() string {
+	data, err := os.ReadFile(h.unitPath())
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(data)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), `Environment="HAUTH_OWNER=`); ok {
+			return strings.ReplaceAll(strings.TrimSuffix(v, `"`), "%%", "%")
+		}
+	}
+	return ""
+}
+
+// Level grades a check.
+type Level string
+
+const (
+	OK   Level = "ok"
+	Warn Level = "warn"
+	Fail Level = "FAIL"
+)
+
+// Check is one line of `hauth doctor`.
+type Check struct {
+	Level  Level
+	Name   string
+	Detail string
+	Fix    string
+}
+
+// Doctor checks everything a host needs to stay reachable.
+func (h *Host) Doctor(ctx context.Context) []Check {
+	var out []Check
+	add := func(l Level, name, detail, fix string) { out = append(out, Check{l, name, detail, fix}) }
+
+	if h.cfg.UID == 0 {
+		add(Fail, "user", "running as root: agents would own the whole machine", "create a user for them and run hauth as that user")
+	}
+	if err := h.cfg.Remotes.Available(ctx); err != nil {
+		add(Fail, "systemd", err.Error(), "log in to this user over SSH, not with su or sudo")
+		return out
+	}
+	add(OK, "systemd", "user services available", "")
+	if h.lingering(ctx) {
+		add(OK, "boot", "services start without a login", "")
+	} else {
+		add(Fail, "boot", "services stop when you log out", "sudo loginctl enable-linger "+h.user())
+	}
+	if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
+		add(Fail, "kiosk", "not running", "hauth setup")
+	} else {
+		add(OK, "kiosk", "running on "+kiosk.DefaultListen, "")
+	}
+	if o := h.owner(); o != "" {
+		add(OK, "access", "through Tailscale, only "+o, "")
+	} else if _, err := exec.LookPath("tailscale"); err == nil {
+		add(Warn, "access", "no owner set: behind `tailscale serve`, everyone on your tailnet could use the kiosk", "hauth setup --owner <your Tailscale login>")
+	}
+	if c, ok := h.memory(); ok {
+		out = append(out, c)
+	}
+
+	remotes, err := h.cfg.Remotes.List(ctx)
+	if err != nil {
+		add(Fail, "remotes", err.Error(), "")
+	}
+	used := map[string]bool{}
+	for _, r := range remotes {
+		// opencode runs with any provider key, or none.
+		used[r.Harness] = r.Harness != "opencode"
+		if r.State == remote.StateRunning {
+			add(OK, "remote "+r.ID, "running", "")
+			continue
+		}
+		detail := string(r.State)
+		if n := len(r.Log); n > 0 {
+			detail += ": " + r.Log[n-1]
+		}
+		add(Fail, "remote "+r.ID, detail, "hauth remote logs "+r.ID)
+	}
+	for _, ad := range adapter.All() {
+		out = append(out, h.login(ctx, ad, used[ad.Name()])...)
+	}
+	return out
+}
+
+// login checks one CLI. Missing or signed-out ones only matter when a
+// remote needs them.
+func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Check {
+	name := ad.Name()
+	if !installer.Installed(name) {
+		if needed {
+			return []Check{{Fail, name, "not installed", "hauth install " + name}}
+		}
+		return nil
+	}
+	st, err := ad.Probe(ctx, true)
+	switch {
+	case err != nil:
+		return []Check{{Warn, name, "could not check the login: " + err.Error(), ""}}
+	case st.Source == adapter.SourceNone || st.Valid == adapter.ValidityInvalid:
+		level := Warn
+		if needed {
+			level = Fail
+		}
+		return []Check{{level, name, "not signed in", "sign in from the kiosk, or: hauth login " + name}}
+	case !st.LoginEndsAt.IsZero() && time.Until(st.LoginEndsAt) < LoginWarning:
+		return []Check{{Warn, name, "the login ends on " + st.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth login " + name}}
+	}
+	return []Check{{OK, name, "signed in", ""}}
+}
+
+// memory warns about hosts where one build can take everything down.
+func (h *Host) memory() (Check, bool) {
+	data, err := os.ReadFile(h.cfg.MemInfo)
+	if err != nil {
+		return Check{}, false
+	}
+	var ram, swap int
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		kb, _ := strconv.Atoi(fields[1])
+		switch fields[0] {
+		case "MemTotal:":
+			ram = kb >> 10
+		case "SwapTotal:":
+			swap = kb >> 10
+		}
+	}
+	detail := fmt.Sprintf("%d MB of memory, %d MB of swap", ram, swap)
+	if ram+swap < 3500 {
+		return Check{Warn, "memory", detail + ": agents and builds need about 4 GB together", "add swap or a bigger plan"}, true
+	}
+	return Check{OK, "memory", detail, ""}, true
+}

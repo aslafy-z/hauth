@@ -37,6 +37,9 @@ type Options struct {
 	// tunnels work without configuration; this is only for fronts where
 	// the page is served from a different host than the kiosk API.
 	AllowedOrigins []string
+	// Owner, when set, is the only Tailscale login allowed in through
+	// `tailscale serve`. Direct loopback requests (SSH tunnel) still pass.
+	Owner string
 }
 
 // DefaultListen is the kiosk's default bind address.
@@ -47,6 +50,7 @@ type Server struct {
 	ctrl         Controller
 	listen       string
 	allowedHosts map[string]bool
+	owner        string
 	httpSrv      *http.Server
 }
 
@@ -66,9 +70,9 @@ func New(ctrl Controller, opts Options) (*Server, error) {
 			allowed[h] = true
 		}
 	}
-	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed}
+	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner}
 	s.httpSrv = &http.Server{
-		Handler:           s.checkOriginHost(s.routes()),
+		Handler:           s.checkOwner(s.checkOriginHost(s.routes())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
@@ -188,6 +192,8 @@ func (s *Server) routes() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	s.remoteRoutes(mux)
+
 	mux.HandleFunc("POST /api/sessions/{id}/input", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Text string `json:"text"`
@@ -215,6 +221,27 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /ws/sessions/{id}", s.handleSessionWS)
 
 	return mux
+}
+
+// checkOwner admits only the configured owner when requests come through a
+// proxy. `tailscale serve` adds X-Forwarded-For to everything it forwards and
+// replaces any Tailscale-User-Login sent by the client, so the header can be
+// believed; devices without a user, and Funnel visitors, have none. A
+// non-loopback Host without the header is refused as well, which stops DNS
+// rebinding.
+func (s *Server) checkOwner(next http.Handler) http.Handler {
+	if s.owner == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		direct := r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Tailscale-User-Login") == "" &&
+			isLoopbackHost(hostnameOf(r.Host))
+		if !direct && !strings.EqualFold(r.Header.Get("Tailscale-User-Login"), s.owner) {
+			writeErr(w, http.StatusForbidden, errors.New("this kiosk belongs to another user"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // checkOriginHost enforces a same-origin policy: when a browser sends an

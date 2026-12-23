@@ -1,0 +1,88 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/spf13/cobra"
+
+	"github.com/aslafy-z/hauth/internal/host"
+)
+
+func absFromCwd(p string) (string, error) { return filepath.Abs(p) }
+
+func newHost(home string) (*host.Host, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate hauth binary: %w", err)
+	}
+	remotes, err := newRemoteManager(home)
+	if err != nil {
+		return nil, err
+	}
+	return host.New(host.Config{Home: home, Self: self, UID: os.Getuid(), Remotes: remotes}), nil
+}
+
+func newSetupCmd(f *rootFlags) *cobra.Command {
+	var owner string
+	cmd := &cobra.Command{
+		Use:   "setup",
+		Short: "Install the kiosk as a service on this host",
+		Long: "Makes hauth and its remotes start at boot as systemd user services of\n" +
+			"the current user. Credentials stay where each CLI keeps them: the store\n" +
+			"is off. Safe to run again.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			e, err := setup(f, nil)
+			if err != nil {
+				return err
+			}
+			h, err := newHost(e.home)
+			if err != nil {
+				return err
+			}
+			notes, err := h.Setup(cmd.Context(), owner)
+			if err != nil {
+				return err
+			}
+			for _, n := range notes {
+				fmt.Fprintln(cmd.OutOrStdout(), n)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk, e.g. you@example.com")
+	return cmd
+}
+
+func newDoctorCmd(f *rootFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "doctor",
+		Short: "Check this host and say how to fix what is wrong",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			e, err := setup(f, nil)
+			if err != nil {
+				return err
+			}
+			h, err := newHost(e.home)
+			if err != nil {
+				return err
+			}
+			failed := false
+			for _, c := range h.Doctor(cmd.Context()) {
+				fmt.Fprintf(cmd.OutOrStdout(), "%-4s  %s: %s\n", c.Level, c.Name, c.Detail)
+				if c.Fix != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "      fix: %s\n", c.Fix)
+				}
+				failed = failed || c.Level == host.Fail
+			}
+			if failed {
+				return errors.New("some checks failed")
+			}
+			return nil
+		},
+	}
+}

@@ -1,0 +1,622 @@
+// Package remote keeps the vendors' own remote control servers running as
+// systemd user services, one per project for Claude and one per host for
+// Codex and opencode.
+//
+// systemd does the supervision, so sessions survive a hauth restart or
+// upgrade, and the unit files are the only state. Everything reported here
+// comes from systemd properties and exit codes; the vendors' output is shown
+// to the user but never interpreted.
+package remote
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/claude"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+)
+
+// State of a remote, derived from its systemd unit.
+type State string
+
+const (
+	StateRunning  State = "running"
+	StateRetrying State = "retrying" // it exited, systemd will start it again
+	StateFailed   State = "failed"
+	StateStopped  State = "stopped"
+)
+
+// Remote is one supervised remote control server.
+type Remote struct {
+	ID      string    `json:"id"`
+	Harness string    `json:"harness"`
+	Name    string    `json:"name"`
+	Dir     string    `json:"dir"`
+	URL     string    `json:"url,omitempty"`
+	Place   string    `json:"place"`
+	Access  string    `json:"access"`
+	State   State     `json:"state"`
+	Since   time.Time `json:"since,omitzero"`
+	// NeedsLogin is set for a container whose own login is missing.
+	NeedsLogin bool `json:"needs_login,omitempty"`
+	// Log holds the server's last lines when it is not running.
+	Log []string `json:"log,omitempty"`
+}
+
+// Harnesses lists the CLIs hauth can supervise, in display order.
+var Harnesses = []string{"claude", "codex", "opencode"}
+
+// ErrUnavailable means this host has no reachable systemd user manager
+// (containers, macOS, a su shell without a login session).
+var ErrUnavailable = errors.New("remote control needs a systemd user session on this host")
+
+// Config wires a Manager.
+type Config struct {
+	Home string
+	// Self is the hauth binary, used by units that need its help.
+	Self   string
+	Runner common.Runner
+	// Stream runs a long command with its output going to out; replaced in
+	// tests.
+	Stream func(ctx context.Context, out io.Writer, stdin, name string, args ...string) error
+}
+
+// Manager creates, lists, and removes remotes.
+type Manager struct {
+	cfg Config
+	mu  sync.Mutex // serializes changes to unit files
+}
+
+// New builds a Manager.
+func New(cfg Config) *Manager {
+	if cfg.Runner == nil {
+		cfg.Runner = common.ExecRunner
+	}
+	return &Manager{cfg: cfg}
+}
+
+func (m *Manager) unitDir() string {
+	return filepath.Join(m.cfg.Home, ".config", "systemd", "user")
+}
+
+func (m *Manager) systemctl(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	out, stderr, code, err := m.cfg.Runner(ctx, "systemctl", append([]string{"--user"}, args...)...)
+	if err != nil {
+		return "", fmt.Errorf("systemctl %s: %w", args[0], err)
+	}
+	if code != 0 {
+		return "", fmt.Errorf("systemctl %s: %s", args[0], strings.TrimSpace(stderr))
+	}
+	return out, nil
+}
+
+// Available reports why remotes cannot run here, or nil.
+func (m *Manager) Available(ctx context.Context) error {
+	if _, err := m.systemctl(ctx, "show", "--property=Version"); err != nil {
+		return fmt.Errorf("%w (%v)", ErrUnavailable, err)
+	}
+	return nil
+}
+
+func (m *Manager) specs() (map[string]Spec, error) {
+	files, err := filepath.Glob(filepath.Join(m.unitDir(), unitPrefix+"*"+unitSuffix))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Spec{}
+	for _, f := range files {
+		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), unitPrefix), unitSuffix)
+		data, err := os.ReadFile(f)
+		if err != nil || !idPattern.MatchString(id) {
+			continue
+		}
+		if s, ok := parseSpec(string(data)); ok {
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+// List returns every remote with its live state.
+func (m *Manager) List(ctx context.Context) ([]Remote, error) {
+	specs, err := m.specs()
+	if err != nil || len(specs) == 0 {
+		return nil, err
+	}
+	ids := make([]string, 0, len(specs))
+	units := []string{}
+	for id := range specs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		units = append(units, unitName(id))
+	}
+	args := append([]string{"show", "--timestamp=unix",
+		"--property=Id,ActiveState,SubState,StateChangeTimestamp"}, units...)
+	out, err := m.systemctl(ctx, args...)
+	if err != nil {
+		return nil, err
+	}
+	props := map[string]map[string]string{}
+	for block := range strings.SplitSeq(strings.TrimSpace(out), "\n\n") {
+		p := map[string]string{}
+		for line := range strings.Lines(block) {
+			k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+			p[k] = v
+		}
+		props[p["Id"]] = p
+	}
+	remotes := make([]Remote, 0, len(ids))
+	for _, id := range ids {
+		s := specs[id]
+		p := props[unitName(id)]
+		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
+			Place: s.Place, Access: s.Access, NeedsLogin: s.Place == PlaceContainer && !m.signedIn(),
+			State: stateOf(p["ActiveState"], p["SubState"])}
+		var unix int64
+		if _, err := fmt.Sscanf(p["StateChangeTimestamp"], "@%d", &unix); err == nil {
+			r.Since = time.Unix(unix, 0)
+		}
+		if r.State != StateRunning {
+			r.Log = m.Log(ctx, id, 6)
+		}
+		remotes = append(remotes, r)
+	}
+	return remotes, nil
+}
+
+func stateOf(active, sub string) State {
+	switch active {
+	case "active", "reloading":
+		return StateRunning
+	case "activating":
+		if sub == "auto-restart" || sub == "auto-restart-queued" {
+			return StateRetrying
+		}
+		return StateRunning
+	case "failed":
+		return StateFailed
+	}
+	return StateStopped
+}
+
+// Log returns the server's last output lines, oldest first.
+func (m *Manager) Log(ctx context.Context, id string, n int) []string {
+	if !idPattern.MatchString(id) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// These two fields select what the server printed, without the messages
+	// systemd and Podman log about it.
+	out, _, code, err := m.cfg.Runner(ctx, "journalctl", "--user", "--quiet", "--no-pager",
+		"--output=cat", fmt.Sprintf("--lines=%d", n), "_SYSTEMD_USER_UNIT="+unitName(id), "_TRANSPORT=stdout")
+	if err != nil || code != 0 {
+		return nil
+	}
+	var lines []string
+	for line := range strings.Lines(out) {
+		line = strings.TrimSpace(line)
+		// Codex mixes machine-readable events with its messages.
+		if line != "" && !strings.HasPrefix(line, "{") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// Resolve checks a request and fills its defaults.
+func (m *Manager) Resolve(s Spec) (Spec, error) {
+	if !slices.Contains(Harnesses, s.Harness) {
+		return s, fmt.Errorf("%q has no remote control hauth can supervise (supported: %s)",
+			s.Harness, strings.Join(Harnesses, ", "))
+	}
+	if s.perProject() {
+		if strings.Contains(s.Dir, "://") {
+			s.Repo, s.Dir = s.Dir, ""
+		}
+		if s.Repo != "" {
+			dir, err := m.cloneDir(s.Repo, s.Dir)
+			if err != nil {
+				return s, err
+			}
+			s.Dir = dir
+		}
+		dir, err := m.projectDir(s.Dir)
+		if err != nil {
+			return s, err
+		}
+		s.Dir = dir
+	} else {
+		if s.Dir != "" && s.Dir != m.cfg.Home {
+			return s, fmt.Errorf("%s serves the whole host: leave the folder out", s.Harness)
+		}
+		s.Dir = m.cfg.Home
+	}
+	switch s.Place {
+	case "":
+		s.Place = PlaceHost
+	case PlaceHost:
+	case PlaceContainer:
+		if s.Harness != "claude" {
+			return s, fmt.Errorf("%s cannot run in a container yet", s.Harness)
+		}
+		if strings.ContainsAny(s.Dir, ":,") {
+			return s, errors.New("a container cannot use a folder with a colon or a comma in its path")
+		}
+	default:
+		return s, fmt.Errorf("unknown place %q (host or container)", s.Place)
+	}
+	switch s.Access {
+	case "":
+		s.Access = AccessAsk
+	case AccessAsk:
+	case AccessFull:
+		if s.Harness != "claude" {
+			return s, fmt.Errorf("set %s's permissions in its own configuration", s.Harness)
+		}
+	default:
+		return s, fmt.Errorf("unknown access %q (ask or full)", s.Access)
+	}
+	if s.Image != "" && (s.Place != PlaceContainer || strings.HasPrefix(s.Image, "-")) {
+		return s, errors.New("an image only applies to a container")
+	}
+	if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
+		s.Name = s.Harness
+		if s.perProject() {
+			s.Name = filepath.Base(s.Dir)
+		}
+	}
+	if strings.HasPrefix(s.Name, "-") {
+		return s, errors.New("the name cannot start with a dash")
+	}
+	if s.URL != "" {
+		if s.Harness != "opencode" {
+			return s, errors.New("only opencode takes a URL")
+		}
+		u, err := url.Parse(s.URL)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return s, fmt.Errorf("%q is not an http(s) URL", s.URL)
+		}
+	}
+	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo} {
+		if err := checkText(what, v); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// cloneDir checks a repository address and creates the folder it goes to,
+// ~/projects/<name> by default.
+func (m *Manager) cloneDir(repo, dir string) (string, error) {
+	u, err := url.Parse(repo)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", fmt.Errorf("%q is not an https:// repository address", repo)
+	}
+	if u.User != nil {
+		return "", errors.New("leave the credentials out of the repository address: sign in to GitHub instead")
+	}
+	if dir != "" {
+		return dir, nil
+	}
+	name := strings.TrimSuffix(filepath.Base(u.Path), ".git")
+	if name == "" || strings.HasPrefix(name, ".") || name == "/" {
+		return "", fmt.Errorf("%q does not name a repository", repo)
+	}
+	dir = filepath.Join(m.cfg.Home, "projects", name)
+	return dir, os.MkdirAll(dir, 0o755)
+}
+
+// clone fills an empty project folder. git's own output explains failures.
+func clone(ctx context.Context, s Spec, out io.Writer) error {
+	if s.Repo == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, ".git")); err == nil {
+		return nil
+	}
+	cmd := exec.CommandContext(ctx, "git", "clone", "--", s.Repo, s.Dir)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("could not clone %s: %w", s.Repo, err)
+	}
+	return nil
+}
+
+// projectDir accepts a real folder below the home directory. The home
+// directory itself is refused because trusting it would trust everything in
+// it, and dot folders because they hold credentials.
+func (m *Manager) projectDir(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("choose a project folder")
+	}
+	if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+		dir = filepath.Join(m.cfg.Home, rest)
+	} else if !filepath.IsAbs(dir) {
+		dir = filepath.Join(m.cfg.Home, dir)
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("folder %s does not exist", dir)
+	}
+	if info, err := os.Stat(real); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("%s is not a folder", dir)
+	}
+	home, err := filepath.EvalSymlinks(m.cfg.Home)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(home, real)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return "", fmt.Errorf("%s is outside your home directory", dir)
+	}
+	if rel == "." {
+		return "", errors.New("choose a project folder, not your home directory")
+	}
+	if strings.HasPrefix(rel, ".") {
+		return "", fmt.Errorf("%s is a hidden folder", dir)
+	}
+	// Claude records trust on the repository root, so a folder inside a
+	// repository would silently trust more than what was chosen.
+	for up := filepath.Dir(real); up != home && len(up) > len(home); up = filepath.Dir(up) {
+		if _, err := os.Stat(filepath.Join(up, ".git")); err == nil {
+			if _, err := os.Stat(filepath.Join(real, ".git")); err != nil {
+				return "", fmt.Errorf("%s is inside a repository: choose its root, %s", dir, up)
+			}
+			break
+		}
+	}
+	return real, nil
+}
+
+// Add creates (or updates) a remote, starts it, and makes it start at boot.
+// For Claude it also marks the folder as trusted: callers must have told the
+// user that the folder's own hooks and settings will run. Progress of long
+// steps goes to out.
+func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error) {
+	s, err := m.Resolve(s)
+	if err != nil {
+		return "", err
+	}
+	if err := m.Available(ctx); err != nil {
+		return "", err
+	}
+	if s.Place == PlaceHost {
+		if err := clone(ctx, s, out); err != nil {
+			return "", err
+		}
+	}
+	unit, err := m.render(s)
+	if err != nil {
+		return "", err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := s.ID()
+	if old, err := m.known(id); err == nil && old.Place == PlaceContainer {
+		_, _ = m.systemctl(ctx, "stop", unitName(id))
+		if err := m.removeContainer(ctx, id); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case s.Place == PlaceContainer:
+		if err := m.createContainer(ctx, s, out); err != nil {
+			return "", err
+		}
+	case s.Harness == "claude":
+		if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
+			return "", fmt.Errorf("trust %s: %w", s.Dir, err)
+		}
+	case s.Harness == "opencode":
+		if err := m.ensureOpencodePassword(); err != nil {
+			return "", err
+		}
+	}
+	if err := os.MkdirAll(m.unitDir(), 0o755); err != nil {
+		return "", err
+	}
+	if err := writeFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
+		return "", err
+	}
+	if _, err := m.systemctl(ctx, "daemon-reload"); err != nil {
+		return "", err
+	}
+	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+		return "", err
+	}
+	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
+	return id, err
+}
+
+func (m *Manager) known(id string) (Spec, error) {
+	specs, err := m.specs()
+	if err != nil {
+		return Spec{}, err
+	}
+	s, ok := specs[id]
+	if !ok {
+		return Spec{}, fmt.Errorf("no remote named %q", id)
+	}
+	return s, nil
+}
+
+// Restart restarts one remote.
+func (m *Manager) Restart(ctx context.Context, id string) error {
+	if _, err := m.known(id); err != nil {
+		return err
+	}
+	_, err := m.systemctl(ctx, "restart", "--no-block", unitName(id))
+	return err
+}
+
+// Remove stops a remote and deletes its unit. The project is untouched.
+func (m *Manager) Remove(ctx context.Context, id string) error {
+	s, err := m.known(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_, err = m.systemctl(ctx, "daemon-reload")
+	// Fails when the unit left no trace, which is the goal.
+	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
+	if s.Place == PlaceContainer {
+		err = errors.Join(err, m.removeContainer(ctx, id))
+	}
+	return err
+}
+
+// Wake restarts the matching remotes that are not running, so a fresh
+// login takes effect at once instead of at the next retry.
+func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
+	remotes, err := m.List(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range remotes {
+		if r.State != StateRunning && match(r) {
+			errs = append(errs, m.Restart(ctx, r.ID))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Connect returns the vendor command the user runs in a terminal to finish
+// connecting a phone: pairing for Codex and opencode, the one-time
+// confirmation for Claude.
+func (m *Manager) Connect(id string) (adapter.Method, error) {
+	s, err := m.known(id)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	if s.Place == PlaceContainer {
+		return adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute,
+			Argv: m.runArgs(s, s.serveArgs()...)}, nil
+	}
+	bin, err := m.lookPath(s.Harness)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	am := adapter.Method{ID: "remote", Title: "Connect a phone", Cwd: s.Dir, Timeout: 15 * time.Minute}
+	switch s.Harness {
+	case "claude":
+		am.Argv = append([]string{bin}, claudeArgs(s)...)
+	case "codex":
+		am.Argv = []string{bin, "remote-control", "pair"}
+	case "opencode":
+		if s.URL == "" {
+			return adapter.Method{}, errors.New("set the address your phone uses to reach opencode first (hauth remote add opencode --url https://...)")
+		}
+		env, err := m.opencodeEnv()
+		if err != nil {
+			return adapter.Method{}, err
+		}
+		am.Argv = []string{bin, "pair", "--url", s.URL}
+		am.Env = env
+	}
+	return am, nil
+}
+
+func (m *Manager) opencodeEnv() (map[string]string, error) {
+	data, err := os.ReadFile(m.opencodeEnvPath())
+	if err != nil {
+		return nil, err
+	}
+	_, v, ok := strings.Cut(strings.TrimSpace(string(data)), "=")
+	if !ok {
+		return nil, fmt.Errorf("%s is malformed", m.opencodeEnvPath())
+	}
+	return map[string]string{"OPENCODE_PASSWORD": v}, nil
+}
+
+func (m *Manager) ensureOpencodePassword() error {
+	if _, err := m.opencodeEnv(); err == nil {
+		return nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(m.opencodeEnvPath()), 0o700); err != nil {
+		return err
+	}
+	return writeFile(m.opencodeEnvPath(), []byte("OPENCODE_PASSWORD="+hex.EncodeToString(b)+"\n"), 0o600)
+}
+
+func writeFile(path string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".hauth-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := tmp.Write(data)
+	if err := errors.Join(werr, tmp.Chmod(mode), tmp.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+const (
+	projectDepth = 3
+	projectLimit = 200
+)
+
+// Projects lists git repositories a few levels below the home directory,
+// relative to it, as suggestions for the add form.
+func (m *Manager) Projects() []string {
+	var out []string
+	_ = filepath.WalkDir(m.cfg.Home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() || path == m.cfg.Home {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" {
+			return fs.SkipDir
+		}
+		rel, _ := filepath.Rel(m.cfg.Home, path)
+		if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
+			out = append(out, rel)
+			if len(out) >= projectLimit {
+				return fs.SkipAll
+			}
+			return fs.SkipDir
+		}
+		if strings.Count(rel, string(filepath.Separator)) >= projectDepth-1 {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return out
+}

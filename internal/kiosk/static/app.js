@@ -16,6 +16,9 @@ const connEl = $("#conn");
 const state = {
   statuses: [],
   selected: null,
+  // the remote whose sheet is open: an id, or "new"
+  remote: null,
+  remotes: { remotes: [], projects: [] },
   returnFocus: null,
   // per-harness login session as seen through events
   sessions: {},
@@ -95,6 +98,7 @@ function sourceWording(h) {
   switch (h.source) {
     case "env": return `Managed externally (${h.detail})`;
     case "file-external":
+      if (!h.synced) return "Signed in";
       return h.detail && h.detail !== "files present, not written by hauth"
         ? `Managed externally (${h.detail})`
         : "Managed externally (local files)";
@@ -108,7 +112,8 @@ function shortState(h) {
   if (s && s.state === "running") return "logging in…";
   if (state.checking[h.name]) return "checking…";
   if (h.source === "none") return h.installed === false ? "not installed" : "not logged in";
-  const src = { env: "env", "file-external": "external", store: "synced" }[h.source] || h.source;
+  if (h.source !== "env" && h.validity !== "invalid" && endsSoon(h)) return `sign in before ${shortDate(h.login_ends_at)}`;
+  const src = { env: "env", "file-external": h.synced ? "external" : "signed in", store: "synced" }[h.source] || h.source;
   const val = { valid: "valid", invalid: "invalid" }[h.validity];
   return val ? `${src} · ${val}` : src;
 }
@@ -116,6 +121,16 @@ function shortState(h) {
 function dotClass(h) {
   if (h.source === "none") return "dot none";
   return `dot ${h.validity === "valid" ? "valid" : h.validity === "invalid" ? "invalid" : ""}`;
+}
+
+const DAY = 86400 * 1000;
+
+function endsSoon(h) {
+  return !!h.login_ends_at && new Date(h.login_ends_at) - Date.now() < 5 * DAY;
+}
+
+function shortDate(iso) {
+  return new Date(iso).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 }
 
 function relTime(iso) {
@@ -163,6 +178,7 @@ function renderList() {
 /* ---------- sheet ---------- */
 
 function openSheet(name, focusOrigin) {
+  state.remote = null;
   state.selected = name;
   state.returnFocus = focusOrigin || null;
   document.body.classList.add("sheet-open");
@@ -173,6 +189,7 @@ function openSheet(name, focusOrigin) {
 function closeSheet() {
   document.body.classList.remove("sheet-open");
   state.selected = null;
+  state.remote = null;
   closeTerm();
   if (state.returnFocus) state.returnFocus.focus({ preventScroll: true });
 }
@@ -180,14 +197,19 @@ function closeSheet() {
 $("#sheet-close").addEventListener("click", closeSheet);
 $("#backdrop").addEventListener("click", closeSheet);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.selected) closeSheet();
+  if (e.key === "Escape" && (state.selected || state.remote)) closeSheet();
 });
+
+// renderOpen redraws whichever sheet is open: a CLI or a remote.
+function renderOpen() {
+  if (state.remote) renderRemoteSheet(); else renderSheet();
+}
 
 function renderSheet() {
   const h = view(state.selected);
   if (!h) { closeSheet(); return; }
   sheetName.textContent = h.name;
-  sheetBadge.textContent = h.refresh;
+  sheetBadge.textContent = h.synced ? h.refresh : "";
   const s = state.sessions[h.name];
   if (s) renderFlow(h, s); else renderDetail(h);
 }
@@ -263,10 +285,14 @@ function renderDetail(h) {
   add("account", h.account, true);
   add("validity", state.checking[h.name] ? "checking…" : h.validity);
   add("checked", relTime(h.checked_at));
-  add("sync", h.refresh === "none" ? "nothing to sync" : h.refresh, true);
+  if (h.login_ends_at) add("login ends", new Date(h.login_ends_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }));
+  if (h.synced) add("sync", h.refresh === "none" ? "nothing to sync" : h.refresh, true);
   add("lease", h.lease_holder ? `held by ${h.lease_holder}` : "", true);
   sheetBody.append(kv);
 
+  if (endsSoon(h) && h.source !== "none") {
+    sheetBody.append(el("p", "note", `This login ends on ${shortDate(h.login_ends_at)}. Log in again before then to stay reachable.`));
+  }
   if (h.login_reason && !h.can_login) sheetBody.append(el("p", "note", h.login_reason));
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));
 
@@ -345,12 +371,20 @@ function copyButton(text, cls) {
   return b;
 }
 
+const TOOL_HINTS = {
+  create: "Preparing the sandbox. The first one takes a few minutes; you can leave this page.",
+  connect: "Follow the instructions in the terminal, then close it.",
+  shell: "A terminal inside the sandbox. What you install stays there.",
+};
+
 function renderFlow(h, s) {
   sheetBody.textContent = "";
   const finished = s.state !== "running";
   const succeeded = s.state === "succeeded";
 
-  if (s.install) {
+  if (s.tool) {
+    if (!finished) sheetBody.append(el("p", "hint", TOOL_HINTS[s.tool]));
+  } else if (s.install) {
     const w = el("div", "waiting");
     if (!finished) w.append(el("span", "spinner"));
     w.append(el("span", null, finished ? "" : `Installing ${h.name}…`));
@@ -423,17 +457,21 @@ function renderFlow(h, s) {
 
   if (finished) {
     const ok = s.state === "succeeded";
-    const msg = s.install
+    // Leaving a terminal is not a failure, whatever its exit code.
+    const closable = s.tool === "connect" || s.tool === "shell";
+    const msg = s.tool
+      ? (s.tool === "create" ? (ok ? "Sandbox ready" : "Could not prepare the sandbox, see the terminal") : "Closed")
+      : s.install
       ? (ok ? "Installed" : "Install failed, open the terminal for details")
-      : (ok ? "Logged in. Credentials synced to the store." : s.state === "canceled" ? "Login canceled." : "Login failed, open the terminal for details.");
-    const out = el("div", `outcome ${ok ? "ok" : "bad"}`, (ok ? "✓ " : "✗ ") + msg);
+      : (ok ? (h.synced ? "Logged in. Credentials synced to the store." : "Logged in.") : s.state === "canceled" ? "Login canceled." : "Login failed, open the terminal for details.");
+    const out = el("div", `outcome ${ok || closable ? "ok" : "bad"}`, (ok || closable ? "✓ " : "✗ ") + msg);
     sheetBody.append(out);
     const done = el("div", "actions");
     done.append(actionBtn("Done", "primary", async () => {
       delete state.sessions[h.name];
       closeTerm();
-      await refreshStatus();
-      renderSheet();
+      if (state.remote) await refreshRemotes(); else await refreshStatus();
+      renderOpen();
     }));
     sheetBody.append(done);
   }
@@ -443,7 +481,7 @@ function renderFlow(h, s) {
   termBtn.addEventListener("click", () => toggleTerm());
   tools.append(termBtn);
   if (!finished) {
-    const cancel = el("button", "linkish", "cancel session");
+    const cancel = el("button", "linkish", s.tool === "connect" || s.tool === "shell" ? "close" : "cancel");
     cancel.style.color = "var(--danger)";
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
     tools.append(cancel);
@@ -510,7 +548,7 @@ function keybar() {
 function toggleTerm(force) {
   state.termOpen = force !== undefined ? force : !state.termOpen;
   if (!state.termOpen) teardownTerm();
-  renderSheet();
+  renderOpen();
 }
 
 function mountTerm(s, host) {
@@ -598,6 +636,9 @@ function connect() {
       case "status_changed":
         refreshSoon();
         break;
+      case "remotes_changed":
+        refreshRemotes();
+        break;
       case "session_url": {
         const s = session(ev.harness);
         s.id = ev.session_id;
@@ -643,7 +684,8 @@ function seedSessions() {
       state.sessions[h.name] = {
         id: h.session_id,
         state: h.session_state,
-        input: methodInput(h),
+        input: methodInput(h, h.session_method),
+        install: h.session_method === "install",
         url: h.session_url,
         code: h.session_code,
         prompt: h.session_prompt,
@@ -662,7 +704,9 @@ function seedSessions() {
 
 function render() {
   renderList();
-  if (state.selected) renderSheet();
+  renderRemotes();
+  // The form of a new remote must survive background refreshes.
+  if (state.selected || (state.remote && state.remote !== "new")) renderOpen();
 }
 
 // Keep the sheet clear of the soft keyboard. Android shrinks the layout
@@ -682,6 +726,3 @@ if (window.visualViewport) {
   vv.addEventListener("scroll", applyInset);
 }
 
-loadCachedStatuses();
-refreshStatus();
-connect();

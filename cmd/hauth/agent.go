@@ -21,6 +21,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 		noUI    bool
 		origins string
 		install string
+		owner   string
 	)
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -32,12 +33,17 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			remotes, err := newRemoteManager(e.home)
+			if err != nil {
+				return err
+			}
 			a := app.New(app.Config{
 				User:     e.user,
 				Instance: e.instance,
 				Home:     e.home,
 				StateDir: e.stateDir,
 				Syncer:   e.syncer,
+				Remotes:  remotes,
 				Logf:     logf,
 			})
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -47,13 +53,18 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				// already-present CLIs work while the rest download.
 				go installHarnesses(ctx, install, logf)
 			}
-			return a.RunAgent(ctx, listen, splitOrigins(origins), noUI)
+			return a.RunAgent(ctx, kiosk.Options{
+				Listen:         listen,
+				AllowedOrigins: splitOrigins(origins),
+				Owner:          owner,
+			}, noUI)
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "kiosk listen address (loopback only)")
 	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run the sync loop without the kiosk")
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "harness CLIs to install at start, comma separated, or \"all\"")
+	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk through tailscale serve")
 	return cmd
 }
 

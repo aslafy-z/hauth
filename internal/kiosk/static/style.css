@@ -606,3 +606,92 @@ body.sheet-open .sheet { transform: translateY(0); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* ---------- remote control ---------- */
+
+.section-title {
+  margin: 18px 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.row.add .name, .row.add .plus { color: var(--brass); }
+.row.add .plus { font-family: var(--mono); justify-self: center; }
+
+.hint {
+  margin: 0 0 16px;
+  color: var(--muted);
+}
+
+.log {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.choices {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.choice {
+  flex: 1;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+
+.choice[aria-checked="true"] {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.options { display: grid; gap: 8px; }
+.options .choice { padding: 10px 14px; text-align: left; font-family: var(--sans); }
+.choice .title { display: block; font-weight: 600; }
+.choice .about { display: block; color: var(--muted); font-size: 13px; }
+.choice[disabled] { opacity: .5; cursor: not-allowed; }
+
+.field { display: block; margin-bottom: 16px; }
+.field .k { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
+.field .help { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  /* 16px keeps iOS from zooming into the field */
+  font: 16px var(--mono);
+}
+
+.check {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  accent-color: var(--brass);
+}
+
+.sheet-head .badge:empty { display: none; }

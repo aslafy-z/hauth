@@ -1,0 +1,55 @@
+package kiosk
+
+import (
+	"errors"
+	"net/http"
+)
+
+func (s *Server) remoteRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/remotes", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.ctrl.Remotes(r.Context()))
+	})
+
+	mux.HandleFunc("POST /api/remotes", func(w http.ResponseWriter, r *http.Request) {
+		var req RemoteRequest
+		if err := decodeBody(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if req.Harness == "claude" && !req.TrustFolder {
+			writeErr(w, http.StatusBadRequest, errors.New("trust the folder to let Claude work in it"))
+			return
+		}
+		id, sessionID, err := s.ctrl.AddRemote(r.Context(), req)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "session_id": sessionID})
+	})
+
+	mux.HandleFunc("POST /api/remotes/{id}/restart", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.RestartRemote(r.Context(), r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/remotes/{id}/remove", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.RemoveRemote(r.Context(), r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/remotes/{id}/session/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := s.ctrl.RemoteSession(r.Context(), r.PathValue("id"), r.PathValue("kind"))
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"session_id": id})
+	})
+}

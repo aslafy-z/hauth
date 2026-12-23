@@ -1,0 +1,179 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/kiosk"
+	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/session"
+)
+
+var errNoRemotes = errors.New("remote control is not available here")
+
+// Remotes implements kiosk.Controller.
+func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
+	v := kiosk.RemotesView{Remotes: []remote.Remote{}, Projects: []string{}, Sessions: map[string]kiosk.SessionView{}}
+	if a.cfg.Remotes == nil {
+		v.Unavailable = errNoRemotes.Error()
+		return v
+	}
+	if err := a.cfg.Remotes.Available(ctx); err != nil {
+		v.Unavailable = err.Error()
+		return v
+	}
+	list, err := a.cfg.Remotes.List(ctx)
+	if err != nil {
+		a.cfg.Logf("list remotes: %v", err)
+	}
+	v.Remotes = append(v.Remotes, list...)
+	if err := a.cfg.Remotes.Podman(); err != nil {
+		v.NoContainer = err.Error()
+	}
+	a.mu.Lock()
+	for slot, id := range a.byHarness {
+		s := a.sessions[id]
+		if _, isHarness := adapter.Get(slot); isHarness || s == nil {
+			continue
+		}
+		state, _ := s.State()
+		sv := kiosk.SessionView{ID: id, Method: s.MethodID(), State: string(state)}
+		if art := a.artifacts[slot]; art != nil {
+			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
+		}
+		v.Sessions[slot] = sv
+	}
+	a.mu.Unlock()
+	v.Projects = append(v.Projects, a.cfg.Remotes.Projects()...)
+	return v
+}
+
+func (a *App) remotesChanged() { a.publish(kiosk.Event{Type: "remotes_changed"}) }
+
+// AddRemote implements kiosk.Controller.
+func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, string, error) {
+	if a.cfg.Remotes == nil {
+		return "", "", errNoRemotes
+	}
+	s, err := a.cfg.Remotes.Resolve(remote.Spec{Harness: req.Harness, Dir: req.Dir, Name: req.Name,
+		URL: req.URL, Place: req.Place, Access: req.Access})
+	if err != nil {
+		return "", "", err
+	}
+	if s.Place != remote.PlaceContainer {
+		defer a.remotesChanged()
+		id, err := a.cfg.Remotes.Add(ctx, s, io.Discard)
+		return id, "", err
+	}
+	if err := a.cfg.Remotes.Podman(); err != nil {
+		return "", "", err
+	}
+	// Building the sandbox can take minutes: run our own command in a
+	// session so the page shows its progress.
+	self, err := os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute,
+		Argv: []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access, "--repo", s.Repo, "--yes"}}
+	sessionID, err := a.startTool(ctx, s.ID(), m, func(session.State) { a.remotesChanged() })
+	return s.ID(), sessionID, err
+}
+
+// RestartRemote implements kiosk.Controller.
+func (a *App) RestartRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	return a.cfg.Remotes.Restart(ctx, id)
+}
+
+// RemoveRemote implements kiosk.Controller.
+func (a *App) RemoveRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	return a.cfg.Remotes.Remove(ctx, id)
+}
+
+// RemoteSession implements kiosk.Controller.
+func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error) {
+	if a.cfg.Remotes == nil {
+		return "", errNoRemotes
+	}
+	var (
+		m   adapter.Method
+		err error
+	)
+	switch kind {
+	case "connect":
+		m, err = a.cfg.Remotes.Connect(id)
+	case "login":
+		m, err = a.cfg.Remotes.Login(id, "")
+	case "github":
+		m, err = a.cfg.Remotes.Login(id, "gh")
+	case "shell":
+		m, err = a.cfg.Remotes.Shell(ctx, id)
+	default:
+		err = fmt.Errorf("unknown session kind %q", kind)
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.startTool(ctx, id, m, func(session.State) {
+		if kind != "shell" {
+			a.wakeRemotes(func(r remote.Remote) bool { return r.Place == remote.PlaceContainer || r.ID == id })
+		}
+	})
+}
+
+// wakeRemotes restarts matching remotes that are down, after something they
+// were waiting for happened.
+func (a *App) wakeRemotes(match func(remote.Remote) bool) {
+	if a.cfg.Remotes == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := a.cfg.Remotes.Wake(ctx, match); err != nil {
+		a.cfg.Logf("restart remotes: %v", err)
+	}
+	a.remotesChanged()
+}
+
+// pollRemotes tells open pages when a remote changes state on its own.
+func (a *App) pollRemotes(ctx context.Context) {
+	if a.cfg.Remotes == nil || a.cfg.Remotes.Available(ctx) != nil {
+		return
+	}
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	var last []string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			list, err := a.cfg.Remotes.List(ctx)
+			if err != nil {
+				continue
+			}
+			now := make([]string, 0, len(list))
+			for _, r := range list {
+				now = append(now, r.ID+" "+string(r.State))
+			}
+			if last != nil && !slices.Equal(last, now) {
+				a.remotesChanged()
+			}
+			last = now
+		}
+	}
+}

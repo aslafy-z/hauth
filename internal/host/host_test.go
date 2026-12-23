@@ -1,0 +1,121 @@
+package host
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/aslafy-z/hauth/internal/remote"
+)
+
+type machine struct {
+	calls  []string
+	linger bool // current state
+	polkit bool // enable-linger allowed without sudo
+	active bool
+}
+
+func (m *machine) run(_ context.Context, name string, args ...string) (string, string, int, error) {
+	call := name + " " + strings.Join(args, " ")
+	m.calls = append(m.calls, call)
+	switch {
+	case strings.HasPrefix(call, "loginctl show-user"):
+		if m.linger {
+			return "Linger=yes\n", "", 0, nil
+		}
+		return "Linger=no\n", "", 0, nil
+	case call == "loginctl enable-linger":
+		if !m.polkit {
+			return "", "Access denied", 1, nil
+		}
+		m.linger = true
+	case strings.Contains(call, "is-active") && !m.active:
+		return "inactive", "", 3, nil
+	}
+	return "", "", 0, nil
+}
+
+func newHost(t *testing.T, m *machine, uid int) (*Host, string) {
+	t.Helper()
+	home := t.TempDir()
+	mem := filepath.Join(home, "meminfo")
+	if err := os.WriteFile(mem, []byte("MemTotal: 1000000 kB\nSwapTotal: 0 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return New(Config{Home: home, Self: "/usr/local/bin/hauth", UID: uid, Runner: m.run, MemInfo: mem,
+		Remotes: remote.New(remote.Config{Home: home, Self: "/usr/local/bin/hauth", Runner: m.run})}), home
+}
+
+func TestSetup(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("USER", "agent")
+	m := &machine{}
+	h, home := newHost(t, m, 1000)
+	notes, err := h.Setup(ctx, "me@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(notes, "\n"), "sudo loginctl enable-linger agent") {
+		t.Errorf("no linger hint: %v", notes)
+	}
+	unitPath := filepath.Join(home, ".config/systemd/user/hauth.service")
+	unit, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HAUTH_STORE=none", `"HAUTH_OWNER=me@example.com"`, `ExecStart="/usr/local/bin/hauth" agent`} {
+		if !strings.Contains(string(unit), want) {
+			t.Errorf("unit misses %s:\n%s", want, unit)
+		}
+	}
+
+	m.polkit = true
+	if notes, err = h.Setup(ctx, ""); err != nil || strings.Contains(strings.Join(notes, "\n"), "enable-linger") {
+		t.Errorf("second setup: %v, %v", notes, err)
+	}
+	if again, _ := os.ReadFile(unitPath); string(again) != string(unit) {
+		t.Errorf("running setup again lost the owner:\n%s", again)
+	}
+}
+
+func TestSetupRefusals(t *testing.T) {
+	m := &machine{}
+	h, home := newHost(t, m, 0)
+	if _, err := h.Setup(context.Background(), ""); err == nil {
+		t.Error("root accepted")
+	}
+	h, home2 := newHost(t, m, 1000)
+	if _, err := h.Setup(context.Background(), "a\"\nExecStart=evil"); err == nil {
+		t.Error("owner with a line break accepted")
+	}
+	for _, d := range []string{home, home2} {
+		if _, err := os.Stat(filepath.Join(d, ".config")); !os.IsNotExist(err) {
+			t.Error("a refused setup wrote files")
+		}
+	}
+}
+
+func TestDoctor(t *testing.T) {
+	m := &machine{}
+	h, _ := newHost(t, m, 1000)
+	got := map[string]Check{}
+	for _, c := range h.Doctor(context.Background()) {
+		got[c.Name] = c
+	}
+	for name, want := range map[string]Level{"systemd": OK, "boot": Fail, "kiosk": Fail, "memory": Warn} {
+		if got[name].Level != want {
+			t.Errorf("%s = %+v, want %s", name, got[name], want)
+		}
+		if want == Fail && got[name].Fix == "" {
+			t.Errorf("%s has no fix", name)
+		}
+	}
+	m.linger, m.active = true, true
+	for _, c := range h.Doctor(context.Background()) {
+		if c.Level == Fail {
+			t.Errorf("healthy host: %+v", c)
+		}
+	}
+}

@@ -16,7 +16,14 @@
   </header>
 
   <main>
-    <div id="list" class="list" aria-live="polite"></div>
+    <section id="remotes" aria-labelledby="remotes-title" hidden>
+      <h2 id="remotes-title" class="section-title">Agents</h2>
+      <div id="remote-list" class="list" aria-live="polite"></div>
+    </section>
+    <section aria-labelledby="logins-title">
+      <h2 id="logins-title" class="section-title" hidden>Logins on this host</h2>
+      <div id="list" class="list" aria-live="polite"></div>
+    </section>
   </main>
 
   <div id="backdrop" class="backdrop"></div>
@@ -36,5 +43,6 @@
   <script src="vendor/xterm.js"></script>
   <script src="vendor/addon-fit.js"></script>
   <script src="app.js"></script>
+  <script src="remotes.js"></script>
 </body>
 </html>

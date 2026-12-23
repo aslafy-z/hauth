@@ -1,0 +1,460 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeSystemd struct {
+	calls []string
+	show  string
+	down  bool
+}
+
+func (f *fakeSystemd) run(_ context.Context, name string, args ...string) (string, string, int, error) {
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	if f.down {
+		return "", "Failed to connect to bus", 1, nil
+	}
+	if name == "journalctl" {
+		return "first\n\nlast line\n", "", 0, nil
+	}
+	if len(args) > 1 && args[1] == "show" && len(args) > 3 {
+		return f.show, "", 0, nil
+	}
+	return "", "", 0, nil
+}
+
+func (f *fakeSystemd) called(s string) bool {
+	for _, c := range f.calls {
+		if strings.Contains(c, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range Harnesses {
+		if err := os.WriteFile(filepath.Join(bin, h), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := &fakeSystemd{}
+	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run}), f, home
+}
+
+func mkdir(t *testing.T, parts ...string) string {
+	t.Helper()
+	p := filepath.Join(parts...)
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestAddClaudeWritesUnitTrustsAndStarts(t *testing.T) {
+	m, f, home := newTest(t)
+	dir := mkdir(t, home, "projects", `50% $HOME "x"`)
+	id, err := m.Add(context.Background(), Spec{Harness: "claude", Dir: dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".config/systemd/user", unitName(id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := string(data)
+	for _, want := range []string{
+		`"remote-control" "--name" "50%% $$HOME \"x\"" "--spawn" "same-dir"`,
+		"WorkingDirectory=" + strings.ReplaceAll(dir, "%", "%%") + "\n",
+		"Restart=always", "RestartSec=90", "UMask=0022", "OOMPolicy=continue",
+		"UnsetEnvironment=CLAUDE_CODE_OAUTH_TOKEN",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("unit misses %q:\n%s", want, unit)
+		}
+	}
+	if s, ok := parseSpec(unit); !ok || s.Dir != dir || s.Name != filepath.Base(dir) {
+		t.Errorf("parseSpec = %+v, %v", s, ok)
+	}
+	var settings struct {
+		Projects map[string]struct {
+			HasTrustDialogAccepted bool `json:"hasTrustDialogAccepted"`
+		} `json:"projects"`
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.Projects[dir].HasTrustDialogAccepted {
+		t.Errorf("folder not trusted: %s", raw)
+	}
+	for _, want := range []string{"daemon-reload", "enable " + unitName(id), "restart --no-block " + unitName(id)} {
+		if !f.called(want) {
+			t.Errorf("no call %q in %v", want, f.calls)
+		}
+	}
+	again, err := m.Add(context.Background(), Spec{Harness: "claude", Dir: "projects/" + filepath.Base(dir), Name: "other"}, io.Discard)
+	if err != nil || again != id {
+		t.Errorf("adding the same folder again = %q, %v; want %q", again, err, id)
+	}
+}
+
+func TestWorktreeModeNeedsACommit(t *testing.T) {
+	m, _, home := newTest(t)
+	dir := mkdir(t, home, "repo")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null")
+		for i, e := range cmd.Env {
+			if strings.HasPrefix(e, "GIT_DIR=") || strings.HasPrefix(e, "GIT_INDEX_FILE=") {
+				cmd.Env[i] = "HAUTH_TEST_UNSET=1"
+			}
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	spawn := func() string {
+		argv, err := m.command(Spec{Harness: "claude", Dir: dir, Name: "repo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return argv[len(argv)-1]
+	}
+	git("init", "-q")
+	if got := spawn(); got != "same-dir" {
+		t.Errorf("empty repository: spawn = %q", got)
+	}
+	git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "x")
+	if got := spawn(); got != "worktree" {
+		t.Errorf("repository with a commit: spawn = %q", got)
+	}
+}
+
+func TestResolveRefusesUnsafeRequests(t *testing.T) {
+	m, _, home := newTest(t)
+	mkdir(t, home, "ok")
+	mkdir(t, home, ".ssh")
+	if err := os.Symlink("/etc", filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, home, "repo", ".git")
+	mkdir(t, home, "repo", "pkg")
+	newline := mkdir(t, home, "a\nExecStartPre=evil")
+	for name, s := range map[string]Spec{
+		"unknown harness": {Harness: "gh"},
+		"no folder":       {Harness: "claude"},
+		"home":            {Harness: "claude", Dir: home},
+		"home by dots":    {Harness: "claude", Dir: "ok/.."},
+		"outside":         {Harness: "claude", Dir: "/etc"},
+		"parent":          {Harness: "claude", Dir: "../"},
+		"symlink outside": {Harness: "claude", Dir: "link"},
+		"hidden":          {Harness: "claude", Dir: ".ssh"},
+		"missing":         {Harness: "claude", Dir: "nope"},
+		"inside a repo":   {Harness: "claude", Dir: "repo/pkg"},
+		"newline folder":  {Harness: "claude", Dir: newline},
+		"newline name":    {Harness: "claude", Dir: "ok", Name: "a\n[Service]"},
+		"option name":     {Harness: "claude", Dir: "ok", Name: "--dangerously"},
+		"backslash name":  {Harness: "claude", Dir: "ok", Name: `a\`},
+		"codex folder":    {Harness: "codex", Dir: filepath.Join(home, "ok")},
+		"bad url":         {Harness: "opencode", URL: "javascript:alert(1)"},
+		"claude url":      {Harness: "claude", Dir: "ok", URL: "https://x.example"},
+	} {
+		if got, err := m.Resolve(s); err == nil {
+			t.Errorf("%s: accepted as %+v", name, got)
+		}
+	}
+	if s, err := m.Resolve(Spec{Harness: "claude", Dir: "~/ok"}); err != nil || s.Dir != filepath.Join(home, "ok") || s.Name != "ok" {
+		t.Errorf("~/ok = %+v, %v", s, err)
+	}
+}
+
+func TestListMapsStates(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	dir := mkdir(t, home, "web")
+	cl, err := m.Add(ctx, Spec{Harness: "claude", Dir: dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(ctx, Spec{Harness: "codex"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	f.show = "Id=" + unitName(cl) + "\nActiveState=activating\nSubState=auto-restart\nStateChangeTimestamp=@1766000000\n\n" +
+		"Id=" + unitName("codex") + "\nActiveState=active\nSubState=running\nStateChangeTimestamp=@1766000000\n"
+	list, err := m.List(ctx)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("List = %+v, %v", list, err)
+	}
+	if r := list[0]; r.State != StateRetrying || strings.Join(r.Log, "|") != "first|last line" || r.Since.Unix() != 1766000000 {
+		t.Errorf("claude = %+v", r)
+	}
+	if r := list[1]; r.State != StateRunning || r.Log != nil {
+		t.Errorf("codex = %+v", r)
+	}
+
+	f.calls = nil
+	if err := m.Wake(ctx, func(r Remote) bool { return r.Harness == "claude" }); err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("restart --no-block " + unitName(cl)) {
+		t.Errorf("Wake did not restart the retrying remote: %v", f.calls)
+	}
+	f.calls = nil
+	if err := m.Wake(ctx, func(r Remote) bool { return r.Harness == "codex" }); err != nil {
+		t.Fatal(err)
+	}
+	if f.called("restart") {
+		t.Errorf("Wake restarted a running remote: %v", f.calls)
+	}
+}
+
+func TestRemoveOnlyKnownRemotes(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	if _, err := m.Add(ctx, Spec{Harness: "codex"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	f.calls = nil
+	for _, id := range []string{"../../x", "sshd", ""} {
+		if m.Remove(ctx, id) == nil || m.Restart(ctx, id) == nil {
+			t.Errorf("%q accepted", id)
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("systemctl called for unknown remotes: %v", f.calls)
+	}
+	if err := m.Remove(ctx, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config/systemd/user", unitName("codex"))); !os.IsNotExist(err) {
+		t.Errorf("unit still there: %v", err)
+	}
+}
+
+func TestOpencodePasswordIsPrivateAndStable(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	if _, err := m.Add(ctx, Spec{Harness: "opencode"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".config/hauth/opencode.env")
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("stat = %v, %v", info, err)
+	}
+	before, _ := os.ReadFile(path)
+	if _, err := m.Connect("opencode"); err == nil {
+		t.Error("pairing offered without a URL")
+	}
+	if _, err := m.Add(ctx, Spec{Harness: "opencode", URL: "https://box.example.ts.net:8443"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(before) != string(after) || len(after) < 60 {
+		t.Error("password changed or too short")
+	}
+	am, err := m.Connect("opencode")
+	if err != nil || am.Env["OPENCODE_PASSWORD"] == "" || strings.Contains(strings.Join(am.Argv, " "), am.Env["OPENCODE_PASSWORD"]) {
+		t.Errorf("Method = %v, %v", am.Argv, err)
+	}
+}
+
+func TestAddNeedsSystemd(t *testing.T) {
+	m, f, home := newTest(t)
+	f.down = true
+	mkdir(t, home, "ok")
+	if _, err := m.Add(context.Background(), Spec{Harness: "claude", Dir: "ok"}, io.Discard); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
+		t.Error("folder trusted although nothing was started")
+	}
+}
+
+func TestProjects(t *testing.T) {
+	m, _, home := newTest(t)
+	mkdir(t, home, "a", ".git")
+	mkdir(t, home, "a", "vendor", "b", ".git")
+	mkdir(t, home, "src", "org", "c", ".git")
+	mkdir(t, home, "src", "org", "deep", "d", ".git")
+	mkdir(t, home, ".cache", "e", ".git")
+	if got := strings.Join(m.Projects(), " "); got != "a src/org/c" {
+		t.Errorf("Projects = %q", got)
+	}
+}
+
+func TestHoldCodex(t *testing.T) {
+	run := func(ctx context.Context, start int, checks []int) ([]string, error) {
+		var calls []string
+		err := HoldCodex(ctx, func(_ context.Context, args ...string) (int, error) {
+			c := strings.Join(args, " ")
+			calls = append(calls, c)
+			switch c {
+			case "remote-control start":
+				return start, nil
+			case "app-server daemon version":
+				if len(checks) == 0 {
+					return 1, nil
+				}
+				code := checks[0]
+				checks = checks[1:]
+				return code, nil
+			}
+			return 0, nil
+		}, time.Millisecond)
+		return calls, err
+	}
+	ctx := context.Background()
+	if calls, err := run(ctx, 1, nil); err == nil || calls[len(calls)-1] != "remote-control stop" {
+		t.Errorf("failed start: %v, %v", err, calls)
+	}
+	// Two misses during a self-update, back, then gone for good.
+	if calls, err := run(ctx, 0, []int{1, 1, 0}); err == nil || len(calls) != 1+3+3+1 {
+		t.Errorf("dead daemon: %v, %v", err, calls)
+	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if calls, err := run(ended, 0, nil); err != nil || calls[len(calls)-1] != "remote-control stop" {
+		t.Errorf("stopped by systemd: %v, %v", err, calls)
+	}
+}
+
+func TestContainerRemote(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	t.Setenv("PATH", filepath.Join(home, ".local", "bin"))
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var podman []string
+	built := false
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, stdin, name string, args ...string) error {
+		podman = append(podman, name+" "+strings.Join(args, " "))
+		switch {
+		case args[0] == "image" && !built:
+			return errors.New("no such image")
+		case args[0] == "build":
+			built = strings.Contains(stdin, "FROM ")
+		}
+		return nil
+	}
+	dir := mkdir(t, home, "web")
+	s := Spec{Harness: "claude", Dir: dir, Place: PlaceContainer, Access: AccessFull}
+	id, err := m.Add(ctx, s, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !built {
+		t.Error("image not built")
+	}
+	create := podman[len(podman)-1]
+	for _, want := range []string{
+		"create --replace --name hauth-" + id, "--userns=keep-id",
+		"--volume " + dir + ":" + dir, filepath.Join(home, ".local/share/hauth/sandbox") + ":" + home,
+		"/usr/local/bin/hauth:/usr/local/bin/hauth:ro", "--access full",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create misses %q: %s", want, create)
+		}
+	}
+	if strings.Count(create, "--volume") != 3 {
+		t.Errorf("the container must see the sandbox home, the project and hauth only: %s", create)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".claude.json")); !os.IsNotExist(err) {
+		t.Error("a container remote changed the host's Claude settings")
+	}
+	unit, _ := os.ReadFile(filepath.Join(home, ".config/systemd/user", unitName(id)))
+	if !strings.Contains(string(unit), `"start" "--attach" "hauth-`+id) || !strings.Contains(string(unit), "ExecStop=") {
+		t.Errorf("unit:\n%s", unit)
+	}
+	am, err := m.Shell(ctx, id)
+	if err != nil || !strings.HasPrefix(strings.Join(am.Argv, " "), "podman run --rm") {
+		t.Errorf("Shell = %v, %v", am.Argv, err)
+	}
+
+	// The same folder moved back to the host drops the container.
+	podman, f.calls = nil, nil
+	s.Place = PlaceHost
+	if again, err := m.Add(ctx, s, io.Discard); err != nil || again != id {
+		t.Fatalf("back to host: %q, %v", again, err)
+	}
+	if len(podman) != 1 || !strings.HasPrefix(podman[0], "podman rm --force") {
+		t.Errorf("podman = %v", podman)
+	}
+	if _, err := m.Shell(ctx, id); err == nil {
+		t.Error("a shell on the host was offered")
+	}
+	unit, _ = os.ReadFile(filepath.Join(home, ".config/systemd/user", unitName(id)))
+	if !strings.Contains(string(unit), `"--permission-mode" "bypassPermissions"`) {
+		t.Errorf("full access lost:\n%s", unit)
+	}
+}
+
+func TestResolvePlaceAndAccess(t *testing.T) {
+	m, _, home := newTest(t)
+	mkdir(t, home, "ok")
+	mkdir(t, home, "a:b")
+	if s, err := m.Resolve(Spec{Harness: "claude", Dir: "ok"}); err != nil || s.Place != PlaceHost || s.Access != AccessAsk {
+		t.Errorf("defaults = %+v, %v", s, err)
+	}
+	for name, s := range map[string]Spec{
+		"codex container": {Harness: "codex", Place: PlaceContainer},
+		"codex full":      {Harness: "codex", Access: AccessFull},
+		"unknown place":   {Harness: "claude", Dir: "ok", Place: "moon"},
+		"unknown access":  {Harness: "claude", Dir: "ok", Access: "root"},
+		"colon in folder": {Harness: "claude", Dir: "a:b", Place: PlaceContainer},
+		"image on host":   {Harness: "claude", Dir: "ok", Image: "debian"},
+		"option as image": {Harness: "claude", Dir: "ok", Place: PlaceContainer, Image: "--privileged"},
+	} {
+		if got, err := m.Resolve(s); err == nil {
+			t.Errorf("%s accepted: %+v", name, got)
+		}
+	}
+}
+
+func TestCloneOnHost(t *testing.T) {
+	m, _, home := newTest(t)
+	for name, repo := range map[string]string{
+		"ssh":         "ssh://git@example.com/a/b",
+		"file":        "file:///etc",
+		"helper":      "ext::sh -c evil://x",
+		"credentials": "https://me:secret@example.com/a/b",
+		"no name":     "https://example.com/",
+	} {
+		if got, err := m.Resolve(Spec{Harness: "claude", Dir: repo}); err == nil {
+			t.Errorf("%s accepted: %+v", name, got)
+		}
+	}
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: "https://example.com/me/shop.git"})
+	if err != nil || s.Dir != filepath.Join(home, "projects", "shop") || s.Name != "shop" || s.Repo == "" {
+		t.Fatalf("Resolve = %+v, %v", s, err)
+	}
+	mkdir(t, s.Dir, ".git")
+	if err := clone(context.Background(), s, io.Discard); err != nil {
+		t.Errorf("an existing repository was cloned over: %v", err)
+	}
+}
