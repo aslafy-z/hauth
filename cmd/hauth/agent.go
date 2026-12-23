@@ -22,6 +22,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 		origins string
 		install string
 		owner   string
+		local   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -57,6 +58,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				Listen:         listen,
 				AllowedOrigins: splitOrigins(origins),
 				Owner:          owner,
+				LocalOnly:      local,
 			}, noUI)
 		},
 	}
@@ -65,6 +67,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "harness CLIs to install at start, comma separated, or \"all\"")
 	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk through tailscale serve")
+	cmd.Flags().BoolVar(&local, "local-only", os.Getenv("HAUTH_LOCAL_ONLY") == "true", "refuse requests that do not come through localhost or an allowed origin")
 	return cmd
 }
 

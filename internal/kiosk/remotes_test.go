@@ -1,6 +1,7 @@
 package kiosk
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,9 @@ func TestOwnerCheck(t *testing.T) {
 	s, err := New(newStubController(), Options{Listen: "127.0.0.1:0", Owner: "me@example.com"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	s.localAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("100.64.0.9"), Mask: net.CIDRMask(32, 32)}}, nil
 	}
 	for _, tc := range []struct {
 		name    string
@@ -24,6 +28,7 @@ func TestOwnerCheck(t *testing.T) {
 		{"tagged device or funnel", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.3"}, 403},
 		{"proxied with a loopback Host", "localhost", map[string]string{"X-Forwarded-For": "100.64.0.3"}, 403},
 		{"rebinding", "evil.example", nil, 403},
+		{"sandbox on this host", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "me@example.com"}, 403},
 	} {
 		for _, path := range []string{"/", "/api/status", "/api/remotes"} {
 			req := httptest.NewRequest("GET", path, nil)
@@ -40,12 +45,55 @@ func TestOwnerCheck(t *testing.T) {
 	}
 }
 
+func TestWithoutOwner(t *testing.T) {
+	for _, tc := range []struct {
+		local        bool
+		method, host string
+		path         string
+		want         int
+	}{
+		{false, "GET", "box.example.com", "/api/status", 200},
+		{false, "POST", "box.example.com", "/api/remotes/claude-x/restart", 403},
+		{false, "POST", "front.example.com", "/api/remotes/claude-x/restart", 200},
+		{true, "GET", "evil.example:43117", "/api/status", 403},
+		{true, "GET", "localhost:8080", "/api/status", 200},
+		{true, "GET", "front.example.com", "/api/status", 200},
+	} {
+		s, err := New(newStubController(), Options{Listen: "127.0.0.1:0", LocalOnly: tc.local, AllowedOrigins: []string{"https://front.example.com"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Host = tc.host
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("local=%v %s %s%s: %d, want %d", tc.local, tc.method, tc.host, tc.path, rec.Code, tc.want)
+		}
+	}
+}
+
+// Another site can send a form or plain text without asking first.
+func TestBodyMustBeJSON(t *testing.T) {
+	ctrl := newStubController()
+	s := newTestServer(t, ctrl)
+	req := httptest.NewRequest("POST", "/api/remotes", strings.NewReader(`{"harness":"claude","dir":"web","trust_folder":true}`))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "text/plain")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || len(ctrl.remoteCalls) != 0 {
+		t.Errorf("%d, %v", rec.Code, ctrl.remoteCalls)
+	}
+}
+
 func TestRemoteRoutes(t *testing.T) {
 	ctrl := newStubController()
 	s := newTestServer(t, ctrl)
 	post := func(path, body string) int {
 		req := httptest.NewRequest("POST", path, strings.NewReader(body))
 		req.Host = "localhost"
+		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		s.Handler().ServeHTTP(rec, req)
 		return rec.Code

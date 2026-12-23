@@ -163,7 +163,8 @@ func TestHostAndOriginChecks(t *testing.T) {
 		want         int
 	}{
 		{"127.0.0.1:43117", "", http.StatusOK},
-		{"localhost:43117", "http://localhost:8080", http.StatusOK},
+		{"localhost:8080", "http://localhost:8080", http.StatusOK},
+		{"box.tail.ts.net", "https://box.tail.ts.net:443", http.StatusOK},
 		{"kiosk.example.com", "https://kiosk.example.com", http.StatusOK},
 		// Same-origin policy: any proxied host works when the page and its
 		// requests share the host, with no configuration.
@@ -174,7 +175,12 @@ func TestHostAndOriginChecks(t *testing.T) {
 		{"auth--main--ws--user.apps.coder.example.com", "https://evil.example.net", http.StatusForbidden},
 		// Explicitly allowed origins may differ from the host.
 		{"anything.example.org", "https://kiosk.example.com", http.StatusOK},
-		{"127.0.0.1:43117", "http://[::1]:9999", http.StatusOK},
+		// Another port of the same machine may be what an agent serves.
+		{"localhost:43117", "http://localhost:3000", http.StatusForbidden},
+		{"127.0.0.1:43117", "http://[::1]:9999", http.StatusForbidden},
+		{"box.tail.ts.net", "https://box.tail.ts.net:8443", http.StatusForbidden},
+		// A sandboxed frame of any site.
+		{"localhost:43117", "null", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest("GET", "/api/status", nil)
@@ -209,6 +215,7 @@ func TestSessionInputUsesSendLineRoute(t *testing.T) {
 	ctrl := newStubController()
 	s := newTestServer(t, ctrl)
 	req := httptest.NewRequest("POST", "/api/sessions/abc/input", strings.NewReader(`{"text":"XYZ-123"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "127.0.0.1:43117"
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)

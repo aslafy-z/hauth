@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,14 +33,17 @@ type Options struct {
 	// loopback address; anything else is refused.
 	Listen string
 	// AllowedOrigins lists extra origins (or bare hosts) accepted even
-	// when they differ from the request's Host. Same-origin requests and
-	// loopback origins are always accepted, so proxied apps and SSH
-	// tunnels work without configuration; this is only for fronts where
-	// the page is served from a different host than the kiosk API.
+	// when they differ from the request's Host. Same-origin requests are
+	// always accepted, so proxied apps and SSH tunnels work without
+	// configuration; this is only for fronts where the page is served from
+	// a different host than the kiosk API.
 	AllowedOrigins []string
 	// Owner, when set, is the only Tailscale login allowed in through
 	// `tailscale serve`. Direct loopback requests (SSH tunnel) still pass.
 	Owner string
+	// LocalOnly refuses any Host that is neither loopback nor allowed, for
+	// hosts where no proxy stands in front. It stops DNS rebinding.
+	LocalOnly bool
 }
 
 // DefaultListen is the kiosk's default bind address.
@@ -51,7 +55,12 @@ type Server struct {
 	listen       string
 	allowedHosts map[string]bool
 	owner        string
-	httpSrv      *http.Server
+	localOnly    bool
+	// frameAncestors is the policy that keeps other sites from framing the
+	// page and borrowing its owner's clicks.
+	frameAncestors string
+	localAddrs     func() ([]net.Addr, error)
+	httpSrv        *http.Server
 }
 
 // New validates options and builds the server. It returns an error if the
@@ -65,12 +74,15 @@ func New(ctrl Controller, opts Options) (*Server, error) {
 		return nil, err
 	}
 	allowed := map[string]bool{}
+	frames := "frame-ancestors 'self'"
 	for _, o := range opts.AllowedOrigins {
 		if h := hostnameOf(o); h != "" {
 			allowed[h] = true
+			frames += " " + h + ":*"
 		}
 	}
-	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner}
+	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner, localOnly: opts.LocalOnly,
+		frameAncestors: frames, localAddrs: net.InterfaceAddrs}
 	s.httpSrv = &http.Server{
 		Handler:           s.checkOwner(s.checkOriginHost(s.routes())),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -229,11 +241,27 @@ func (s *Server) routes() http.Handler {
 // believed; devices without a user, and Funnel visitors, have none. A
 // non-loopback Host without the header is refused as well, which stops DNS
 // rebinding.
+//
+// The host's own Tailscale address carries its owner's login too, and
+// sandboxes on the host can reach it, so what comes from there is refused.
+//
+// Without an owner, starting and entering agents still takes a loopback or
+// allowed Host: these requests run commands on the host.
 func (s *Server) checkOwner(next http.Handler) http.Handler {
-	if s.owner == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.owner == "" {
+			agents := strings.HasPrefix(r.URL.Path, "/api/remotes") && r.Method != http.MethodGet
+			if (s.localOnly || agents) && !s.hostAllowed(hostnameOf(r.Host)) {
+				writeErr(w, http.StatusForbidden, fmt.Errorf("open the kiosk through localhost, or run `hauth setup --owner <Tailscale login>` to use it as %q", hostnameOf(r.Host)))
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.fromThisHost(r.Header.Values("X-Forwarded-For")) {
+			writeErr(w, http.StatusForbidden, errors.New("on this host, open the kiosk through localhost"))
+			return
+		}
 		direct := r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Tailscale-User-Login") == "" &&
 			isLoopbackHost(hostnameOf(r.Host))
 		if !direct && !strings.EqualFold(r.Header.Get("Tailscale-User-Login"), s.owner) {
@@ -244,9 +272,33 @@ func (s *Server) checkOwner(next http.Handler) http.Handler {
 	})
 }
 
+// fromThisHost reports whether a forwarded request started on this machine.
+func (s *Server) fromThisHost(forwarded []string) bool {
+	if len(forwarded) == 0 {
+		return false
+	}
+	addrs, err := s.localAddrs()
+	if err != nil {
+		return true
+	}
+	for part := range strings.SplitSeq(strings.Join(forwarded, ","), ",") {
+		ip := net.ParseIP(strings.TrimSpace(part))
+		if ip == nil {
+			return true
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // checkOriginHost enforces a same-origin policy: when a browser sends an
-// Origin header it must match the request's Host (or be loopback or
-// explicitly allowed). This stops cross-origin requests from other sites
+// Origin header its host and port must match the request's Host, or be
+// explicitly allowed. This stops cross-origin requests from other sites, and
+// from other ports of localhost, where a tunnel may show what an agent serves,
 // without the deployer having to configure the fronting hostname; proxied
 // fronts like Coder subdomain apps work out of the box because the page and
 // its API calls share one host. Requests without an Origin header pass: the
@@ -254,9 +306,9 @@ func (s *Server) checkOwner(next http.Handler) http.Handler {
 // have no origin to check.
 func (s *Server) checkOriginHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "null" {
-			oh := hostnameOf(origin)
-			if oh != hostnameOf(r.Host) && !s.hostAllowed(oh) {
+		w.Header().Set("Content-Security-Policy", s.frameAncestors)
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if !sameHost(origin, r.Host) && !s.allowedHosts[hostnameOf(origin)] {
 				writeErr(w, http.StatusForbidden, fmt.Errorf("origin %q does not match host %q", origin, r.Host))
 				return
 			}
@@ -270,6 +322,16 @@ func (s *Server) hostAllowed(host string) bool {
 		return false
 	}
 	return isLoopbackHost(host) || s.allowedHosts[host]
+}
+
+// sameHost compares an origin with a Host header, port included.
+func sameHost(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	port := map[string]string{"http": ":80", "https": ":443"}[u.Scheme]
+	return strings.EqualFold(strings.TrimSuffix(u.Host, port), strings.TrimSuffix(host, port))
 }
 
 // hostnameOf extracts a lowercase hostname from an origin URL, a host:port
@@ -328,6 +390,11 @@ func ensureLoopbackAddr(listen string) error {
 }
 
 func decodeBody(r *http.Request, v any) error {
+	// A page of another site can only send this type after a preflight, which
+	// the kiosk never grants.
+	if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t != "application/json" {
+		return errors.New("the request body must be application/json")
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("invalid request body: %w", err)
