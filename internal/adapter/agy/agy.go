@@ -47,7 +47,7 @@ func (a *agyAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:    "paste_code",
-			Title: "Browser on another device, paste the code",
+			Title: "Sign in with your browser",
 			Argv:  []string{"agy", "login", "--no-browser"},
 			Detect: func() adapter.Detector {
 				return adapter.NewLineDetector(

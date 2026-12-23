@@ -170,6 +170,24 @@ func (m *Manager) sandboxLogin() (signedIn bool, endsAt time.Time) {
 	return !note.SignedOut && !expired, note.EndsAt
 }
 
+// SharedLogins are the logins all sandboxes of this host have in common.
+type SharedLogins struct {
+	Claude       bool      `json:"claude"`
+	ClaudeEndsAt time.Time `json:"claude_ends_at,omitzero"`
+	GitHub       bool      `json:"github"`
+}
+
+// SharedLogins tells which ones are there.
+func (m *Manager) SharedLogins() SharedLogins {
+	var l SharedLogins
+	l.Claude, l.ClaudeEndsAt = m.sandboxLogin()
+	if data, err := readSmall(filepath.Join(m.sandboxHome(), ".config", "gh", "hosts.yml")); err == nil {
+		// Signing out leaves an empty mapping behind.
+		l.GitHub = strings.Contains(string(data), "github.com:")
+	}
+	return l
+}
+
 // readSmall reads a file that a sandbox may have replaced by anything.
 func readSmall(path string) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -308,6 +326,16 @@ func (t *tail) String() string {
 // ensureImage builds hauth's image, or downloads the one asked for, when it is
 // not here yet.
 func (m *Manager) ensureImage(ctx context.Context, s Spec, out io.Writer) error {
+	if m.stream(ctx, io.Discard, "", "podman", "image", "exists", s.image()) == nil {
+		return nil
+	}
+	// Agents started together need the same image: the first one gets it, the
+	// others wait.
+	unlock, err := m.lockFile(ctx, "image.lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if m.stream(ctx, io.Discard, "", "podman", "image", "exists", s.image()) == nil {
 		return nil
 	}

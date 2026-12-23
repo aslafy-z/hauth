@@ -103,6 +103,10 @@ type RemotesView struct {
 	NoContainer string `json:"no_container,omitempty"`
 	// NoMicroVM is the same for micro-VMs.
 	NoMicroVM string `json:"no_microvm,omitempty"`
+	// Host names this machine.
+	Host string `json:"host,omitempty"`
+	// Shared are the logins sandboxed agents have in common.
+	Shared remote.SharedLogins `json:"shared"`
 	// Sessions are the current sessions of remotes, by remote id.
 	Sessions map[string]SessionView `json:"sessions"`
 }

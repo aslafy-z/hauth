@@ -12,18 +12,26 @@
 <body>
   <header>
     <h1 class="wordmark">hauth</h1>
-    <span id="conn" class="conn" title="event stream"></span>
+    <span id="where" class="where"></span>
+    <span id="conn" class="conn" role="status"></span>
   </header>
 
   <main>
     <section id="remotes" aria-labelledby="remotes-title" hidden>
+      <div id="next-step" aria-live="polite"></div>
       <h2 id="remotes-title" class="section-title">Agents</h2>
-      <div id="remote-list" class="list" aria-live="polite"></div>
+      <div id="remote-list" class="list"></div>
+      <button id="new-agent" type="button" class="btn wide">New agent</button>
+      <div id="shared" hidden>
+        <h2 class="section-title">Accounts your isolated agents share</h2>
+        <div id="shared-list" class="list"></div>
+      </div>
     </section>
-    <section aria-labelledby="logins-title">
-      <h2 id="logins-title" class="section-title" hidden>Logins on this host</h2>
-      <div id="list" class="list" aria-live="polite"></div>
-    </section>
+    <details id="accounts">
+      <summary><span><span class="section-title">Accounts on this machine</span><span id="accounts-count"></span></span></summary>
+      <p class="help">For your own terminal, and for agents that are not isolated.</p>
+      <div id="list" class="list"></div>
+    </details>
   </main>
 
   <div id="backdrop" class="backdrop"></div>
@@ -34,8 +42,7 @@
     <div class="sheet-grip" aria-hidden="true"></div>
     <div class="sheet-head">
       <span id="sheet-name" class="name"></span>
-      <span id="sheet-badge" class="badge"></span>
-      <button id="sheet-close" class="close" aria-label="Close">&times;</button>
+      <button id="sheet-close" class="close" aria-label="Close"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <div id="sheet-body" class="sheet-body"></div>
   </aside>

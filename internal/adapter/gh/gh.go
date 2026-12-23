@@ -41,7 +41,7 @@ func (g *ghAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:    "device",
-			Title: "Device flow",
+			Title: "Sign in with your browser",
 			Argv: []string{
 				"gh", "auth", "login",
 				"--hostname", "github.com",
@@ -72,7 +72,7 @@ func (g *ghAdapter) Methods() []adapter.Method {
 		},
 		{
 			ID:      "token",
-			Title:   "Paste a personal access token",
+			Title:   "Use a personal access token",
 			Argv:    []string{"gh", "auth", "login", "--hostname", "github.com", "--with-token"},
 			Input:   adapter.InputToken,
 			Timeout: 5 * time.Minute,

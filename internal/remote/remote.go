@@ -59,6 +59,9 @@ type Remote struct {
 	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
 	// Log holds the server's last lines when it is not running.
 	Log []string `json:"log,omitempty"`
+	// ChangedAt is when it was added or last changed; the page offers the
+	// settings of the latest one for the next.
+	ChangedAt time.Time `json:"changed_at,omitzero"`
 }
 
 // Harnesses lists the CLIs hauth can supervise, in display order.
@@ -177,6 +180,9 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 			State: stateOf(p["ActiveState"], p["SubState"])}
 		if s.sandboxed() && signedIn {
 			r.LoginEndsAt = loginEndsAt
+		}
+		if info, err := os.Stat(filepath.Join(m.unitDir(), unitName(id))); err == nil {
+			r.ChangedAt = info.ModTime()
 		}
 		// The unit of a cluster remote is only active once the agent serves.
 		if s.Place == PlaceKubernetes {
@@ -629,11 +635,15 @@ func (m *Manager) known(id string) (Spec, error) {
 // changing remotes at the same time. It is never held during a download or an
 // image build.
 func (m *Manager) lock(ctx context.Context) (unlock func(), err error) {
+	return m.lockFile(ctx, "remotes.lock")
+}
+
+func (m *Manager) lockFile(ctx context.Context, name string) (unlock func(), err error) {
 	dir := filepath.Join(m.cfg.Home, ".local", "share", "hauth")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "remotes.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

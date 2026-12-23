@@ -33,6 +33,8 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		a.cfg.Logf("list remotes: %v", err)
 	}
 	v.Remotes = append(v.Remotes, list...)
+	v.Host, _ = os.Hostname()
+	v.Shared = a.cfg.Remotes.SharedLogins()
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}

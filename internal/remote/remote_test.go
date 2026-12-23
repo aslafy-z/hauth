@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -958,5 +959,57 @@ func TestSandboxLogin(t *testing.T) {
 	}
 	if in, _ := m.sandboxLogin(); !in {
 		t.Error("fifo")
+	}
+}
+
+func TestSharedGitHubLogin(t *testing.T) {
+	m, _, _ := newTest(t)
+	hosts := filepath.Join(m.sandboxHome(), ".config", "gh", "hosts.yml")
+	if err := os.MkdirAll(filepath.Dir(hosts), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]bool{"": false, "{}\n": false, "github.com:\n    user: me\n": true} {
+		if err := os.WriteFile(hosts, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.SharedLogins().GitHub; got != want {
+			t.Errorf("%q: %v", content, got)
+		}
+	}
+}
+
+// Several agents started at once build the image once.
+func TestImageIsBuiltOnce(t *testing.T) {
+	m, _, _ := newTest(t)
+	var mu sync.Mutex
+	built, builds := false, 0
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		mu.Lock()
+		if args[0] == "image" {
+			defer mu.Unlock()
+			if built {
+				return nil
+			}
+			return errors.New("no such image")
+		}
+		builds++
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		built = true
+		mu.Unlock()
+		return nil
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := m.ensureImage(context.Background(), Spec{Place: PlaceContainer}, io.Discard); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if builds != 1 {
+		t.Errorf("%d builds", builds)
 	}
 }

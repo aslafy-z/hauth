@@ -126,7 +126,7 @@ func (c *claudeAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:      "paste_code",
-			Title:   "Browser on another device, paste the code",
+			Title:   "Sign in with your browser",
 			Argv:    []string{"claude", "auth", "login", "--claudeai"},
 			Detect:  codeDetector,
 			Input:   adapter.InputCode,
@@ -136,7 +136,7 @@ func (c *claudeAdapter) Methods() []adapter.Method {
 			// Prints a one-year token for CLAUDE_CODE_OAUTH_TOKEN. Remote
 			// Control refuses that token; it is for scripts only.
 			ID:      "token",
-			Title:   "Create a long-lived token for scripts (setup-token)",
+			Title:   "Create a token for scripts",
 			Argv:    []string{"claude", "setup-token"},
 			Detect:  codeDetector,
 			Input:   adapter.InputCode,
