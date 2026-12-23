@@ -35,7 +35,7 @@ On a fresh Debian, Ubuntu, Fedora or Arch server, as root or from [cloud-init](d
 curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sudo sh -s -- --as agent --podman --owner you@example.com
 ```
 
-Then open the page through SSH (`ssh -L 43117:127.0.0.1:43117 agent@server`) or `tailscale serve --bg 43117`, and tap "Start an agent". The full guide, with what each kind of sandbox protects, is in [docs/server.md](docs/server.md).
+Then open the page through SSH (`ssh -L 43117:127.0.0.1:43117 agent@server`) or `tailscale serve --bg 43117`, and tap "New agent". The full guide, with what each kind of sandbox protects, is in [docs/server.md](docs/server.md).
 
 > [!WARNING]
 > This project is highly vibe coded. Review it before trusting it with

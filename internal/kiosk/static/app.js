@@ -105,7 +105,7 @@ function view(name) {
 
 function sourceWording(h) {
   switch (h.source) {
-    case "env": return `Signed in by this machine's settings (${h.detail})`;
+    case "env": return `Signed in through the environment (${h.detail})`;
     case "file-external": return h.synced ? "Signed in here, not shared with your other machines" : "Signed in";
     case "store": return "Signed in, shared with your other machines";
     default: return h.installed === false ? "Not installed" : "Not signed in";
@@ -176,8 +176,6 @@ function renderList() {
     listEl.append(el("p", "empty", "Nothing to sign in to."));
     return;
   }
-  const signedIn = state.statuses.filter((h) => h.source !== "none" && h.validity !== "invalid").length;
-  $("#accounts-count").textContent = signedIn ? `${signedIn} signed in` : "None signed in";
   for (const h of state.statuses) {
     const row = el("button", "row");
     row.type = "button";
@@ -312,6 +310,7 @@ function renderDetail(h) {
   head.append(el("span", `status ${shortState(h)[1]}`, h.validity === "invalid" ? "Signed out, or no longer valid" : sourceWording(h)));
   sheetBody.append(head);
 
+  if (!accountsEl.classList.contains("alone")) sheetBody.append(el("p", "hint", "For your terminal, and for agents that see the whole server. Your other agents have their own accounts."));
   if (endsSoon(h) && h.source !== "none") sheetBody.append(el("p", "hint", "Sign in again before the date below, or the agents that use this account stop."));
   if (h.login_reason && !h.can_login) sheetBody.append(el("p", "note", h.login_reason));
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));
@@ -338,7 +337,7 @@ function renderDetail(h) {
 
   const menu = el("div", "menu");
   if (methods.length && good) menu.append(menuItem("Sign in again", "Or with another account", () => startLogin(h, methods[0].id)));
-  for (const m of methods.slice(1)) menu.append(menuItem(m.title, "Another way to sign in", () => startLogin(h, m.id)));
+  for (const m of methods.slice(1)) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id)));
   if (h.check_is_expensive && !state.checking[h.name] && h.source !== "none") {
     menu.append(menuItem("Check now", "Ask the provider whether this account still works", async () => {
       await api(`/api/harness/${h.name}/check?force=1`);
@@ -347,16 +346,16 @@ function renderDetail(h) {
   }
   if (h.can_adopt) {
     menu.append(menuItem("Share with my other machines", "Copies this sign-in to your store", async () => {
-      if (!confirm(`Copy the ${nameOf(h.name)} sign-in of this machine to your store? Your other machines will use it.`)) return;
+      if (!confirm(`Copy the ${nameOf(h.name)} sign-in of this server to your store? Your other machines will use it.`)) return;
       await api(`/api/harness/${h.name}/adopt`);
       delete autoChecked[h.name];
       await refreshStatus();
     }));
   }
   if (h.can_logout) {
-    menu.append(menuItem("Sign out", "Removes the account from this machine", async () => {
+    menu.append(menuItem("Sign out", "Removes the account from here", async () => {
       const extra = h.source === "file-external" ? " You did not sign in through hauth." : "";
-      if (!confirm(`Sign out of ${nameOf(h.name)} on this machine?${extra}`)) return;
+      if (!confirm(`Sign out of ${nameOf(h.name)} here?${extra}`)) return;
       await api(`/api/harness/${h.name}/logout`);
       await refreshStatus();
     }, "danger"));
@@ -493,10 +492,10 @@ function renderFlow(h, s) {
     // Leaving a terminal is not a failure, whatever its exit code.
     const closable = s.tool === "connect" || s.tool === "shell";
     const msg = s.tool
-      ? (s.tool === "create" ? (ok ? "Ready" : "Setup failed. The terminal says why.") : "Closed")
+      ? (s.tool === "create" ? (ok ? "All set" : "Setup failed. Show details to see why.") : "Closed")
       : s.install
-      ? (ok ? "Installed" : "Could not install. The terminal says why.")
-      : (ok ? (h.synced ? "Signed in, on your other machines too." : "Signed in") : "Could not sign in. The terminal says why.");
+      ? (ok ? "Installed" : "Could not install. Show details to see why.")
+      : (ok ? (h.synced ? "Signed in, on your other machines too." : "Signed in") : "Could not sign in. Show details to see why.");
     const out = el("div", `outcome ${ok || closable ? "ok" : "bad"}`, msg);
     sheetBody.append(out);
     const done = el("div", "actions");
@@ -510,7 +509,7 @@ function renderFlow(h, s) {
   }
 
   const tools = el("div", "session-tools");
-  const termBtn = el("button", "linkish", state.termOpen ? "Hide terminal" : "Show terminal");
+  const termBtn = el("button", "linkish", state.termOpen ? "Hide details" : "Show details");
   termBtn.addEventListener("click", () => toggleTerm());
   tools.append(termBtn);
   if (!finished) {

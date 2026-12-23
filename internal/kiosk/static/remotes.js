@@ -25,7 +25,7 @@ function signedOut(harness) {
 }
 
 const isolated = (r) => r.place !== "host" && !!r.place;
-// Isolated agents of this machine have one login in common.
+// Isolated agents of this server have one login in common.
 const sharesLogin = (r) => r.place === "container" || r.place === "microvm";
 
 function needsLogin(r) {
@@ -60,24 +60,26 @@ function seedRemoteSessions() {
 
 /* ---------- wording ---------- */
 
-const PLACES = {
-  host: "On this machine",
-  container: "Isolated",
-  microvm: "Isolated, own kernel",
-  kubernetes: "In a cluster",
+// One name per idea, the same on every screen.
+const SEES = {
+  host: "the whole server",
+  container: "only its project",
+  microvm: "only its project",
+  kubernetes: "only its project",
 };
 
-const accessWords = (access) => (access === "full" ? "works on its own" : "asks first");
+const sees = (place) => SEES[place] || SEES.host;
+const asks = (access) => (access === "full" ? "never asks" : "asks first");
+const capital = (t) => t[0].toUpperCase() + t.slice(1);
 
 // remoteStatus is the one word that matters, and how much it matters.
 function remoteStatus(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
-  if (waitsForLogin(r)) return ["Waiting", "wait"];
+  if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
-  if (r.state === "retrying") return ["Not working", "bad"];
-  return ["Stopped", r.state === "failed" ? "bad" : "off"];
+  return ["Stopped", r.state === "stopped" ? "off" : "bad"];
 }
 
 /* ---------- home ---------- */
@@ -116,7 +118,7 @@ function renderNextStep() {
   if (!state.remotes.remotes.length && !pendingAgents().length) {
     const box = el("div", "welcome");
     const steps = el("ol", "plain-steps");
-    steps.append(el("li", null, "Pick a project on this machine or on GitHub."),
+    steps.append(el("li", null, "Pick a project on this server or on GitHub."),
       el("li", null, "Sign in to Claude once."),
       el("li", null, "Talk to your agent from the Claude app, wherever you are."));
     box.append(el("h2", null, "Put an agent to work on a project"), steps);
@@ -154,8 +156,12 @@ function renderRemotes() {
 
   remoteListEl.textContent = "";
   for (const r of state.remotes.remotes) {
-    const about = r.harness === "claude" ? `${PLACES[r.place] || PLACES.host}, ${accessWords(r.access)}` : "All projects of this machine";
-    remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, remoteStatus(r)));
+    const status = remoteStatus(r);
+    // What limits it goes without saying; what does not is worth a word. A
+    // broken agent says why.
+    let about = r.harness === "claude" ? capital(`${isolated(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
+    if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
+    remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, status));
   }
   for (const p of pendingAgents()) {
     remoteListEl.append(agentRow(p.id, p.name, "", p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
@@ -175,20 +181,20 @@ function renderRemotes() {
     row.type = "button";
     const label = el("span", "name", name);
     label.append(el("span", "account", about));
-    row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : "Sign in")), icon("chevron"));
+    row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : "Not signed in")), icon("chevron"));
     row.addEventListener("click", async () => {
-      if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All isolated agents use it.`)) return;
+      if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it.`)) return;
       if (kind === "github" && !on && !confirm(GITHUB_WARNING)) return;
       openRemote(first.id, row);
       try { await remoteSession(first, kind); } catch (err) { toastError(err); }
     });
     sharedListEl.append(row);
   };
-  account("Claude", "Runs the agents", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "", "login");
-  account("GitHub", "Push code, open pull requests", shared.github, "", "github");
+  account("Claude", "One sign-in for all of them", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "", "login");
+  account("GitHub", "Optional, to push code", shared.github, "", "github");
 }
 
-const GITHUB_WARNING = "Isolated agents will be able to do anything you can on GitHub.\n\nTo limit them to one repository, open an agent's terminal instead and run: gh auth login --with-token";
+const GITHUB_WARNING = "Your agents will be able to do anything you can on GitHub.\n\nTo limit them to one repository, open an agent's terminal instead and run: gh auth login --with-token";
 
 $("#new-agent").addEventListener("click", (e) => openRemote("new", e.currentTarget));
 
@@ -223,8 +229,8 @@ function renderRemoteSheet() {
 
   if (waiting) {
     sheetBody.append(el("p", "hint", sharesLogin(r)
-      ? `One ${NAMES[r.harness]} sign-in is enough for all your isolated agents.`
-      : isolated(r) ? "An agent in a cluster has its own sign-in." : `It uses the ${NAMES[r.harness]} account of this machine.`),
+      ? "One sign-in is enough for all agents that see only their project."
+      : isolated(r) ? "An agent in a cluster has its own sign-in." : `It uses the ${NAMES[r.harness]} account of the server.`),
       actionBtn(`Sign in to ${NAMES[r.harness]}`, "primary wide", () => signInTo(r)));
   } else if (r.state === "running") {
     if (endsSoon(r)) {
@@ -239,7 +245,7 @@ function renderRemoteSheet() {
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
     if (r.harness === "claude") {
       // Claude asks once per login whether Remote Control may be enabled.
-      sheetBody.append(el("p", "hint", "Claude may be waiting for an answer from you, which it only asks in a terminal."),
+      sheetBody.append(el("p", "hint", "Claude may be waiting for your answer to a question it only asks in a terminal."),
         actionBtn("Answer in a terminal", "primary wide", () => remoteSession(r, "connect")));
     }
   }
@@ -247,12 +253,16 @@ function renderRemoteSheet() {
   if (r.harness === "claude") {
     sheetBody.append(facts([
       ["Project", r.dir, true],
-      ["Can see", r.cluster ? `Its own copy of the project, in ${r.cluster}` : isolated(r) ? "Only this project" : "Everything you can on this machine"],
-      ["Permission", r.access === "full" ? "Never asks" : "Asks before sensitive actions"],
+      ["Sees", capital(sees(r.place))],
+      ["Runs in", r.cluster ? `Cluster ${r.cluster}` : r.place === "microvm" ? "Its own virtual machine" : ""],
+      ["Asks you", r.access === "full" ? "Never" : "Before sensitive actions"],
     ]));
   }
 
   const menu = el("div", "menu");
+  if (r.harness === "claude" && r.place !== "kubernetes") {
+    menu.append(menuItem("Change what it can do", "What it sees, and whether it asks you first", async () => renderChangeForm(r)));
+  }
   if (isolated(r)) {
     menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
     if (!sharesLogin(r)) {
@@ -282,19 +292,19 @@ function talk(r) {
   const steps = el("ol", "plain-steps");
   const add = (...lines) => { for (const t of lines) steps.append(el("li", null, t)); };
   if (r.harness === "claude") {
-    add("Open the Claude app on your phone, or claude.ai/code.", "Tap Code.", `Pick "${r.name}".`);
-    const a = el("a", "btn primary wide", "Open claude.ai/code");
+    add("Open the Claude app.", "Tap Code.", `Pick "${r.name}".`);
+    const a = el("a", "btn wide", "Or open claude.ai/code");
     a.href = "https://claude.ai/code";
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    sheetBody.append(el("h3", null, "Talk to it"), steps, a);
+    sheetBody.append(el("h3", null, "Talk to it from your phone"), steps, a);
   } else if (r.harness === "codex") {
     add("Tap the button below to get a pairing code.", "Open the ChatGPT app, then Codex.", "Enter the code.");
     sheetBody.append(el("h3", null, "Talk to it"), steps, actionBtn("Get a pairing code", "primary wide", () => remoteSession(r, "connect")));
   } else if (r.url) {
     sheetBody.append(el("p", "hint", `Open at ${r.url}.`), actionBtn("Pair a phone", "primary wide", () => remoteSession(r, "connect")));
   } else {
-    sheetBody.append(el("p", "hint", "Only reachable on this machine, at 127.0.0.1:4096. To use it from a phone, start it again with an address."));
+    sheetBody.append(el("p", "hint", "Only reachable on the server itself, at 127.0.0.1:4096. To use it from a phone, start it again with an address."));
   }
 }
 
@@ -371,7 +381,9 @@ function projectPicker(picked, onChange) {
   list.setAttribute("role", "group");
   list.setAttribute("aria-label", "Projects");
   const note = el("p", "help");
-  box.append(label, search, note, list);
+  const busyTitle = el("p", "k", "Already have an agent");
+  const busyList = el("div", "list");
+  box.append(label, search, note, list, busyTitle, busyList);
   let data = null;
 
   const row = (p, about) => {
@@ -395,11 +407,9 @@ function projectPicker(picked, onChange) {
     return b;
   };
   const busyRow = (p, r) => {
-    const b = el("button", "row project");
+    const b = el("button", "row");
     b.type = "button";
-    const name = el("span", "name", p.name);
-    name.append(el("span", "account", "Already has an agent"));
-    b.append(el("span"), name, icon("chevron"));
+    b.append(el("span", "name", p.name), el("span"), icon("chevron"));
     b.addEventListener("click", () => openRemote(r.id));
     return b;
   };
@@ -407,7 +417,7 @@ function projectPicker(picked, onChange) {
   // "projects/shop" reads as shop, in ~/projects.
   const local = (p) => {
     const cut = p.name.lastIndexOf("/");
-    return { ...p, name: p.name.slice(cut + 1), about: `On this machine, in ~${cut > 0 ? `/${p.name.slice(0, cut)}` : ""}` };
+    return { ...p, name: p.name.slice(cut + 1), about: `On this server, in ~${cut > 0 ? `/${p.name.slice(0, cut)}` : ""}` };
   };
 
   const draw = () => {
@@ -436,17 +446,19 @@ function projectPicker(picked, onChange) {
       const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
       if (!data.folders.some((p) => p.dir === dir || `~/${p.name}` === dir)) {
         const cut = dir.lastIndexOf("/");
-        put({ name: dir.slice(cut + 1) || dir, dir, typed: true }, `New folder in ${dir.slice(0, cut) || "/"}, unless it exists`);
+        put({ name: dir.slice(cut + 1) || dir, dir, typed: true }, `New project in ${dir.slice(0, cut) || "/"}`);
       }
     }
-    for (const p of here.filter(agentOf)) list.append(busyRow(local(p), agentOf(p)));
-    note.textContent = data.error || (text || list.childElementCount ? "Pick one or more. A name that does not exist creates a new project." : "No project here yet. Type a name to create one.");
+    const busy = here.filter(agentOf);
+    busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));
+    busyTitle.hidden = busyList.hidden = !busy.length;
+    note.textContent = data.error || (text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
     if (data.sign_in && !text) {
       const b = el("button", "row project");
       b.type = "button";
       const name = el("span", "name", "Show my GitHub projects");
-      name.append(el("span", "account", "Sign in to GitHub on this machine"));
-      b.append(icon("plus"), name, icon("chevron"));
+      name.append(el("span", "account", "Sign in to GitHub on the server"));
+      b.append(el("span"), name, icon("chevron"));
       b.addEventListener("click", () => openSheet("gh", state.returnFocus));
       list.append(b);
     }
@@ -471,6 +483,86 @@ function projectPicker(picked, onChange) {
   return box;
 }
 
+// settingsFields edits what an agent sees and may do, in req.
+function settingsFields(req, clusters, onChange) {
+  const box = el("div");
+  const { no_container: noContainer, no_microvm: noMicroVM } = state.remotes;
+  const places = [
+    ["container", "Only its project", noContainer ? `Not available: ${noContainer}` : "Recommended. The rest of the server is out of reach.", noContainer],
+    ["host", "The whole server", "All your files, tools and accounts."],
+  ];
+  if (!noMicroVM || req.place === "microvm") places.push(["microvm", "Only its project, better protected", "Inside its own small virtual machine. Experimental.", false]);
+  if (clusters.length) places.push(["kubernetes", "Only its project, in a Kubernetes cluster", "Goes on when this server is off. GitHub projects only. Experimental.", false]);
+  const accessBox = el("div");
+  const clusterBox = el("div");
+  const drawAccess = () => accessBox.replaceChildren(choice("Does it ask you first?", [
+    ["full", "Never asks", isolated(req) ? "It works without stopping." : "Risky here: it can delete anything without asking."],
+    ["ask", "Asks first", "You approve sensitive actions on your phone."],
+  ], req.access, (v) => { req.access = v; onChange(); }));
+  const drawCluster = () => {
+    clusterBox.textContent = "";
+    if (req.place !== "kubernetes") return;
+    const cluster = document.createElement("select");
+    cluster.id = "remote-cluster";
+    cluster.append(...clusters.map((c) => new Option(c, c)));
+    req.context = cluster.value = req.context || clusters[0];
+    cluster.addEventListener("change", () => { req.context = cluster.value; });
+    const namespace = textInput("remote-namespace", "default");
+    namespace.value = req.namespace;
+    namespace.addEventListener("input", () => { req.namespace = namespace.value.trim(); });
+    clusterBox.append(field("Cluster", cluster), field("Namespace", namespace));
+  };
+  box.append(choice("What can it see?", places, req.place, (v) => {
+    req.place = v;
+    // Each place has its own sensible default.
+    req.access = isolated(req) ? "full" : "ask";
+    drawAccess(); drawCluster(); onChange();
+  }), clusterBox, accessBox);
+  drawAccess(); drawCluster();
+  return box;
+}
+
+// riskBox asks for an explicit yes before an agent gets everything.
+function riskBox() {
+  const l = el("label", "check");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  l.append(input, el("span", null, "I accept that it can read, change and delete everything I can on this server, without asking."));
+  return { row: l, ok: () => input.checked };
+}
+
+const risky = (req) => req.place === "host" && req.access === "full";
+const RISK_ERROR = "Tick the box first: this agent could change anything on the server.";
+
+// renderChangeForm changes an agent that exists.
+function renderChangeForm(r) {
+  state.remote = "new"; // keeps background refreshes from redrawing the form
+  sheetName.textContent = r.name;
+  sheetBody.textContent = "";
+  const req = { place: r.place || "host", access: r.access || "ask" };
+  const form = el("form", "remote-form");
+  const foot = el("div", "sheet-foot");
+  const risk = riskBox();
+  const go = el("button", "btn primary wide", "Save and restart");
+  go.type = "submit";
+  const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", "It stops what it is doing."));
+  form.append(settingsFields(req, [], draw), foot);
+  draw();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
+    go.disabled = true;
+    try {
+      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, place: req.place, access: req.access, trust_folder: true });
+      if (res.session_id) state.sessions[res.id] = { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name };
+      state.remote = res.id;
+      await refreshRemotes();
+    } catch (err) { toastError(err); }
+    go.disabled = false;
+  });
+  sheetBody.append(form);
+}
+
 // lastSettings are those of the agent added or changed last, on any device.
 function lastSettings() {
   const last = state.remotes.remotes.filter((r) => r.harness === "claude" && r.place !== "kubernetes")
@@ -490,9 +582,7 @@ function renderRemoteForm() {
   const form = el("form", "remote-form");
   const main = el("div");
   const foot = el("div", "sheet-foot");
-  const risk = document.createElement("input");
-  risk.type = "checkbox";
-  risk.id = "remote-risk";
+  const risk = riskBox();
   const picker = projectPicker(picked, () => drawFoot());
 
   const others = el("div", "others");
@@ -506,91 +596,34 @@ function renderRemoteForm() {
     others.append(b);
   }
 
-  const settings = () => {
-    const box = el("div");
-    const { no_container: noContainer, no_microvm: noMicroVM } = state.remotes;
-    const clusters = state.clusters || [];
-    const places = [
-      ["container", "Isolated", noContainer ? `Not available: ${noContainer}` : "Sees only its project. Recommended.", noContainer],
-      ["host", "On this machine", "Sees all your files, tools and accounts."],
-    ];
-    const more = [["microvm", "Isolated, own kernel", noMicroVM ? `Not available: ${noMicroVM}` : "Stronger separation, in a small virtual machine. Experimental.", noMicroVM]];
-    if (clusters.length) more.push(["kubernetes", "In a Kubernetes cluster", "Keeps working when this machine is off. GitHub projects only. Experimental.", false]);
-    const accessBox = el("div");
-    const clusterBox = el("div");
-    const drawAccess = () => accessBox.replaceChildren(choice("How much can it do alone?", [
-      ["full", "Works on its own", isolated(req) ? "Never stops to ask. It cannot reach the rest of this machine." : "Never stops to ask, even to delete files. Risky here."],
-      ["ask", "Asks first", "You approve sensitive actions on your phone."],
-    ], req.access, (v) => { req.access = v; drawFoot(); }));
-    const drawCluster = () => {
-      clusterBox.textContent = "";
-      if (req.place !== "kubernetes") return;
-      const cluster = document.createElement("select");
-      cluster.id = "remote-cluster";
-      cluster.append(...clusters.map((c) => new Option(c, c)));
-      req.context = cluster.value = req.context || clusters[0];
-      cluster.addEventListener("change", () => { req.context = cluster.value; });
-      const namespace = textInput("remote-namespace", "default");
-      namespace.value = req.namespace;
-      namespace.addEventListener("input", () => { req.namespace = namespace.value.trim(); });
-      clusterBox.append(field("Cluster", cluster), field("Namespace", namespace));
-    };
-    const pick = (v) => {
-      req.place = v;
-      // Each place has its own sensible default.
-      req.access = isolated(req) ? "full" : "ask";
-      drawPlaces(); drawAccess(); drawCluster(); drawFoot();
-    };
-    const placeBox = el("div");
-    let showMore = more.some(([v]) => v === req.place);
-    const drawPlaces = () => {
-      placeBox.replaceChildren(choice("Where does it work?", showMore ? [...places, ...more] : places, req.place, pick));
-      if (showMore) return;
-      const b = el("button", "linkish", "More places");
-      b.type = "button";
-      b.addEventListener("click", () => { showMore = true; drawPlaces(); });
-      placeBox.append(b);
-    };
-    drawPlaces(); drawAccess(); drawCluster();
-    box.append(placeBox, clusterBox, accessBox);
-    return box;
-  };
-
   // drawFoot redraws the foot: what will happen, and the button that does it.
   function drawFoot() {
     foot.textContent = "";
     const n = picked.size;
+    if (settingsOpen) {
+      foot.append(actionBtn("Done", "primary wide", () => { settingsOpen = false; show(); }));
+      return;
+    }
     const local = req.place === "kubernetes" ? [...picked.values()].filter((p) => !p.repo) : [];
     const summary = el("button", "summary");
     summary.type = "button";
-    summary.setAttribute("aria-expanded", String(settingsOpen));
     const text = el("span");
-    text.append(el("span", "title", `${PLACES[req.place]}, ${accessWords(req.access)}`),
-      el("span", "about", settingsOpen ? "Applies to every agent you start now" : n > 1 ? `Same settings for all ${n}` : "How it works"));
-    summary.append(text, el("span", "change", settingsOpen ? "Done" : "Change"));
-    summary.addEventListener("click", () => { settingsOpen = !settingsOpen; show(); });
+    text.append(el("span", "title", `Sees ${sees(req.place)}, ${asks(req.access)}`),
+      el("span", "about", n > 1 ? `Same settings for all ${n}` : "What it can do"));
+    summary.append(text, el("span", "change", "Change"));
+    summary.addEventListener("click", () => { settingsOpen = true; show(); });
     foot.append(summary);
-
-    const risky = req.place === "host" && req.access === "full";
-    if (risky) {
-      const l = el("label", "check");
-      l.append(risk, el("span", null, "I accept that it can read, change and delete everything I can on this machine, without asking."));
-      foot.append(l);
-    }
-    if (!n && settingsOpen) {
-      foot.append(actionBtn("Pick a project", "primary wide", () => { settingsOpen = false; show(); }));
-      return;
-    }
+    if (risky(req)) foot.append(risk.row);
     const go = el("button", "btn primary wide", !n ? "Pick a project" : n === 1 ? `Start agent on ${[...picked.values()][0].name}` : `Start ${n} agents`);
     go.type = "submit";
     go.disabled = !n || !!local.length;
     foot.append(go);
-    if (local.length) foot.append(el("p", "help", `A cluster can only work on GitHub projects: ${local.map((p) => p.name).join(", ")} is on this machine.`));
+    if (local.length) foot.append(el("p", "help", `A cluster can only work on GitHub projects: ${local.map((p) => p.name).join(", ")} is on this server.`));
     else if (n) foot.append(el("p", "help", `By starting, you trust ${n === 1 ? "this project" : "these projects"}: Claude runs the scripts ${n === 1 ? "it contains" : "they contain"}.`));
   }
 
   function show() {
-    main.replaceChildren(...(settingsOpen ? [settings()] : [picker, others]));
+    main.replaceChildren(...(settingsOpen ? [settingsFields(req, state.clusters || [], drawFoot)] : [picker, others]));
     drawFoot();
   }
   show();
@@ -598,10 +631,7 @@ function renderRemoteForm() {
   form.append(main, foot);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (req.place === "host" && req.access === "full" && !risk.checked) {
-      toastError("Tick the box first: this agent could change anything on this machine.");
-      return;
-    }
+    if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     const go = foot.querySelector("[type=submit]");
     go.disabled = true;
     const projects = [...picked.values()];
@@ -636,12 +666,12 @@ function renderOtherForm(harness) {
   const form = el("form", "remote-form");
   const url = textInput("remote-url", "https://my-server.my-tailnet.ts.net:8443");
   url.type = "url";
-  form.append(el("p", "hint", `${NAMES[harness]} works on all projects of this machine, with your files, tools and accounts.`));
-  if (harness === "codex") form.append(el("p", "hint", "Experimental: OpenAI does not list Linux machines as supported."));
-  else form.append(field("Address for your phone (optional)", url, "Where you make port 4096 of this machine reachable."));
+  form.append(el("p", "hint", `${NAMES[harness]} sees the whole server: all your projects, files, tools and accounts.`));
+  if (harness === "codex") form.append(el("p", "hint", "Experimental: it may not work on this server."));
+  else form.append(field("Address for your phone (optional)", url, "Where you make port 4096 of the server reachable."));
   const go = el("button", "btn primary wide", `Start ${NAMES[harness]}`);
   go.type = "submit";
-  const back = el("button", "linkish", "Back to Claude");
+  const back = el("button", "linkish", "Use Claude instead");
   back.type = "button";
   back.addEventListener("click", renderRemoteForm);
   form.append(go, back);

@@ -143,7 +143,10 @@ main {
 .row .name { font-weight: 600; overflow-wrap: anywhere; }
 
 .row .name .account {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   font-weight: 400;
   font-size: 13px;
   color: var(--muted);
@@ -664,11 +667,11 @@ body.sheet-open .sheet { transform: translateY(0); }
 #accounts summary .section-title { margin: 0; }
 #accounts summary::after { content: "Show"; margin-left: auto; color: var(--muted); font-size: 14px; text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 4px; }
 #accounts[open] summary::after { content: "Hide"; }
-#accounts-count { display: block; color: var(--muted); font-size: 13px; }
-#accounts .help { margin: 0 4px 10px; }
+#accounts summary .help { margin: 0; }
+#accounts[open] summary { margin-bottom: 8px; }
 /* Without agents, the accounts are the whole page. */
 #accounts.alone { margin-top: 8px; }
-#accounts.alone summary, #accounts.alone .help { display: none; }
+#accounts.alone summary { display: none; }
 
 /* ---------- new agent ---------- */
 
@@ -727,6 +730,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 .choice[disabled] .radio { border-color: var(--line); }
 
 .picker .list { margin-top: 12px; background: none; }
+.picker p.k { margin: 20px 0 -4px; }
+.picker .row:not(.project) { min-height: 48px; }
 .picker .row.project { grid-template-columns: 22px minmax(0, 1fr) auto; }
 .picker .row[aria-checked="true"] { background: color-mix(in srgb, var(--brass) 9%, var(--surface)); }
 .picker .when { color: var(--muted); font-size: 13px; }

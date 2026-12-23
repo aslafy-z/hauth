@@ -36,7 +36,7 @@ Do not put it behind a public reverse proxy: whoever opens the page can run comm
 
 <img src="screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="600" />
 
-Pick a project: a folder of the server, one of your GitHub repositories (sign in to GitHub first), any `https://` repository, or a new name, which creates the folder. Then choose where the agent runs and what it may do. From a terminal:
+Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub repositories (sign in to GitHub first), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change what it can do". From a terminal:
 
 ```sh
 hauth remote add claude https://github.com/you/shop --in container --access full
@@ -53,12 +53,12 @@ The first start in a sandbox builds its image, which takes a few minutes. Then s
 
 ### Where it runs
 
-| Place | What it can reach | Needs |
-|---|---|---|
-| `host` | everything your user can | nothing |
-| `container` | its project folder and the internet | rootless Podman |
-| `microvm` (experimental) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
-| `kubernetes` (experimental) | its own clone in a pod of your cluster, without credentials for the cluster's API | `kubectl` on this host |
+| Place | On the page | What it can reach | Needs |
+|---|---|---|---|
+| `host` | The whole server | everything your user can | nothing |
+| `container` | Only its project | its project folder and the internet | rootless Podman |
+| `microvm` (experimental) | Only its project, better protected (shown once available) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
+| `kubernetes` (experimental) | Only its project, in a Kubernetes cluster | its own clone in a pod of your cluster, without credentials for the cluster's API | `kubectl` on this host |
 
 All sandboxes of a server share one home directory, so you sign in once for all of them. The page and `hauth doctor` say so five days before that login ends. It is separate from your own: a sandboxed agent sees neither your SSH keys nor the logins of the host. Each cluster agent has its own home and login.
 
