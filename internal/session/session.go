@@ -107,18 +107,6 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		opts.StateDir = source.StateDir()
 	}
 
-	if m.Prepare != nil {
-		cwd := m.Cwd
-		if cwd == "" {
-			if wd, err := os.Getwd(); err == nil {
-				cwd = wd
-			}
-		}
-		if err := m.Prepare(opts.Home, cwd); err != nil {
-			return nil, err
-		}
-	}
-
 	var det adapter.Detector
 	if m.Detect != nil {
 		det = m.Detect()
@@ -424,14 +412,7 @@ func (s *Session) handleEvent(ev adapter.Event) {
 		}
 		s.seenURLs[ev.URL] = true
 	case adapter.EventSuccess:
-		firstOK := !s.sawOK
 		s.sawOK = true
-		if firstOK && s.method.EndOnSuccess {
-			// REPL-style CLIs (claude, agy) stay open after a successful
-			// login; end the session for them after a short grace so file
-			// writes settle and the user sees the success output.
-			time.AfterFunc(5*time.Second, s.Cancel)
-		}
 	case adapter.EventFailure:
 		s.sawFail = true
 	}
@@ -467,9 +448,8 @@ func (s *Session) finalize() {
 	}
 	s.exitCode = exit
 	switch {
-	// A detected success outlives cancel and timeout: REPL-style CLIs
-	// keep running after logging in, and ending them must not demote a
-	// login that already happened.
+	// A detected success outlives cancel and timeout: ending a CLI that is
+	// still running must not demote a login that already happened.
 	case s.sawOK && !s.sawFail:
 		s.state = StateSucceeded
 	case s.canceled:

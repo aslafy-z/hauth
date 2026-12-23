@@ -20,6 +20,8 @@ import (
 const (
 	credentialsRel = ".claude/.credentials.json"
 	settingsRel    = ".claude.json"
+
+	statusTimeout = 10 * time.Second
 )
 
 // settingsKeep lists the ~/.claude.json keys that are synced: onboarding
@@ -57,40 +59,22 @@ func (c *claudeAdapter) EnvAuth() []adapter.EnvAuthSpec {
 func (c *claudeAdapter) EnvOverridesFiles() bool        { return true }
 func (c *claudeAdapter) Refresh() adapter.RefreshPolicy { return adapter.RefreshRotating }
 
-func pasteDetector() adapter.Detector {
+// codeDetector reads the sign-in URL and the paste prompt. The outcome comes
+// from the exit code; the failure rule only makes the kiosk react sooner.
+func codeDetector() adapter.Detector {
 	return adapter.NewLineDetector(
 		adapter.Rule{Pattern: regexp.MustCompile(`(?i)paste code`), Kind: adapter.EventPrompt, Once: true},
-		// "logged in" alone would also match the REPL status bar's "Not
-		// logged in · Run /login"; the bundle's success strings are "Login
-		// successful" and "Logged in as".
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)login successful|logged in as`), Kind: adapter.EventSuccess, Once: true},
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)invalid code|login failed|unable to log ?in`), Kind: adapter.EventFailure, Once: true},
-		// First-run onboarding gates, each accepted with its default so
-		// nobody has to navigate the TUI by hand: theme picker, login
-		// method (subscription account is preselected; the token method
-		// exists for console accounts), security notes, folder trust.
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)choose (your|the) (color scheme|text style)`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)select login method`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)press enter to continue`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)do you trust the files`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-		// Fallback for the 2.x folder-trust dialog when trustProjectDir
-		// could not pre-seed it away. It preselects "No, exit" for folders
-		// it finds suspicious, so a blind Enter can kill the login. Answer
-		// by pointer position: confirm when the pointer sits on Yes; send
-		// down-then-Enter in one write when it sits on No (the post-move
-		// redraw only repaints the pointer cell, never the option text, so
-		// a second rule would never see the pointer land on Yes).
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)[❯›>]\s*(?:1\.\s*)?yes, i trust`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
-		adapter.Rule{Pattern: regexp.MustCompile(`(?i)[❯›>]\s*(?:\d\.\s*)?no, exit`), Kind: adapter.EventPrompt, Once: true, Respond: "\x1b[B\r"},
+		adapter.Rule{Pattern: regexp.MustCompile(`(?i)^couldn't log in`), Kind: adapter.EventFailure, Once: true},
 	)
 }
 
-// trustProjectDir marks cwd as trusted in ~/.claude.json so the
-// folder-trust dialog never gates the login TUI (the same pre-seeding the
-// IDE integrations use). Best-effort: an unreadable or corrupt settings
-// file is left alone and the detector's dialog fallback takes over. The
-// projects key stays local; FilterFile excludes it from the synced copy.
-func trustProjectDir(home, cwd string) error {
+// TrustProject marks cwd as trusted in ~/.claude.json so the
+// folder-trust dialog, which needs a terminal, never stops an unattended
+// `claude remote-control`. Call it only for a folder the user chose: trust
+// lets that folder's hooks and settings run. An unreadable or corrupt
+// settings file is left alone. The projects key stays local; FilterFile
+// excludes it from the synced copy.
+func TrustProject(home, cwd string) error {
 	if cwd == "" {
 		return nil
 	}
@@ -126,68 +110,59 @@ func trustProjectDir(home, cwd string) error {
 func (c *claudeAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
-			ID:           "paste_code",
-			Title:        "Browser on another device, paste the code",
-			Argv:         []string{"claude", "/login"},
-			Detect:       pasteDetector,
-			Input:        adapter.InputCode,
-			Timeout:      15 * time.Minute,
-			EndOnSuccess: true, // /login returns to the REPL, which never exits
-			Prepare:      trustProjectDir,
-		},
-		{
-			// setup-token runs the same paste-code dance and then prints a
-			// long-lived token for CLAUDE_CODE_OAUTH_TOKEN.
-			ID:      "token",
-			Title:   "Create a long-lived token (setup-token)",
-			Argv:    []string{"claude", "setup-token"},
-			Detect:  pasteDetector,
+			ID:      "paste_code",
+			Title:   "Browser on another device, paste the code",
+			Argv:    []string{"claude", "auth", "login", "--claudeai"},
+			Detect:  codeDetector,
 			Input:   adapter.InputCode,
 			Timeout: 15 * time.Minute,
-			Prepare: trustProjectDir,
+		},
+		{
+			// Prints a one-year token for CLAUDE_CODE_OAUTH_TOKEN. Remote
+			// Control refuses that token; it is for scripts only.
+			ID:      "token",
+			Title:   "Create a long-lived token for scripts (setup-token)",
+			Argv:    []string{"claude", "setup-token"},
+			Detect:  codeDetector,
+			Input:   adapter.InputCode,
+			Timeout: 15 * time.Minute,
 		},
 	}
 }
 
-// Probe never makes a network call regardless of cheap: a real validity
-// check would cost a model invocation. Validity comes from the cached OAuth
-// expiry timestamp instead.
+// Probe asks the CLI, which answers from local state without a network
+// call. The access token in the credentials file expires every few hours
+// and is renewed by the CLI, so its expiry says nothing about the login.
 func (c *claudeAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, error) {
 	src, detail := source.Resolve(c, c.cfg.Home, c.cfg.StateDir)
 	st := adapter.Status{Source: src, Detail: detail, Valid: adapter.ValidityUnknown, CheckedAt: time.Now()}
 	if src == adapter.SourceNone {
 		return st, nil
 	}
-	if data, err := os.ReadFile(c.cfg.Abs(credentialsRel)); err == nil {
-		var f struct {
-			ClaudeAiOauth struct {
-				ExpiresAt float64 `json:"expiresAt"` // ms epoch
-			} `json:"claudeAiOauth"`
-		}
-		if json.Unmarshal(data, &f) == nil && f.ClaudeAiOauth.ExpiresAt > 0 {
-			if time.UnixMilli(int64(f.ClaudeAiOauth.ExpiresAt)).After(time.Now()) {
-				st.Valid = adapter.ValidityValid
-			} else {
-				st.Valid = adapter.ValidityInvalid
-			}
-		}
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	out, _, _, err := c.cfg.Run(ctx, "claude", "auth", "status")
+	if err != nil {
+		return st, nil
 	}
-	if data, err := os.ReadFile(c.cfg.Abs(settingsRel)); err == nil {
-		var f struct {
-			OauthAccount struct {
-				EmailAddress string `json:"emailAddress"`
-			} `json:"oauthAccount"`
-		}
-		if json.Unmarshal(data, &f) == nil {
-			st.Account = f.OauthAccount.EmailAddress
-		}
+	var f struct {
+		LoggedIn       *bool     `json:"loggedIn"`
+		Email          string    `json:"email"`
+		LoginExpiresAt time.Time `json:"loginExpiresAt"`
+	}
+	if json.Unmarshal([]byte(out), &f) != nil || f.LoggedIn == nil {
+		return st, nil
+	}
+	st.Account = f.Email
+	st.LoginEndsAt = f.LoginExpiresAt
+	st.Valid = adapter.ValidityInvalid
+	if *f.LoggedIn && (f.LoginExpiresAt.IsZero() || f.LoginExpiresAt.After(time.Now())) {
+		st.Valid = adapter.ValidityValid
 	}
 	return st, nil
 }
 
-// Logout removes local credential files. Claude Code has no non-interactive
-// logout command; provider-side revocation happens on next login or through
-// the account console.
+// Logout signs out through the CLI, then removes what it left behind.
 func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	switch src {
 	case adapter.SourceEnv:
@@ -195,6 +170,7 @@ func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	case adapter.SourceNone:
 		return nil
 	}
+	_, _, _, _ = c.cfg.Run(ctx, "claude", "auth", "logout")
 	if err := common.RemoveFiles(c.cfg.Home, []string{credentialsRel}); err != nil {
 		return err
 	}

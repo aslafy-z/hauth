@@ -156,10 +156,10 @@ func TestSessionCancel(t *testing.T) {
 	}
 }
 
-// A REPL-style CLI logs in and keeps running; the session must end on its
-// own (EndOnSuccess) and classify as succeeded even though it was canceled
-// rather than exiting.
-func TestSessionEndOnSuccessOutlivesCancel(t *testing.T) {
+// Ending a CLI that is still running after it reported a login must not turn
+// that login into a canceled one.
+func TestSessionSuccessOutlivesCancel(t *testing.T) {
+	succeeded := make(chan struct{}, 1)
 	m := adapter.Method{
 		ID:   "repl",
 		Argv: []string{"sh", "-c", "echo 'Login successful'; sleep 60"},
@@ -168,17 +168,28 @@ func TestSessionEndOnSuccessOutlivesCancel(t *testing.T) {
 				adapter.Rule{Pattern: regexp.MustCompile(`Login successful`), Kind: adapter.EventSuccess, Once: true},
 			)
 		},
-		EndOnSuccess: true,
 	}
-	s, err := session.Start(context.Background(), "fake", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir()})
+	s, err := session.Start(context.Background(), "fake", m, session.Options{
+		Home: t.TempDir(), StateDir: t.TempDir(),
+		OnEvent: func(ev adapter.Event) {
+			if ev.Kind == adapter.EventSuccess {
+				succeeded <- struct{}{}
+			}
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	select {
+	case <-succeeded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("success never detected")
+	}
+	s.Cancel()
+	select {
 	case <-s.Done():
-	case <-time.After(20 * time.Second):
-		s.Cancel()
-		t.Fatal("EndOnSuccess did not finish the session")
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel did not finish the session")
 	}
 	if state, _ := s.State(); state != session.StateSucceeded {
 		t.Fatalf("state = %s, want succeeded", state)

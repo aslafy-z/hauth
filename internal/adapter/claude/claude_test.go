@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,50 +28,6 @@ func writeCreds(t *testing.T, home string, expiresAt time.Time) {
 	content := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-example","expiresAt":%d}}`, expiresAt.UnixMilli())
 	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestPasteDetector(t *testing.T) {
-	raw, err := os.ReadFile("../../../testdata/claude-paste.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := New(testCfg(t))
-	evs := common.ReplayTranscript(a.Methods()[0].Detect(), raw)
-	var url, prompt, success bool
-	for _, e := range evs {
-		switch e.Kind {
-		case adapter.EventURL:
-			url = e.URL != ""
-		case adapter.EventPrompt:
-			prompt = true
-		case adapter.EventSuccess:
-			success = true
-		}
-	}
-	if !url || !prompt || !success {
-		t.Fatalf("url=%v prompt=%v success=%v events=%+v", url, prompt, success, evs)
-	}
-}
-
-func TestProbeValidity(t *testing.T) {
-	cfg := testCfg(t)
-	writeCreds(t, cfg.Home, time.Now().Add(time.Hour))
-	st, err := New(cfg).Probe(context.Background(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Source != adapter.SourceFileExternal || st.Valid != adapter.ValidityValid {
-		t.Fatalf("source=%v valid=%v", st.Source, st.Valid)
-	}
-
-	writeCreds(t, cfg.Home, time.Now().Add(-time.Hour))
-	st, err = New(cfg).Probe(context.Background(), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Valid != adapter.ValidityInvalid {
-		t.Fatalf("expired credentials reported %v", st.Valid)
 	}
 }
 
@@ -114,7 +71,7 @@ func TestTrustProjectDirSeedsSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustProjectDir(home, "/work/dir"); err != nil {
+	if err := TrustProject(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -141,7 +98,7 @@ func TestTrustProjectDirSeedsSettings(t *testing.T) {
 
 func TestTrustProjectDirCreatesSettings(t *testing.T) {
 	home := t.TempDir()
-	if err := trustProjectDir(home, "/work/dir"); err != nil {
+	if err := TrustProject(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -158,7 +115,7 @@ func TestTrustProjectDirLeavesCorruptFileAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{oops"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustProjectDir(home, "/work/dir"); err != nil {
+	if err := TrustProject(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -176,59 +133,81 @@ func TestFilterPassesCredentialsThrough(t *testing.T) {
 	}
 }
 
-// The claude-trust.txt fixture is a real recording (claude 2.1.250): the
-// TUI lays words out with cursor-column moves instead of spaces, so this
-// exercises ANSI stripping as much as the rules. The recorded dialog
-// preselects "No, exit", so the expected answer is down-then-Enter in one
-// write, and never a plain Enter (which would confirm "No, exit").
-func TestTrustGateAutoAnsweredOnRealTranscript(t *testing.T) {
-	raw, err := os.ReadFile("../../../testdata/claude-trust.txt")
+func statusRunner(t *testing.T, out string, code int) common.Runner {
+	t.Helper()
+	return func(_ context.Context, name string, args ...string) (string, string, int, error) {
+		if got := strings.Join(append([]string{name}, args...), " "); got != "claude auth status" {
+			t.Errorf("unexpected command %q", got)
+		}
+		return out, "", code, nil
+	}
+}
+
+func TestAuthLoginDetector(t *testing.T) {
+	raw, err := os.ReadFile("../../../testdata/claude-auth-login.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var down, enter bool
-	for _, e := range common.ReplayTranscript(pasteDetector(), raw) {
-		switch e.Respond {
-		case "\x1b[B\r":
-			down = true
-		case "\r":
-			enter = true
+	m := New(testCfg(t)).Methods()[0]
+	if got := strings.Join(m.Argv, " "); got != "claude auth login --claudeai" {
+		t.Fatalf("default login = %q", got)
+	}
+	var url, prompt, failure bool
+	for _, e := range common.ReplayTranscript(m.Detect(), raw) {
+		switch e.Kind {
+		case adapter.EventURL:
+			url = strings.HasPrefix(e.URL, "https://claude.ai/oauth/authorize")
+		case adapter.EventPrompt:
+			prompt = true
+		case adapter.EventFailure:
+			failure = true
 		}
 	}
-	if !down || enter {
-		t.Fatalf("down+enter=%v plain enter=%v", down, enter)
+	if !url || !prompt || !failure {
+		t.Fatalf("url=%v prompt=%v failure=%v", url, prompt, failure)
 	}
 }
 
-// The kiosk-deployed variant renders numbered options with Yes preselected;
-// it must be confirmed directly, never moved off with a down-arrow.
-func TestTrustGateNumberedVariant(t *testing.T) {
-	d := pasteDetector()
-	evs := d.Feed("› 1. Yes, I trust this folder")
-	if len(evs) != 1 || evs[0].Respond != "\r" {
-		t.Fatalf("numbered Yes not confirmed: %+v", evs)
+// The access token expires every few hours and the CLI renews it, so only
+// the CLI's own answer says whether the login still works.
+func TestProbeUsesLoginEndNotAccessTokenExpiry(t *testing.T) {
+	cfg := testCfg(t)
+	writeCreds(t, cfg.Home, time.Now().Add(-time.Hour))
+	cfg.Runner = statusRunner(t, `{"loggedIn":true,"authMethod":"claude.ai","email":"user@example.com","loginExpiresAt":"2099-01-02T03:04:05.000Z"}`, 0)
+	st, err := New(cfg).Probe(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if evs := d.Feed("2. No, exit"); len(evs) != 0 {
-		t.Fatalf("unselected No answered: %+v", evs)
+	if st.Valid != adapter.ValidityValid || st.Account != "user@example.com" {
+		t.Fatalf("valid=%v account=%q", st.Valid, st.Account)
+	}
+	if want := time.Date(2099, 1, 2, 3, 4, 5, 0, time.UTC); !st.LoginEndsAt.Equal(want) {
+		t.Fatalf("login ends at %v, want %v", st.LoginEndsAt, want)
 	}
 }
 
-func TestOnboardingGatesAutoAnswered(t *testing.T) {
-	d := pasteDetector()
-	gates := []string{
-		"Choose the text style that looks best with your terminal:",
-		"Select login method:",
-		"Press Enter to continue…",
-		"Do you trust the files in this folder?",
+func TestProbeLoggedOut(t *testing.T) {
+	cfg := testCfg(t)
+	writeCreds(t, cfg.Home, time.Now().Add(time.Hour))
+	cfg.Runner = statusRunner(t, `{"loggedIn":false,"authMethod":"none","loginExpiresAt":null}`, 1)
+	st, err := New(cfg).Probe(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, line := range gates {
-		evs := d.Feed(line)
-		if len(evs) != 1 || evs[0].Respond != "\r" {
-			t.Fatalf("gate %q not auto-answered: %v", line, evs)
-		}
+	if st.Valid != adapter.ValidityInvalid {
+		t.Fatalf("valid=%v", st.Valid)
 	}
-	// Redraws must not re-answer.
-	if evs := d.Feed("Select login method:"); len(evs) != 0 {
-		t.Fatalf("gate re-answered on redraw: %v", evs)
+}
+
+func TestProbeUnreadableStatusIsUnknown(t *testing.T) {
+	cfg := testCfg(t)
+	writeCreds(t, cfg.Home, time.Now().Add(time.Hour))
+	cfg.Runner = statusRunner(t, "error: unknown command 'auth'", 1)
+	st, err := New(cfg).Probe(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Valid != adapter.ValidityUnknown {
+		t.Fatalf("valid=%v", st.Valid)
 	}
 }

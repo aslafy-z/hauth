@@ -20,12 +20,14 @@ One section per harness: the flow hauth drives, the env vars that short-circuit 
 
 ## claude (Claude Code)
 
-- Method `paste_code`: run `claude` with `BROWSER` pointed at the hauth shim so the OAuth URL is captured instead of opened. The flow prints a URL; after browser-side approval the user pastes the resulting code back into the CLI.
-- Method `token`: paste a long-lived token created elsewhere with `claude setup-token`, stored as `CLAUDE_CODE_OAUTH_TOKEN`.
+Verified against claude 2.1.357 on Debian 13 (refused login recorded; a completed one is not).
+
+- Method `paste_code`: `claude auth login --claudeai`. It prints the sign-in URL and `Paste code here if prompted >`, validates the shape of the pasted code locally, and exits: 0 when signed in, 1 when the code is refused. The exit code is the outcome.
+- Method `token`: `claude setup-token` prints a one-year token for `CLAUDE_CODE_OAUTH_TOKEN`. It is for scripts; Remote Control refuses it.
 - Env short-circuit: `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`. Env beats files.
 - Files: `~/.claude/.credentials.json` (identity), plus a filtered copy of `~/.claude.json` limited to onboarding and account keys. Project history in that file is never synced. Sync policy: rotating.
-- Logout: `/logout` typed into a pty session.
-- Fixture status: synthetic. Needs recording of whether `claude` prints a paste prompt when `BROWSER` is a no-op, and the exact prompt wording.
+- Status probe: `claude auth status` prints JSON (`loggedIn`, `email`, `loginExpiresAt`) from local state, without a network call. `loginExpiresAt` is the date the login ends whatever its use, about a month after signing in. The `expiresAt` in the credentials file is only the access token, which the CLI renews by itself.
+- Logout: `claude auth logout`.
 
 ## codex (OpenAI Codex CLI)
 
@@ -47,14 +49,13 @@ One section per harness: the flow hauth drives, the env vars that short-circuit 
 
 ## agy (Antigravity CLI)
 
-Verified against agy 1.1.17 on 2026-08-21 (installed via the official script).
+Verified against agy 1.6.3 on Debian 13 (refused login recorded; a completed one is not). Older versions (1.5.21 checked) have no `login` command: update the CLI with `hauth install agy --force`.
 
-- No `login`, `logout`, or `status` subcommands exist; unknown subcommands fall through to the TUI. Method `interactive`: run `agy` plainly in the session pty; on first run the TUI walks through onboarding and sign-in, launching a browser OAuth flow with a loopback callback. The session's BROWSER shim captures the URL.
+- Method `paste_code`: `agy login --no-browser`. It prints a Google sign-in URL and waits for the authorization code or the full callback URL, then exits.
 - Env short-circuit: none documented.
-- Files: tokens land in the OS keyring when a D-Bus session bus is reachable; on headless hosts and containers the CLI bypasses the keyring and stores tokens in a token directory under `~/.gemini/antigravity-cli/` (hauth syncs `~/.gemini/antigravity-cli/tokens/**`; directory name inferred from the CLI's file token storage internals, to be confirmed with a recorded pod login). Sync policy: stable.
-- Connection test: exit codes and output prove nothing because print mode falls back to an anonymous tier when unauthenticated. The expensive probe runs `agy --log-file <scratch> --print-timeout 45s -p ...` and parses the log: `applyAuthResult: email=...` means authenticated (account extracted); `You are not logged into Antigravity` means not. Both log signatures captured from real runs.
+- Files: tokens land in the OS keyring when a secret service is reachable; on headless hosts the CLI falls back to a token directory under `~/.gemini/antigravity-cli/` (hauth covers `~/.gemini/antigravity-cli/tokens/**`; the directory name is inferred from the CLI's internals, to be confirmed with a completed headless login). Sync policy: stable.
+- Status probe: `agy login --status` exits 0 when signed in, 1 when not.
 - Logout: removes the file token directory; keyring-held credentials cannot be removed by hauth.
-- Fixture status: transcript synthetic but assembled from captured TUI text; log-parsing fixtures are real captures.
 
 ## fake (testing only)
 
