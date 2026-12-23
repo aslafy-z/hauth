@@ -45,10 +45,10 @@ It creates the user `agent`, installs Podman for the sandboxes, and starts the p
 **2. Open the page.** It only listens on the server itself. From your computer:
 
 ```sh
-ssh -L 43117:127.0.0.1:43117 agent@server
+ssh -L 43117:127.0.0.1:43117 you@server
 ```
 
-Then open <http://localhost:43117>. For your phone, use [Tailscale](docs/server.md#open-the-page).
+Any login you already have on the server works. Then open <http://localhost:43117>. For your phone, use [Tailscale](docs/server.md#open-the-page).
 
 **3. Start an agent.** Tap "New agent", pick a project, sign in to Claude, then "Open in Claude".
 

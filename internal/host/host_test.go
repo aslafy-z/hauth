@@ -121,6 +121,23 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
+func TestDoctorDisk(t *testing.T) {
+	h, _ := newHost(t, &machine{}, 1000)
+	for free, want := range map[uint64]Level{1e9: Warn, 50e9: OK} {
+		h.cfg.FreeBytes = func(string) (uint64, error) { return free, nil }
+		if c, ok := h.disk(); !ok || c.Level != want {
+			t.Errorf("%d free: %+v", free, c)
+		}
+	}
+}
+
+func TestDoctorAsRoot(t *testing.T) {
+	h, _ := newHost(t, &machine{}, 0)
+	if got := h.Doctor(context.Background()); len(got) != 1 || !strings.Contains(got[0].Fix, "sudo -iu") {
+		t.Errorf("%+v", got)
+	}
+}
+
 func TestProvision(t *testing.T) {
 	m := &machine{}
 	h, home := newHost(t, m, 0)
