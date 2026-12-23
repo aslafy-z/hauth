@@ -313,6 +313,7 @@ func writeExecutable(dest string, content io.Reader) error {
 type scriptInstall struct {
 	URL  string
 	Args []string
+	Env  []string // extra KEY=value pairs, e.g. to turn prompts off
 }
 
 func (s *scriptInstall) describe() string {
@@ -343,7 +344,7 @@ func (s *scriptInstall) run(ctx context.Context, logf func(string, ...any)) erro
 		return err
 	}
 	argv := append([]string{tmp.Name()}, s.Args...)
-	return runStreaming(ctx, logf, "bash", argv...)
+	return runStreaming(ctx, logf, s.Env, "bash", argv...)
 }
 
 // npmInstall is a last resort for harnesses whose only alternative channel
@@ -368,11 +369,12 @@ func (n *npmInstall) run(ctx context.Context, logf func(string, ...any)) error {
 	if err != nil {
 		return err
 	}
-	return runStreaming(ctx, logf, "npm", "install", "-g", "--prefix", filepath.Dir(dir), n.Package)
+	return runStreaming(ctx, logf, nil, "npm", "install", "-g", "--prefix", filepath.Dir(dir), n.Package)
 }
 
-func runStreaming(ctx context.Context, logf func(string, ...any), name string, args ...string) error {
+func runStreaming(ctx context.Context, logf func(string, ...any), env []string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
 		if line != "" {

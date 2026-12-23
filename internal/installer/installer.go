@@ -63,7 +63,13 @@ var specs = map[string]spec{
 	},
 	"codex": {
 		Binary: "codex",
+		// Remote control needs the complete package the official script
+		// installs; the bare release binary only covers local use.
 		Strategies: []strategy{
+			&scriptInstall{
+				URL: "https://github.com/openai/codex/releases/latest/download/install.sh",
+				Env: []string{"CODEX_NON_INTERACTIVE=1"},
+			},
 			&releaseInstall{
 				Repo:        "openai/codex",
 				InstallName: "codex",
