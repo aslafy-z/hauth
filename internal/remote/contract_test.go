@@ -3,7 +3,7 @@
 // These tests run the real vendor CLIs, without any account, to notice when a
 // release changes a command hauth depends on. They run daily in CI:
 //
-//	go run ./cmd/hauth install claude codex opencode gh
+//	go run ./cmd/hauth install claude codex opencode gh --force
 //	go test -tags contract -run Contract ./internal/remote
 package remote
 
