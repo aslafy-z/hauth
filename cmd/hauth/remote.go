@@ -139,7 +139,12 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 					return errors.New("nothing changed")
 				}
 			}
-			id, err := m.Add(cmd.Context(), s, cmd.OutOrStdout())
+			// An interrupted change starts the previous agent again on its way
+			// out. A second Ctrl-C ends hauth at once.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			context.AfterFunc(ctx, stop)
+			id, err := m.Add(ctx, s, cmd.OutOrStdout())
 			if err != nil {
 				return err
 			}

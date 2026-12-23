@@ -863,3 +863,45 @@ func TestNewFolder(t *testing.T) {
 		}
 	}
 }
+
+// With its container in place, an agent starts without its image: a new hauth
+// may want another one, and the network may be down.
+func TestEnsureContainerSkipsTheImage(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	mkdir(t, home, "web")
+	t.Setenv("PATH", filepath.Join(home, ".local", "bin"))
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Stream = func(context.Context, io.Writer, string, string, ...string) error { return nil }
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "web", Place: PlaceContainer}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.known(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Runner = func(ctx context.Context, name string, args ...string) (string, string, int, error) {
+		if name == "podman" {
+			return s.sum(), "", 0, nil
+		}
+		return f.run(ctx, name, args...)
+	}
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		t.Errorf("podman %v", args)
+		return errors.New("offline")
+	}
+	if err := m.EnsureContainer(ctx, id, io.Discard); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStreamErrorsSayWhy(t *testing.T) {
+	m := New(Config{Home: t.TempDir()})
+	err := m.stream(context.Background(), io.Discard, "", "sh", "-c", "echo 'namespaces \"typo\" not found' >&2; exit 1")
+	if err == nil || !strings.Contains(err.Error(), `namespaces "typo" not found`) {
+		t.Error(err)
+	}
+}

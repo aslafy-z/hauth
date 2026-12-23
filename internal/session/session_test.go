@@ -248,3 +248,40 @@ func TestSessionOSC8URLExtraction(t *testing.T) {
 	}
 	t.Fatalf("OSC 8 URI not extracted; got %v", got)
 }
+
+// A command with a grace period cleans up before it goes, and is killed when it
+// does not go.
+func TestSessionCancelWithGrace(t *testing.T) {
+	for name, c := range map[string]struct {
+		script string
+		cleans bool
+	}{
+		"cleans up": {`trap 'echo done > "$OUT"; exit 1' TERM; echo ready; while :; do sleep 0.02; done`, true},
+		"stuck":     {`trap '' TERM; echo ready; while :; do sleep 0.02; done`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out")
+			m := adapter.Method{ID: "create", Argv: []string{"sh", "-c", c.script}, Env: map[string]string{"OUT": out}, Grace: 400 * time.Millisecond}
+			ready := make(chan struct{})
+			var once sync.Once
+			s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+				OnOutput: func([]byte) { once.Do(func() { close(ready) }) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-ready
+			s.Cancel()
+			select {
+			case <-s.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("still running")
+			}
+			if state, _ := s.State(); state != session.StateCanceled {
+				t.Errorf("state %s", state)
+			}
+			if _, err := os.Stat(out); (err == nil) != c.cleans {
+				t.Errorf("cleaned up: %v", err == nil)
+			}
+		})
+	}
+}

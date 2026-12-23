@@ -486,6 +486,10 @@ func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done
 	a.mu.Lock()
 	if oldID, ok := a.byHarness[slot]; ok {
 		if old := a.sessions[oldID]; old != nil {
+			if state, _ := old.State(); state == session.StateRunning && old.MethodID() == "create" {
+				a.mu.Unlock()
+				return "", errors.New("this agent is still being prepared")
+			}
 			old.Cancel()
 		}
 		delete(a.sessions, oldID)

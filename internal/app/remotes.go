@@ -97,7 +97,7 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 			return "", "", err
 		}
 	}
-	s, err := a.cfg.Remotes.Resolve(want)
+	s, err := a.cfg.Remotes.ResolveChange(want)
 	if err != nil {
 		return "", "", err
 	}
@@ -124,8 +124,8 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute,
-		Argv: []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access, "--repo", s.Repo, "--yes"}}
+	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute, Grace: 20 * time.Second,
+		Argv: []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access, "--repo", s.Repo, "--image", s.Image, "--yes"}}
 	sessionID, err := a.startTool(ctx, s.ID(), m, func(session.State) { a.remotesChanged() })
 	return s.ID(), sessionID, err
 }

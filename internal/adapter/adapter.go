@@ -152,6 +152,9 @@ type Method struct {
 	Detect  func() Detector // fresh detector per session; nil means URL-regex only
 	Input   InputKind
 	Timeout time.Duration
+	// Grace is how long a canceled command gets to clean up after a SIGTERM.
+	// Without it, the command is killed at once.
+	Grace time.Duration
 }
 
 // Adapter is implemented once per harness CLI.

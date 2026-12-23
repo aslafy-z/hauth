@@ -161,3 +161,27 @@ func TestClusters(t *testing.T) {
 		t.Errorf("without an image: %v", got)
 	}
 }
+
+// The page shows neither the image nor the runtime class.
+func TestResolveChangeKeepsWhatThePageOmits(t *testing.T) {
+	m, _, _ := newTest(t)
+	m.cfg.Stream = func(context.Context, io.Writer, string, string, ...string) error { return nil }
+	t.Setenv("HAUTH_SANDBOX_IMAGE", "registry.example/default:1")
+	old := kubeSpecForTest()
+	old.Runtime, old.Kubeconfig, old.Kubectl, old.Name = "gvisor", "/home/me/lab.yaml", "/opt/kubectl", "shop"
+	if _, err := m.Add(context.Background(), old, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.ResolveChange(Spec{Harness: "claude", Place: PlaceKubernetes, Access: AccessAsk, Context: "home", Dir: old.Repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Runtime != old.Runtime || s.Image != old.Image || s.Kubeconfig != old.Kubeconfig || s.Kubectl != old.Kubectl || s.Name != old.Name || s.Access != AccessAsk {
+		t.Errorf("%+v", s)
+	}
+	// Another place starts from its own defaults.
+	s, err = m.ResolveChange(Spec{Harness: "claude", Place: PlaceKubernetes, Access: AccessAsk, Context: "work", Dir: old.Repo})
+	if err != nil || s.Runtime != "" || s.Image != "registry.example/default:1" {
+		t.Errorf("%+v, %v", s, err)
+	}
+}

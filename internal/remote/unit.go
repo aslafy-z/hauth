@@ -116,19 +116,15 @@ func (m *Manager) opencodeEnvPath() string {
 
 // command returns the foreground command of a remote.
 func (m *Manager) command(s Spec) ([]string, error) {
+	bin, err := m.program(s)
+	if err != nil {
+		return nil, err
+	}
 	if s.Place == PlaceKubernetes {
 		return []string{m.cfg.Self, "remote", "watch", s.ID()}, nil
 	}
 	if s.sandboxed() {
-		bin, err := exec.LookPath("podman")
-		if err != nil {
-			return nil, m.Podman()
-		}
 		return []string{bin, "start", "--attach", containerName(s.ID())}, nil
-	}
-	bin, err := m.lookPath(s.Harness)
-	if err != nil {
-		return nil, err
 	}
 	switch s.Harness {
 	case "claude":
@@ -139,6 +135,21 @@ func (m *Manager) command(s Spec) ([]string, error) {
 		return []string{bin, "serve", "--service", "--hostname", "127.0.0.1", "--port", OpencodePort}, nil
 	}
 	return nil, fmt.Errorf("%s has no remote control hauth can supervise", s.Harness)
+}
+
+// program finds what a unit runs, without looking into the project.
+func (m *Manager) program(s Spec) (string, error) {
+	switch {
+	case s.Place == PlaceKubernetes:
+		return m.cfg.Self, nil
+	case s.sandboxed():
+		bin, err := exec.LookPath("podman")
+		if err != nil {
+			return "", m.Podman()
+		}
+		return bin, nil
+	}
+	return m.lookPath(s.Harness)
 }
 
 // hasCommit reports whether dir is the root of a git repository with at

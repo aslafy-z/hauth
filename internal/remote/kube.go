@@ -150,8 +150,10 @@ func publishedImage() string {
 	if !releaseVersion.MatchString(version.Version) {
 		return ""
 	}
-	return "ghcr.io/aslafy-z/hauth-sandbox:" + version.Version
+	return publishedName + ":" + version.Version
 }
+
+const publishedName = "ghcr.io/aslafy-z/hauth-sandbox"
 
 type object = map[string]any
 

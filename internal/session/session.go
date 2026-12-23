@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -296,6 +297,12 @@ func (s *Session) Subscribe() (<-chan []byte, func()) {
 
 func (s *Session) kill() {
 	if s.cmd != nil && s.cmd.Process != nil {
+		if s.method.Grace > 0 {
+			// The terminal stays open: the command may still report.
+			_ = s.cmd.Process.Signal(syscall.SIGTERM)
+			time.AfterFunc(s.method.Grace, func() { _ = s.cmd.Process.Kill() })
+			return
+		}
 		_ = s.cmd.Process.Kill()
 	}
 	if s.ptmx != nil {

@@ -475,7 +475,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	// Everything that takes long or may fail comes before touching the agent
 	// that already runs, if there is one.
-	if _, err := m.command(s); err != nil {
+	if _, err := m.program(s); err != nil {
 		return "", err
 	}
 	if s.sandboxed() {
@@ -572,6 +572,39 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return id, err
+}
+
+// ResolveChange is Resolve for the page, whose form does not show everything:
+// what it leaves empty stays as recorded, so that changing one setting of an
+// agent does not weaken another.
+func (m *Manager) ResolveChange(want Spec) (Spec, error) {
+	s, err := m.Resolve(want)
+	if err != nil {
+		return s, err
+	}
+	old, err := m.known(s.ID())
+	if err != nil {
+		return s, nil
+	}
+	if want.Name == "" {
+		s.Name = old.Name
+	}
+	if old.Place != s.Place {
+		return s, nil
+	}
+	if want.Image == "" && old.Image != "" && !strings.HasPrefix(old.Image, publishedName+":") {
+		s.Image = old.Image
+	}
+	if want.Runtime == "" {
+		s.Runtime = old.Runtime
+	}
+	if want.Kubeconfig == "" {
+		s.Kubeconfig = old.Kubeconfig
+	}
+	if want.Kubectl == "" {
+		s.Kubectl = old.Kubectl
+	}
+	return s, nil
 }
 
 func (m *Manager) known(id string) (Spec, error) {

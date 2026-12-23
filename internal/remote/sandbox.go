@@ -205,17 +205,48 @@ func (m *Manager) runArgs(s Spec, command ...string) []string {
 	return append(append(args, m.toolImage(s)), s.asUser(command)...)
 }
 
+// stream runs a command and copies its output to out. With io.Discard, the
+// last lines go into the error, which is then all anyone sees.
 func (m *Manager) stream(ctx context.Context, out io.Writer, stdin string, name string, args ...string) error {
 	if m.cfg.Stream != nil {
 		return m.cfg.Stream(ctx, out, stdin, name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
+	said := &tail{}
+	if out == io.Discard {
+		out = said
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
+		if last := said.String(); last != "" {
+			return fmt.Errorf("%s: %s (%w)", filepath.Base(name), last, err)
+		}
 		return fmt.Errorf("%s %s: %w", name, args[0], err)
 	}
 	return nil
+}
+
+// tail keeps the end of what is written to it.
+type tail struct{ data []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.data = append(t.data, p...)
+	if extra := len(t.data) - 2048; extra > 0 {
+		t.data = append(t.data[:0], t.data[extra:]...)
+	}
+	return len(p), nil
+}
+
+// String is the last three lines, on one.
+func (t *tail) String() string {
+	var lines []string
+	for line := range strings.Lines(string(t.data)) {
+		if line = strings.TrimSpace(printable(line)); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines[max(0, len(lines)-3):], " ")
 }
 
 // ensureImage builds hauth's image, or downloads the one asked for, when it is
@@ -239,7 +270,10 @@ func (m *Manager) EnsureContainer(ctx context.Context, id string, out io.Writer)
 	if err != nil || !s.sandboxed() {
 		return err
 	}
-	if err := m.ensureImage(ctx, s, out); err != nil && !m.hasContainer(ctx, s) {
+	if m.hasContainer(ctx, s) {
+		return nil
+	}
+	if err := m.ensureImage(ctx, s, out); err != nil {
 		return err
 	}
 	unlock, err := m.lock(ctx)
