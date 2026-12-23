@@ -614,7 +614,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := os.MkdirAll(m.unitDir(), 0o755); err != nil {
 		return "", err
 	}
-	if err := writeFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
+	if err := common.WriteFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
 		return "", err
 	}
 	if _, err := m.systemctl(ctx, "daemon-reload"); err != nil {
@@ -625,6 +625,39 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
 	return id, err
+}
+
+// Refresh writes the units of all remotes again after an update of hauth, or a
+// move of its binary. Those that run take it into account at their next start.
+func (m *Manager) Refresh(ctx context.Context) error {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	specs, err := m.specs()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for id, s := range specs {
+		path := filepath.Join(m.unitDir(), unitName(id))
+		info, err := os.Stat(path)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		unit, err := m.render(s)
+		if err != nil {
+			continue // its CLI is gone: the unit on disk says so when it starts
+		}
+		if old, err := os.ReadFile(path); err == nil && string(old) == unit {
+			continue
+		}
+		errs = append(errs, common.WriteFile(path, []byte(unit), 0o644),
+			os.Chtimes(path, time.Time{}, info.ModTime())) // when its owner last changed it
+	}
+	return errors.Join(errs...)
 }
 
 // NeedsInstall reports whether adding s first installs its CLI on this host.
@@ -641,6 +674,14 @@ func (m *Manager) install(ctx context.Context, harness string, out io.Writer) er
 	run := m.cfg.Install
 	if run == nil {
 		run = installer.Install
+	}
+	unlock, err := m.lockFile(ctx, installLock)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := m.lookPath(harness); err == nil {
+		return nil // another agent's setup just did it
 	}
 	fmt.Fprintf(out, "Installing %s, once.\n", harness)
 	return run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) })
@@ -901,18 +942,5 @@ func (m *Manager) ensureOpencodePassword() error {
 	if err := os.MkdirAll(filepath.Dir(m.opencodeEnvPath()), 0o700); err != nil {
 		return err
 	}
-	return writeFile(m.opencodeEnvPath(), []byte("OPENCODE_PASSWORD="+hex.EncodeToString(b)+"\n"), 0o600)
-}
-
-func writeFile(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".hauth-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, werr := tmp.Write(data)
-	if err := errors.Join(werr, tmp.Chmod(mode), tmp.Close()); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return common.WriteFile(m.opencodeEnvPath(), []byte("OPENCODE_PASSWORD="+hex.EncodeToString(b)+"\n"), 0o600)
 }

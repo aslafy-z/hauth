@@ -649,11 +649,36 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 		go a.pollStatus(ctx)
 		go a.pollRemotes(ctx)
 	}
+	defer a.endSetups()
 	select {
 	case <-ctx.Done():
 		return nil
 	case err := <-errCh:
 		return err
+	}
+}
+
+// endSetups stops the setups that run, and gives them the time to start again
+// the agent they were changing.
+func (a *App) endSetups() {
+	var running []*session.Session
+	a.mu.Lock()
+	for _, s := range a.sessions {
+		if state, _ := s.State(); state == session.StateRunning && s.Method().ID == "create" {
+			running = append(running, s)
+		}
+	}
+	a.mu.Unlock()
+	late := time.After(10 * time.Second)
+	for _, s := range running {
+		s.Cancel()
+	}
+	for _, s := range running {
+		select {
+		case <-s.Done():
+		case <-late:
+			return
+		}
 	}
 }
 

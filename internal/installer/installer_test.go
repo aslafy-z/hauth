@@ -465,3 +465,26 @@ func TestInstalledDoesNotWaitForHungCLI(t *testing.T) {
 		t.Errorf("took %s", took)
 	}
 }
+
+// A download cut short by a power cut or a full disk is installed again.
+func TestInstalledSeesDamage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", t.TempDir())
+	for name, c := range map[string]struct {
+		content string
+		want    bool
+	}{
+		"empty":      {"", false},
+		"cut short":  {"\x7fELF\x02\x01\x01", false},
+		"crashes":    {"#!/bin/sh\nkill -SEGV $$\n", false},
+		"no version": {"#!/bin/sh\nexit 1\n", true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(c.content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := Installed("claude"); got != c.want {
+			t.Errorf("%s: installed = %v", name, got)
+		}
+	}
+}

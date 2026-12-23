@@ -21,6 +21,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/claude"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/installer"
 )
 
@@ -61,7 +62,7 @@ RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90hauth \
 
 func defaultImage() string {
 	sum := sha256.Sum256([]byte(containerfile))
-	return "localhost/hauth-sandbox:" + hex.EncodeToString(sum[:6])
+	return imageName + ":" + hex.EncodeToString(sum[:6])
 }
 
 func containerName(id string) string { return "hauth-" + id }
@@ -152,7 +153,7 @@ func (m *Manager) noteLogin(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return writeFile(path, data, 0o600)
+	return common.WriteFile(path, data, 0o600)
 }
 
 // sandboxLogin reports whether the sandbox home holds a Claude login that
@@ -215,7 +216,7 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--env", "PATH=" + servicePath(home),
 		"--volume", m.sandboxHome() + ":" + home,
 		"--volume", s.Dir + ":" + s.Dir,
-		"--volume", m.cfg.Self + ":/usr/local/bin/hauth:ro",
+		"--volume", m.cfg.Self + ":" + sandboxSelf + ":ro",
 		"--workdir", s.Dir,
 	}
 	if bundle := hostCAs(); bundle != "" {
@@ -384,8 +385,28 @@ func (m *Manager) ensureImage(ctx context.Context, s Spec, out io.Writer) error 
 		return m.stream(ctx, out, "", "podman", "pull", s.Image)
 	}
 	fmt.Fprintln(out, "Building the sandbox image, once. This takes a few minutes.")
-	return m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-")
+	if err := m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-"); err != nil {
+		return err
+	}
+	m.removeOldImages(ctx)
+	return nil
 }
+
+// removeOldImages frees the space of the images earlier versions of hauth
+// built. Podman keeps those that a container still uses.
+func (m *Manager) removeOldImages(ctx context.Context) {
+	out, _, code, err := m.cfg.Runner(ctx, "podman", "images", "--filter", "reference="+imageName, "--format", "{{.Repository}}:{{.Tag}}")
+	if err != nil || code != 0 {
+		return
+	}
+	for name := range strings.FieldsSeq(out) {
+		if strings.HasPrefix(name, imageName+":") && name != defaultImage() {
+			_ = m.stream(ctx, io.Discard, "", "podman", "image", "rm", name)
+		}
+	}
+}
+
+const imageName = "localhost/hauth-sandbox"
 
 // EnsureContainer makes a remote's container match its record: again if
 // something removed it, as `podman system prune` does, or if a change was cut
@@ -412,18 +433,24 @@ func (m *Manager) EnsureContainer(ctx context.Context, id string, out io.Writer)
 	return m.createContainer(ctx, s, out)
 }
 
-const specLabel = "io.hauth.spec"
+const (
+	specLabel   = "io.hauth.spec"
+	sandboxSelf = "/usr/local/bin/hauth"
+)
 
 func (s Spec) sum() string {
 	sum := sha256.Sum256([]byte(s.record()))
 	return hex.EncodeToString(sum[:])
 }
 
-// hasContainer reports whether the container of exactly this remote exists.
+// hasContainer reports whether the container of exactly this remote exists,
+// with the hauth of this host in it: one made for a binary that has moved
+// since cannot start.
 func (m *Manager) hasContainer(ctx context.Context, s Spec) bool {
 	out, _, code, err := m.cfg.Runner(ctx, "podman", "container", "inspect",
-		"--format", `{{index .Config.Labels "`+specLabel+`"}}`, containerName(s.ID()))
-	return err == nil && code == 0 && strings.TrimSpace(out) == s.sum()
+		"--format", `{{index .Config.Labels "`+specLabel+`"}}{{range .Mounts}}{{if eq .Destination "`+sandboxSelf+`"}} {{.Source}}{{end}}{{end}}`,
+		containerName(s.ID()))
+	return err == nil && code == 0 && strings.TrimSpace(out) == s.sum()+" "+m.cfg.Self
 }
 
 // createContainer (re)creates the remote's container. It is kept between
@@ -505,6 +532,18 @@ func claudeArgs(s Spec) []string {
 
 // ensureCLI installs a CLI into the sandbox home on first use.
 func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, ...any)) (string, error) {
+	if installer.Installed(name) {
+		return m.lookPath(name)
+	}
+	// The sandboxes and their sign-ins share this home, and the vendors'
+	// installers do not expect company.
+	wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	unlock, err := m.lockFile(wait, installLock)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if !installer.Installed(name) {
 		if err := installer.Install(ctx, name, logf); err != nil {
 			return "", err
@@ -512,6 +551,8 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 	}
 	return m.lookPath(name)
 }
+
+const installLock = "install.lock"
 
 // Serve is what a container runs: clone the repository if there is none yet,
 // trust the folder, and run the vendor's server until it ends.
