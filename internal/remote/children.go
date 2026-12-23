@@ -109,7 +109,33 @@ func (m *Manager) Child(parent, project string) (Spec, error) {
 	if _, err := m.known(s.ID()); err == nil {
 		return Spec{}, fmt.Errorf("%s already has an agent", s.Name)
 	}
+	if s.sandboxed() && s.Repo == "" && m.runsOnHost(s.Dir) {
+		return Spec{}, fmt.Errorf("this server itself uses files of %s: only the user can start an agent there, on hauth's page", s.Name)
+	}
 	return s, nil
+}
+
+// runsOnHost reports whether the user's own shell or tools read files of a
+// folder, as with a repository of dotfiles: whoever writes there has the host.
+func (m *Manager) runsOnHost(dir string) bool {
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false // a new project
+	}
+	inside := func(path string) bool {
+		real, err := filepath.EvalSymlinks(path)
+		return err == nil && (real == dir || strings.HasPrefix(real, dir+string(filepath.Separator)))
+	}
+	if inside(m.cfg.Self) {
+		return true
+	}
+	for _, pattern := range []string{".*", ".config/*", ".config/systemd/user/*", ".local/bin/*", ".ssh/*", "bin/*"} {
+		found, _ := filepath.Glob(filepath.Join(m.cfg.Home, pattern))
+		if slices.ContainsFunc(found, inside) {
+			return true
+		}
+	}
+	return false
 }
 
 // mayDownload limits where an agent can have hauth download from: that runs on

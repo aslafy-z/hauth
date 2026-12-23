@@ -660,6 +660,12 @@ func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
 		am.Argv = m.runArgs(s, am.Argv...)
 	}
 	am.Env = nil
+	// The CLI comes from the home that sandboxes share, where any of them can
+	// replace it: it does not get to choose where the owner types a password.
+	am.Links = []string{"claude.ai", "claude.com", "anthropic.com"}
+	if am.Site != "" {
+		am.Links = []string{strings.ToLower(am.Site)}
+	}
 	return am, nil
 }
 

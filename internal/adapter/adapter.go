@@ -146,11 +146,12 @@ type Status struct {
 // Method is one way to log a harness in. Methods are ordered; the first is
 // the default. Argv is executed in a pty by internal/session.
 type Method struct {
-	ID      string // "device", "paste_code", "token", "external_auth"
-	CLI     string // whose login it is, as FindMethod returns it
-	Site    string // the server it signs in to, for a Hosted adapter
-	Page    string // what to open first, when the command does not say
-	Title   string // human label for the kiosk
+	ID      string   // "device", "paste_code", "token", "external_auth"
+	CLI     string   // whose login it is, as FindMethod returns it
+	Site    string   // the server it signs in to, for a Hosted adapter
+	Page    string   // what to open first, when the command does not say
+	Title   string   // human label for the kiosk
+	Links   []string // domains its links may lead to; none means any
 	Argv    []string
 	Env     map[string]string // BROWSER shim, TERM, forced-remote hints
 	Cwd     string

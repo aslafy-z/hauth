@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -441,11 +442,27 @@ func (s *Session) feedLine(line string, partial bool) {
 	}
 }
 
+// leadsTo reports whether a link is on one of these domains, over https.
+// Without any, all links are.
+func leadsTo(link string, domains []string) bool {
+	if len(domains) == 0 {
+		return true
+	}
+	u, err := url.Parse(link)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	return slices.ContainsFunc(domains, func(d string) bool {
+		return host == d || strings.HasSuffix(host, "."+d)
+	})
+}
+
 func (s *Session) handleEvent(ev adapter.Event) {
 	s.mu.Lock()
 	switch ev.Kind {
 	case adapter.EventURL:
-		if ev.URL == "" || s.seenURLs[ev.URL] {
+		if ev.URL == "" || s.seenURLs[ev.URL] || !leadsTo(ev.URL, s.method.Links) {
 			s.mu.Unlock()
 			return
 		}
