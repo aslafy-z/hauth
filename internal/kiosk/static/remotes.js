@@ -44,21 +44,42 @@ const waitsForLogin = (r) => needsLogin(r) && (isolated(r) || r.state !== "runni
 // Sessions of agents: which kind each server-side method is.
 const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
 
+// Failed setups that were read on this device, by session, so that they leave
+// the list.
+const READ_KEY = "hauth.read";
+let readHere = []; // for browsers that keep nothing
+const readFailures = () => { try { return [...readHere, ...(JSON.parse(localStorage.getItem(READ_KEY)) || [])]; } catch { return readHere; } };
+function markRead(id) {
+  readHere = [...readHere, id].slice(-20);
+  try { localStorage.setItem(READ_KEY, JSON.stringify([...new Set(readFailures())].slice(-20))); } catch { /* private mode */ }
+}
+
 function seedRemoteSessions() {
   for (const [id, v] of Object.entries(state.remotes.sessions || {})) {
     const s = state.sessions[id];
-    if (!s && v.state === "running") {
+    const tool = TOOL_OF_METHOD[v.method];
+    // One that could not be prepared stays listed until it is read: nothing
+    // else says why it is missing.
+    const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
+    if (!s && (v.state === "running" || failed)) {
       state.sessions[id] = {
-        id: v.id, state: v.state, tool: TOOL_OF_METHOD[v.method], signIn: v.method === "device" ? "GitHub" : "Claude",
+        id: v.id, state: v.state, tool, signIn: v.method === "device" ? "GitHub" : "Claude",
         input: v.method === "paste_code" ? "code" : "none",
         url: v.url, code: v.code, prompt: v.prompt,
       };
     } else if (s && s.id === v.id) {
+      s.tool = tool; // started elsewhere: its first event does not say what it is
       s.url ||= v.url;
       s.code ||= v.code;
       s.prompt ||= v.prompt;
       if (s.state === "running") s.state = v.state;
     }
+  }
+  // A setup that ended leaves the list, unless it is the last word of its
+  // agent, and a failure at that, or is on screen.
+  for (const [id, s] of Object.entries(state.sessions)) {
+    const v = state.remotes.sessions?.[id];
+    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) delete state.sessions[id];
   }
 }
 
@@ -153,7 +174,14 @@ async function allow(agents) {
 function pendingAgents() {
   return Object.entries(state.sessions)
     .filter(([id, s]) => s.tool === "create" && s.state !== "canceled" && !view(id) && !state.remotes.remotes.some((r) => r.id === id))
-    .map(([id, s]) => ({ id, name: s.title || id, failed: s.state === "failed", ready: s.state === "succeeded" }));
+    .map(([id, s]) => ({ id, name: s.title || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", ready: s.state === "succeeded" }));
+}
+
+// parentName is the agent that started this one, if one did.
+function parentName(r) {
+  if (!r.parent) return "";
+  const p = state.remotes.remotes.find((x) => x.id === r.parent);
+  return p ? p.name : "an agent since removed";
 }
 
 function agentRow(id, name, about, [word, tone]) {
@@ -183,6 +211,7 @@ function renderRemotes() {
     // What limits it goes without saying; what does not is worth a word. A
     // broken agent says why.
     let about = r.harness === "claude" ? capital(`${isolated(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
+    if (r.parent) about += `, started by ${parentName(r)}`;
     if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
     remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, status));
   }
@@ -283,6 +312,8 @@ function renderRemoteSheet() {
       ["Sees", capital(sees(r.place))],
       ["Runs in", r.cluster ? `Cluster ${r.cluster}` : r.place === "microvm" ? "Its own virtual machine" : ""],
       ["Asks you", r.access === "full" ? "Never" : "Before sensitive actions"],
+      ["Starts others", r.starts_agents ? "Yes" : ""],
+      ["Started by", parentName(r)],
     ]));
   }
 
@@ -517,7 +548,7 @@ function projectPicker(picked, onChange) {
 }
 
 // settingsFields edits what an agent sees and may do, in req.
-function settingsFields(req, clusters, onChange) {
+function settingsFields(req, clusters, onChange, canParent = true) {
   const box = el("div");
   const { no_container: noContainer, no_microvm: noMicroVM } = state.remotes;
   const places = [
@@ -526,6 +557,12 @@ function settingsFields(req, clusters, onChange) {
   ];
   if (!noMicroVM || req.place === "microvm") places.push(["microvm", "Only its project, better protected", "Inside its own small virtual machine. Experimental.", false]);
   if (clusters.length) places.push(["kubernetes", "Only its project, in a Kubernetes cluster", "Goes on when this server is off. GitHub projects only. Experimental.", false]);
+  const parentBox = check("Can start other agents", "On any of your projects, here or on GitHub. Five at most, no more rights than it has.", req.starts_agents, (on) => { req.starts_agents = on; });
+  const drawParent = () => {
+    parentBox.hidden = req.place !== "container";
+    if (parentBox.hidden) parentBox.querySelector("input").checked = req.starts_agents = false;
+  };
+  drawParent();
   const accessBox = el("div");
   const clusterBox = el("div");
   const drawAccess = () => accessBox.replaceChildren(choice("Does it ask you first?", [
@@ -549,10 +586,24 @@ function settingsFields(req, clusters, onChange) {
     req.place = v;
     // Each place has its own sensible default.
     req.access = isolated(req) ? "full" : "ask";
-    drawAccess(); drawCluster(); onChange();
+    drawAccess(); drawCluster(); drawParent(); onChange();
   }), clusterBox, accessBox);
   drawAccess(); drawCluster();
+  if (canParent) box.append(parentBox);
   return box;
+}
+
+// check is a box to tick, with what it means below.
+function check(title, about, on, onChange) {
+  const l = el("label", "check");
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.checked = !!on;
+  input.addEventListener("change", () => onChange(input.checked));
+  const text = el("span");
+  text.append(el("span", "title", title), el("span", "about", about));
+  l.append(input, text);
+  return l;
 }
 
 // riskBox asks for an explicit yes before an agent gets everything.
@@ -572,21 +623,21 @@ function renderChangeForm(r) {
   state.remote = "new"; // keeps background refreshes from redrawing the form
   sheetName.textContent = r.name;
   sheetBody.textContent = "";
-  const req = { place: r.place || "host", access: r.access || "ask" };
+  const req = { place: r.place || "host", access: r.access || "ask", starts_agents: !!r.starts_agents };
   const form = el("form", "remote-form");
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
   const go = el("button", "btn primary wide", "Save and restart");
   go.type = "submit";
   const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", "It stops what it is doing."));
-  form.append(settingsFields(req, [], draw), foot);
+  form.append(settingsFields(req, [], draw, !r.parent), foot);
   draw();
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     go.disabled = true;
     try {
-      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, place: req.place, access: req.access, trust_folder: true });
+      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
       if (res.session_id) state.sessions[res.id] = { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name };
       state.remote = res.id;
       await refreshRemotes();
@@ -641,7 +692,7 @@ function renderRemoteForm() {
     const summary = el("button", "summary");
     summary.type = "button";
     const text = el("span");
-    text.append(el("span", "title", `Sees ${sees(req.place)}, ${asks(req.access)}`),
+    text.append(el("span", "title", `Sees ${sees(req.place)}, ${asks(req.access)}${req.starts_agents ? ", starts others" : ""}`),
       el("span", "about", n > 1 ? `Same settings for all ${n}` : "What it can do"));
     summary.append(text, el("span", "change", "Change"));
     summary.addEventListener("click", () => { settingsOpen = true; show(); });
@@ -671,7 +722,7 @@ function renderRemoteForm() {
     const failed = [];
     let last = null;
     for (const p of projects) {
-      const body = { harness: "claude", dir: p.repo || p.dir, place: req.place, access: req.access, trust_folder: true };
+      const body = { harness: "claude", dir: p.repo || p.dir, place: req.place, access: req.access, starts_agents: !!req.starts_agents, trust_folder: true };
       if (req.place === "kubernetes") Object.assign(body, { context: req.context, namespace: req.namespace });
       try {
         last = await api("/api/remotes", body);

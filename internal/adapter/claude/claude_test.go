@@ -71,7 +71,7 @@ func TestPrepareRemoteSeedsSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareRemote(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir", nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -102,7 +102,7 @@ func TestPrepareRemoteSeedsSettings(t *testing.T) {
 
 func TestPrepareRemoteCreatesSettings(t *testing.T) {
 	home := t.TempDir()
-	if err := PrepareRemote(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir", nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -119,7 +119,7 @@ func TestPrepareRemoteLeavesCorruptFileAlone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{oops"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := PrepareRemote(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir", nil); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(home, ".claude.json"))

@@ -720,8 +720,8 @@ body.sheet-open .sheet { transform: translateY(0); }
   border-radius: 10px;
 }
 
-.choice .title { display: block; font-weight: 600; }
-.choice .about { display: block; color: var(--muted); font-size: 14px; }
+.choice .title, .check .title { display: block; font-weight: 600; }
+.choice .about, .check .about { display: block; color: var(--muted); font-size: 14px; }
 .choice .radio { width: 18px; height: 18px; margin-top: 2px; border: 1.5px solid var(--muted); border-radius: 50%; }
 .choice[aria-checked="true"] { border-color: var(--brass); }
 .choice[aria-checked="true"] .radio { border: 5.5px solid var(--brass); }
@@ -770,5 +770,6 @@ body.sheet-open .sheet { transform: translateY(0); }
 .summary .about { display: block; color: var(--muted); font-size: 13px; }
 .summary .change { flex: none; color: var(--brass); font-weight: 600; font-size: 15px; }
 
+.check[hidden] { display: none; }
 .check { display: flex; gap: 12px; align-items: flex-start; margin: 4px 0 14px; font-size: 14px; }
 .check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--brass); }

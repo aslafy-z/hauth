@@ -31,6 +31,9 @@ type Spec struct {
 	Image   string // container image; empty for hauth's own
 	Repo    string // cloned into Dir when the folder has no repository yet
 
+	StartsAgents bool   // it may start others; containers only
+	Parent       string // the agent that started this one
+
 	// Kubernetes only.
 	Context   string // kubectl context, never guessed
 	Namespace string
@@ -223,6 +226,7 @@ func (s Spec) record() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Harness=%s\nName=%s\nDir=%s\n", s.Harness, s.Name, s.Dir)
 	for _, kv := range [][2]string{{"URL", s.URL}, {"Place", s.Place}, {"Access", s.Access}, {"Image", s.Image}, {"Repo", s.Repo},
+		{"StartsAgents", map[bool]string{true: "yes"}[s.StartsAgents]}, {"Parent", s.Parent},
 		{"Context", s.Context}, {"Namespace", s.Namespace}, {"Runtime", s.Runtime},
 		{"Kubectl", s.Kubectl}, {"Kubeconfig", s.Kubeconfig}} {
 		if kv[1] != "" {
@@ -268,6 +272,10 @@ func parseSpec(unit string) (Spec, bool) {
 			s.Image = v
 		case "Repo":
 			s.Repo = v
+		case "StartsAgents":
+			s.StartsAgents = v == "yes"
+		case "Parent":
+			s.Parent = v
 		case "Context":
 			s.Context = v
 		case "Namespace":

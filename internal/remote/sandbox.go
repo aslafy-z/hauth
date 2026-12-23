@@ -222,6 +222,10 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--volume", m.cfg.Self + ":/usr/local/bin/hauth:ro",
 		"--workdir", s.Dir,
 	}
+	if s.StartsAgents {
+		// The folder, not the socket: hauth makes a new one when it restarts.
+		args = append(args, "--volume", m.DoorDir(s.ID())+":"+doorMount+":ro")
+	}
 	if s.Place == PlaceMicroVM {
 		mib, cpus := vmSize()
 		args = append(args, "--annotation", "krun.ram_mib="+strconv.Itoa(mib),
@@ -254,6 +258,9 @@ func (s Spec) serveArgs() []string {
 	args := []string{"hauth", "remote", "serve", s.Harness, "--dir", s.Dir, "--name", s.Name, "--access", s.Access}
 	if s.Repo != "" && s.Place == PlaceKubernetes {
 		args = append(args, "--repo", s.Repo)
+	}
+	if s.StartsAgents {
+		args = append(args, "--can-start-agents")
 	}
 	return args
 }
@@ -392,6 +399,11 @@ func (m *Manager) createContainer(ctx context.Context, s Spec, out io.Writer) er
 	if err := os.MkdirAll(m.sandboxHome(), 0o700); err != nil {
 		return err
 	}
+	if s.StartsAgents {
+		if err := os.MkdirAll(m.DoorDir(s.ID()), 0o700); err != nil {
+			return err
+		}
+	}
 	args := append(s.podman("create", "--replace", "--label", specLabel+"="+s.sum(), "--name", containerName(s.ID())), m.containerArgs(s)...)
 	args = append(append(args, s.image()), s.asUser(s.serveArgs())...)
 	return m.stream(ctx, out, "", args[0], args[1:]...)
@@ -489,7 +501,11 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 			return err
 		}
 	}
-	if err := claude.PrepareRemote(m.cfg.Home, s.Dir); err != nil {
+	var tools []string
+	if s.StartsAgents {
+		tools = []string{"/usr/local/bin/hauth", "remote", "ask"}
+	}
+	if err := claude.PrepareRemote(m.cfg.Home, s.Dir, tools); err != nil {
 		return err
 	}
 	if err := m.noteLogin(ctx); err != nil {

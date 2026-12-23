@@ -13,10 +13,12 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/mcp"
 	"github.com/aslafy-z/hauth/internal/remote"
 )
 
@@ -163,6 +165,9 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	add.Flags().StringVar(&spec.Access, "access", remote.AccessAsk, "what it may do: ask (it asks you first) or full (it never asks)")
 	add.Flags().StringVar(&spec.Repo, "repo", "", "repository to clone when the folder is empty")
 	add.Flags().StringVar(&spec.Image, "image", "", "container image to use instead of hauth's own")
+	add.Flags().BoolVar(&spec.StartsAgents, "can-start-agents", false, "let it start others on your projects, with its own rights at most (container only)")
+	add.Flags().StringVar(&spec.Parent, "parent", "", "the agent that asked for this one")
+	_ = add.Flags().MarkHidden("parent")
 	add.Flags().StringVar(&spec.Context, "context", "", "kubernetes only: kubectl context of the cluster")
 	add.Flags().StringVar(&spec.Namespace, "namespace", "", "kubernetes only: existing namespace (default \"default\")")
 	add.Flags().StringVar(&spec.Runtime, "runtime-class", "", "kubernetes only: runtime class, e.g. gvisor or kata")
@@ -222,6 +227,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		newServeCmd(f),
 		newLoginInsideCmd(f),
 		newQuietlyCmd(),
+		newAskCmd(),
 		newWatchCmd(manager),
 		newEnsureCmd(manager),
 		&cobra.Command{
@@ -282,6 +288,7 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&s.Name, "name", "", "name shown on the phone")
 	cmd.Flags().StringVar(&s.Access, "access", remote.AccessAsk, "ask or full")
 	cmd.Flags().StringVar(&s.Repo, "repo", "", "repository to clone into an empty folder")
+	cmd.Flags().BoolVar(&s.StartsAgents, "can-start-agents", false, "offer it hauth's tools")
 	cmd.Flags().BoolVar(&keep, "keep", false, "stay up and try again when the server ends")
 	return cmd
 }
@@ -293,6 +300,34 @@ func newQuietlyCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.MinimumNArgs(1),
 		RunE:   func(_ *cobra.Command, args []string) error { return remote.ServeQuietly(args) },
+	}
+}
+
+func newAskCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "ask",
+		Short:  "Pass an agent's requests to hauth (used inside containers)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return mcp.Bridge(cmd.Context(), os.Stdin, os.Stdout, func(ctx context.Context) (net.Conn, error) {
+				// hauth may be restarting, or not have seen this agent yet.
+				ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				for {
+					var d net.Dialer
+					conn, err := d.DialContext(ctx, "unix", remote.DoorPath)
+					if err == nil {
+						return conn, nil
+					}
+					select {
+					case <-ctx.Done():
+						return nil, err
+					case <-time.After(500 * time.Millisecond):
+					}
+				}
+			})
+		},
 	}
 }
 

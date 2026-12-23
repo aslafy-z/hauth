@@ -67,6 +67,17 @@ All sandboxes of a server share one home directory, so you sign in once for all 
 - `ask`: Claude asks on your phone before each sensitive action.
 - `full`: it never asks. In a sandbox this risks the project, the sandboxes' shared logins and whatever those give access to. On the host it risks everything your user can touch.
 
+### Agents that start others
+
+An agent in a container can be allowed to start others: tick "Can start other agents", or add it with `--can-start-agents`. Then ask it, for example, "start an agent on shop to update its dependencies, and one on blog to fix its feed".
+
+<img src="screenshots/start-others.png" alt="What an agent sees, whether it asks first, and the box that lets it start other agents" width="280" />
+
+- It picks among the projects the page offers you, a `https://github.com/` repository, or a new folder in `~/projects`. A project that already has an agent is refused. Large files (Git LFS) are left out of what is downloaded this way: the agent can fetch them itself.
+- What it starts runs in a container too, asks you first if it does, and cannot start others. It has five at most.
+- Each one shows on the page as "started by" it, and in the Claude app. It can follow and stop those it started, not yours.
+- Claude gives a first task to an agent that never asks only after you have accepted its warning once: open the terminal of a sandboxed agent and run `claude --dangerously-skip-permissions`. Until then, an agent started this way asks you before sensitive actions while it works on that task.
+
 ### In a cluster
 
 ```sh

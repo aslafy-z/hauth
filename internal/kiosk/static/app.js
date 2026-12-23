@@ -518,6 +518,7 @@ function renderFlow(h, s) {
     else sheetBody.append(el("div", "outcome bad", state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");
     done.append(actionBtn("Back", "primary wide", async () => {
+      if (s.tool === "create") markRead(s.id);
       delete state.sessions[h.name];
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
