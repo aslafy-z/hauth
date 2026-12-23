@@ -4,6 +4,7 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -185,6 +186,10 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	}
 	if o := h.owner(); o != "" {
 		add(OK, "access", "through Tailscale, only "+o, "")
+		if h.actsAsUser(ctx) {
+			add(Warn, "tailscale", "this server is on your tailnet as you: its agents could open the hauth page of your other servers",
+				"give this server a tag: https://tailscale.com/kb/1068/tags")
+		}
 	} else if _, err := exec.LookPath("tailscale"); err == nil {
 		add(Warn, "access", "no owner set: behind `tailscale serve`, everyone on your tailnet could use the kiosk", "hauth setup --owner <your Tailscale login>")
 	}
@@ -228,6 +233,17 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		out = append(out, h.login(ctx, ad, used[ad.Name()])...)
 	}
 	return out
+}
+
+// actsAsUser reports whether what leaves this host for the tailnet carries its
+// owner's login. A tagged node has no user.
+func (h *Host) actsAsUser(ctx context.Context) bool {
+	out, err := h.run(ctx, "tailscale", "status", "--json", "--peers=false")
+	if err != nil {
+		return false
+	}
+	var status struct{ Self *struct{ Tags []string } }
+	return json.Unmarshal([]byte(out), &status) == nil && status.Self != nil && len(status.Self.Tags) == 0
 }
 
 // login checks one CLI. Missing or signed-out ones only matter when a

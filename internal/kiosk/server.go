@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,6 +61,7 @@ type Server struct {
 	// page and borrowing its owner's clicks.
 	frameAncestors string
 	localAddrs     func() ([]net.Addr, error)
+	agentSessions  sync.Map // ids of the sessions opened for agents
 	httpSrv        *http.Server
 }
 
@@ -237,10 +239,9 @@ func (s *Server) routes() http.Handler {
 
 // checkOwner admits only the configured owner when requests come through a
 // proxy. `tailscale serve` adds X-Forwarded-For to everything it forwards and
-// replaces any Tailscale-User-Login sent by the client, so the header can be
-// believed; devices without a user, and Funnel visitors, have none. A
-// non-loopback Host without the header is refused as well, which stops DNS
-// rebinding.
+// replaces any Tailscale-User-Login sent by the client. That holds for the
+// names Tailscale serves only: through DNS rebinding, a page of another site
+// can reach the port itself and send any header, but under its own Host.
 //
 // The host's own Tailscale address carries its owner's login too, and
 // sandboxes on the host can reach it, so what comes from there is refused.
@@ -249,34 +250,51 @@ func (s *Server) routes() http.Handler {
 // allowed Host: these requests run commands on the host.
 func (s *Server) checkOwner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.owner == "" {
-			agents := strings.HasPrefix(r.URL.Path, "/api/remotes") && r.Method != http.MethodGet
-			if (s.localOnly || agents) && !s.hostAllowed(hostnameOf(r.Host)) {
-				writeErr(w, http.StatusForbidden, fmt.Errorf("open the kiosk through localhost, or run `hauth setup --owner <Tailscale login>` to use it as %q", hostnameOf(r.Host)))
-				return
+		host, login, forwarded := hostnameOf(r.Host), r.Header.Get("Tailscale-User-Login"), r.Header.Values("X-Forwarded-For")
+		refusal := ""
+		switch {
+		case s.owner == "":
+			if (s.localOnly || s.reachesAgents(r)) && !s.hostAllowed(host) {
+				refusal = fmt.Sprintf("open the kiosk through localhost, or run `hauth setup --owner <Tailscale login>` to use it as %q", host)
 			}
-			next.ServeHTTP(w, r)
-			return
+		case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
+			// The host itself, or an SSH tunnel.
+		case !strings.HasSuffix(host, ".ts.net") && !s.allowedHosts[host]:
+			refusal = fmt.Sprintf("%q is not a Tailscale name of this kiosk", host)
+		case !strings.EqualFold(login, s.owner):
+			refusal = "this kiosk belongs to another user"
+		case len(forwarded) == 0 || s.fromThisHost(forwarded):
+			refusal = "on this host, open the kiosk through localhost"
 		}
-		if s.fromThisHost(r.Header.Values("X-Forwarded-For")) {
-			writeErr(w, http.StatusForbidden, errors.New("on this host, open the kiosk through localhost"))
-			return
-		}
-		direct := r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Tailscale-User-Login") == "" &&
-			isLoopbackHost(hostnameOf(r.Host))
-		if !direct && !strings.EqualFold(r.Header.Get("Tailscale-User-Login"), s.owner) {
-			writeErr(w, http.StatusForbidden, errors.New("this kiosk belongs to another user"))
+		if refusal != "" {
+			writeErr(w, http.StatusForbidden, errors.New(refusal))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
+// reachesAgents reports whether a request starts an agent, enters one, or
+// tells what is on the host.
+func (s *Server) reachesAgents(r *http.Request) bool {
+	if strings.HasPrefix(r.URL.Path, "/api/remotes") {
+		return r.Method != http.MethodGet
+	}
+	if r.URL.Path == "/api/projects" {
+		return true
+	}
+	for _, prefix := range []string{"/ws/sessions/", "/api/sessions/"} {
+		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok {
+			id, _, _ := strings.Cut(rest, "/")
+			_, agents := s.agentSessions.Load(id)
+			return agents
+		}
+	}
+	return false
+}
+
 // fromThisHost reports whether a forwarded request started on this machine.
 func (s *Server) fromThisHost(forwarded []string) bool {
-	if len(forwarded) == 0 {
-		return false
-	}
 	addrs, err := s.localAddrs()
 	if err != nil {
 		return true
@@ -308,7 +326,11 @@ func (s *Server) checkOriginHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", s.frameAncestors)
 		if origin := r.Header.Get("Origin"); origin != "" {
-			if !sameHost(origin, r.Host) && !s.allowedHosts[hostnameOf(origin)] {
+			// tailscale serve can publish what an agent serves over plain http
+			// under the same name as the kiosk.
+			proto := r.Header.Get("X-Forwarded-Proto")
+			downgraded := s.owner != "" && proto != "" && !strings.HasPrefix(origin, proto+"://")
+			if (downgraded || !sameHost(origin, r.Host)) && !s.allowedHosts[hostnameOf(origin)] {
 				writeErr(w, http.StatusForbidden, fmt.Errorf("origin %q does not match host %q", origin, r.Host))
 				return
 			}

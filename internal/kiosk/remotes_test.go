@@ -28,6 +28,12 @@ func TestOwnerCheck(t *testing.T) {
 		{"tagged device or funnel", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.3"}, 403},
 		{"proxied with a loopback Host", "localhost", map[string]string{"X-Forwarded-For": "100.64.0.3"}, 403},
 		{"rebinding", "evil.example", nil, 403},
+		{"rebinding with forged headers", "evil.example", map[string]string{"X-Forwarded-For": "100.64.0.1", "Tailscale-User-Login": "me@example.com"}, 403},
+		{"no address", "box.tail.ts.net", map[string]string{"Tailscale-User-Login": "me@example.com"}, 403},
+		{"same name over http", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.1", "Tailscale-User-Login": "me@example.com",
+			"X-Forwarded-Proto": "https", "Origin": "http://box.tail.ts.net"}, 403},
+		{"the page itself", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.1", "Tailscale-User-Login": "me@example.com",
+			"X-Forwarded-Proto": "https", "Origin": "https://box.tail.ts.net"}, 200},
 		{"sandbox on this host", "box.tail.ts.net", map[string]string{"X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": "me@example.com"}, 403},
 	} {
 		for _, path := range []string{"/", "/api/status", "/api/remotes"} {
@@ -69,6 +75,29 @@ func TestWithoutOwner(t *testing.T) {
 		s.Handler().ServeHTTP(rec, req)
 		if rec.Code != tc.want {
 			t.Errorf("local=%v %s %s%s: %d, want %d", tc.local, tc.method, tc.host, tc.path, rec.Code, tc.want)
+		}
+	}
+}
+
+// A foreign Host may sign in, as in a Coder workspace, but not type into the
+// terminal of an agent.
+func TestAgentSessionsNeedAKnownHost(t *testing.T) {
+	s := newTestServer(t, newStubController())
+	do := func(host, path, body string) int {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Host = host
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if c := do("box.example.com", "/api/sessions/login-1/input", `{"text":"x"}`); c != 200 {
+		t.Errorf("sign-in: %d", c)
+	}
+	s.agentSessions.Store("shell-1", true)
+	for host, want := range map[string]int{"box.example.com": 403, "localhost:43117": 200} {
+		if c := do(host, "/api/sessions/shell-1/input", `{"text":"x"}`); c != want {
+			t.Errorf("%s: %d, want %d", host, c, want)
 		}
 	}
 }

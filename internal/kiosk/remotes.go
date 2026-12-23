@@ -28,6 +28,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
+		s.agentSessions.Store(sessionID, true)
 		writeJSON(w, http.StatusOK, map[string]string{"id": id, "session_id": sessionID})
 	})
 
@@ -53,6 +54,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}
+		s.agentSessions.Store(id, true)
 		writeJSON(w, http.StatusOK, map[string]string{"session_id": id})
 	})
 }

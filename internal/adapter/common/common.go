@@ -23,16 +23,18 @@ type Runner func(ctx context.Context, name string, args ...string) (stdout, stde
 
 // cappedBuffer keeps the first megabytes: the output may come from a place an
 // agent controls.
-type cappedBuffer struct{ bytes.Buffer }
+type cappedBuffer struct{ buf bytes.Buffer }
 
 const maxOutput = 8 << 20
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := maxOutput - b.Len(); room > 0 {
-		b.Buffer.Write(p[:min(room, len(p))])
+	if room := maxOutput - b.buf.Len(); room > 0 {
+		b.buf.Write(p[:min(room, len(p))])
 	}
 	return len(p), nil
 }
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
 
 // ExecRunner is the default Runner backed by os/exec.
 func ExecRunner(ctx context.Context, name string, args ...string) (string, string, int, error) {
