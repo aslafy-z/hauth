@@ -46,6 +46,34 @@ func TestStreamRedactorBoundary(t *testing.T) {
 	}
 }
 
+// Typing is echoed one key at a time, and "s" may begin "sk-...".
+func TestStreamRedactorRelease(t *testing.T) {
+	secret := "sk-ant-" + strings.Repeat("q", 40)
+	for in, want := range map[string]string{
+		"ls\n":                     "ls\n",
+		"cd task-list; big\n":      "cd task-list; big\n",
+		"key " + secret + " end\n": " end\n",
+	} {
+		r := NewStreamRedactor()
+		var out strings.Builder
+		for i := range len(in) {
+			out.Write(r.Write([]byte(in[i : i+1])))
+			out.Write(r.Release())
+			if !strings.Contains(in, secret) && out.String() != in[:i+1] {
+				t.Errorf("after %q the screen shows %q", in[:i+1], out.String())
+			}
+		}
+		out.Write(r.Flush())
+		got := out.String()
+		if !strings.HasSuffix(got, want) || strings.Contains(got, strings.Repeat("q", 20)) {
+			t.Errorf("%q shows as %q", in, got)
+		}
+		if strings.Contains(in, secret) && strings.Count(got, redactedMark) != 1 {
+			t.Errorf("secret not cut once: %q", got)
+		}
+	}
+}
+
 func TestStreamRedactorPassthrough(t *testing.T) {
 	r := NewStreamRedactor()
 	var out strings.Builder

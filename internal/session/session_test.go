@@ -249,6 +249,75 @@ func TestSessionOSC8URLExtraction(t *testing.T) {
 	t.Fatalf("OSC 8 URI not extracted; got %v", got)
 }
 
+// Claude prints a link that ends on a page with a code, and hands the browser
+// one that ends on a port of the machine it runs on. The first works from a
+// phone, whatever their order.
+func TestSessionPrefersLinkThatWorksAnywhere(t *testing.T) {
+	const good = "https://claude.example/authorize?state=1&redirect_uri=https%3A%2F%2Fclaude.example%2Fcode"
+	const local = "https://claude.example/authorize?state=1&redirect_uri=http%3A%2F%2Flocalhost%3A40065%2Fcallback"
+	print, open := "echo 'go to: "+good+"'; sleep 0.1; ", `"$BROWSER" '`+local+"'; sleep 0.1; "
+	for name, c := range map[string]struct{ script, want string }{
+		"printed first": {print + open, good},
+		"browser first": {open + print, good},
+		"only browser":  {open, local},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			last := ""
+			m := adapter.Method{ID: "login", Argv: []string{"sh", "-c", c.script + "sleep 0.2"}}
+			s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+				OnEvent: func(ev adapter.Event) {
+					if ev.Kind == adapter.EventURL {
+						mu.Lock()
+						last = ev.URL
+						mu.Unlock()
+					}
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-s.Done()
+			mu.Lock()
+			defer mu.Unlock()
+			if last != c.want {
+				t.Errorf("last link %q", last)
+			}
+		})
+	}
+}
+
+// What is typed shows at once, also when it could begin a secret.
+func TestSessionEchoesEachKey(t *testing.T) {
+	m := adapter.Method{ID: "shell", Argv: []string{"sh", "-c", "echo ready; cat"}}
+	screen := make(chan string, 64)
+	s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+		OnOutput: func(p []byte) { screen <- string(p) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Cancel(); <-s.Done() }()
+	seen := ""
+	wait := func(want string) {
+		t.Helper()
+		for !strings.HasSuffix(seen, want) {
+			select {
+			case p := <-screen:
+				seen += p
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%q is missing from %q", want, seen)
+			}
+		}
+	}
+	wait("ready\r\n")
+	for _, key := range []string{"l", "s", " ", "g", "h"} {
+		if err := s.Write(key); err != nil {
+			t.Fatal(err)
+		}
+		wait(key)
+	}
+	wait("ls gh")
+}
+
 // A command with a grace period cleans up before it goes, and is killed when it
 // does not go.
 func TestSessionCancelWithGrace(t *testing.T) {

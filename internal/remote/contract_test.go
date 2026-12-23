@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -127,12 +128,17 @@ func TestContractSignInLinks(t *testing.T) {
 			t.Parallel()
 			am, _ := loginMethod(name)
 			am.Argv = append([]string{lookVendor(t, name)}, am.Argv[1:]...)
-			found := make(chan string, 8)
+			found := make(chan string, 1)
+			var mu sync.Mutex
+			last := ""
 			home := t.TempDir()
 			s, err := session.Start(context.Background(), name, am, session.Options{
 				Home: home, StateDir: home,
 				OnEvent: func(ev adapter.Event) {
 					if ev.Kind == adapter.EventURL {
+						mu.Lock()
+						last = ev.URL
+						mu.Unlock()
 						select {
 						case found <- ev.URL:
 						default:
@@ -148,6 +154,13 @@ func TestContractSignInLinks(t *testing.T) {
 			case link := <-found:
 				if !strings.HasPrefix(link, "https://") {
 					t.Errorf("link = %q", link)
+				}
+				// Another one may follow; the page shows the last.
+				time.Sleep(3 * time.Second)
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(last, "localhost") || strings.Contains(last, "127.0.0.1") {
+					t.Errorf("the last link only works on this machine: %q", last)
 				}
 			case <-s.Done():
 				t.Error("the sign-in ended without a link")

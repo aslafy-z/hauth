@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -63,7 +65,9 @@ type Session struct {
 	ptmx *os.File
 	shim *browserShim
 
+	outMu    sync.Mutex // keeps output in order; guards redactor
 	redactor *StreamRedactor
+	release  *time.Timer
 	detector adapter.Detector
 	lineBuf  []byte
 	osc8Buf  []byte
@@ -78,6 +82,7 @@ type Session struct {
 	subs     map[int]chan []byte
 	nextSub  int
 	seenURLs map[string]bool
+	sawURL   bool // one that works in any browser
 	sawOK    bool
 	sawFail  bool
 	canceled bool
@@ -201,9 +206,14 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		_ = cmd.Wait()
 		_ = ptmx.Close()
 		<-readerDone
+		s.outMu.Lock()
+		if s.release != nil {
+			s.release.Stop()
+		}
 		if rest := s.redactor.Flush(); len(rest) > 0 {
 			s.deliver(rest)
 		}
+		s.outMu.Unlock()
 		s.finalize()
 	}()
 	return s, nil
@@ -311,10 +321,27 @@ func (s *Session) kill() {
 }
 
 func (s *Session) consumeOutput(p []byte) {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
 	if out := s.redactor.Write(p); len(out) > 0 {
 		s.deliver(out)
 	}
+	if s.release == nil {
+		s.release = time.AfterFunc(releaseAfter, func() {
+			s.outMu.Lock()
+			defer s.outMu.Unlock()
+			if out := s.redactor.Release(); len(out) > 0 {
+				s.deliver(out)
+			}
+		})
+	} else {
+		s.release.Reset(releaseAfter)
+	}
 }
+
+// releaseAfter is how long output may pause before its held tail shows. A
+// command writes a token at once; a person types slower than this.
+const releaseAfter = 30 * time.Millisecond
 
 func (s *Session) deliver(out []byte) {
 	s.mu.Lock()
@@ -418,6 +445,12 @@ func (s *Session) handleEvent(ev adapter.Event) {
 			return
 		}
 		s.seenURLs[ev.URL] = true
+		if !returnsHere(ev.URL) {
+			s.sawURL = true
+		} else if s.sawURL {
+			s.mu.Unlock()
+			return
+		}
 	case adapter.EventSuccess:
 		s.sawOK = true
 	case adapter.EventFailure:
@@ -442,6 +475,23 @@ func (s *Session) handleEvent(ev adapter.Event) {
 	if cb != nil {
 		cb(ev)
 	}
+}
+
+// returnsHere reports whether a sign-in link ends by sending the browser to a
+// port of this machine. That only works in a browser on it, so such a link
+// never takes the place of another one.
+func returnsHere(link string) bool {
+	u, err := url.Parse(link)
+	if err != nil {
+		return false
+	}
+	back, err := url.Parse(u.Query().Get("redirect_uri"))
+	if err != nil {
+		return false
+	}
+	host := back.Hostname()
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
 }
 
 func (s *Session) finalize() {
