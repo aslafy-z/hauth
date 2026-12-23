@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -903,5 +904,59 @@ func TestStreamErrorsSayWhy(t *testing.T) {
 	err := m.stream(context.Background(), io.Discard, "", "sh", "-c", "echo 'namespaces \"typo\" not found' >&2; exit 1")
 	if err == nil || !strings.Contains(err.Error(), `namespaces "typo" not found`) {
 		t.Error(err)
+	}
+}
+
+func TestSandboxLogin(t *testing.T) {
+	m, _, _ := newTest(t)
+	home := m.sandboxHome()
+	note := loginNotePath(home)
+	for _, dir := range []string{filepath.Join(home, ".claude"), filepath.Dir(note)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if in, _ := m.sandboxLogin(); in {
+		t.Error("signed in without credentials")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	soon := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	for name, c := range map[string]struct {
+		note string
+		in   bool
+		ends time.Time
+	}{
+		"unknown":    {"", true, time.Time{}},
+		"garbage":    {"{", true, time.Time{}},
+		"ends soon":  {`{"ends_at":"` + soon.Format(time.RFC3339) + `"}`, true, soon},
+		"ended":      {`{"ends_at":"2020-01-01T00:00:00Z"}`, false, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)},
+		"signed out": {`{"signed_out":true}`, false, time.Time{}},
+	} {
+		_ = os.Remove(note)
+		if c.note != "" {
+			if err := os.WriteFile(note, []byte(c.note), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if in, ends := m.sandboxLogin(); in != c.in || !ends.Equal(c.ends) {
+			t.Errorf("%s: %v %v", name, in, ends)
+		}
+	}
+	// A sandbox can put anything there: neither followed nor waited for.
+	_ = os.Remove(note)
+	if err := os.Symlink("/dev/zero", note); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ := m.sandboxLogin(); !in {
+		t.Error("link")
+	}
+	_ = os.Remove(note)
+	if err := syscall.Mkfifo(note, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if in, _ := m.sandboxLogin(); !in {
+		t.Error("fifo")
 	}
 }

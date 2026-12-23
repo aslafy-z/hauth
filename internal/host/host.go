@@ -209,7 +209,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		add(OK, "sandboxes", "containers and micro-VMs", "")
 	}
 
-	used := map[string]bool{}
+	used, sandboxWarned := map[string]bool{}, false // one login for all sandboxes
 	for _, r := range remotes {
 		// opencode runs with any provider key, or none.
 		if !r.Sandboxed() {
@@ -217,6 +217,10 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		}
 		if r.State == remote.StateRunning {
 			add(OK, "remote "+r.ID, "running", "")
+			if !r.LoginEndsAt.IsZero() && time.Until(r.LoginEndsAt) < LoginWarning && !sandboxWarned {
+				sandboxWarned = true
+				add(Warn, "sandboxes", "their login ends on "+r.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth remote login "+r.ID)
+			}
 			continue
 		}
 		if r.NeedsLogin {

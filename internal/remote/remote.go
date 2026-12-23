@@ -55,6 +55,8 @@ type Remote struct {
 	Since   time.Time `json:"since,omitzero"`
 	// NeedsLogin is set for a container whose own login is missing.
 	NeedsLogin bool `json:"needs_login,omitempty"`
+	// LoginEndsAt is when the sandboxes' login ends, when known.
+	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
 	// Log holds the server's last lines when it is not running.
 	Log []string `json:"log,omitempty"`
 }
@@ -165,13 +167,17 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		}
 		props[p["Id"]] = p
 	}
+	signedIn, loginEndsAt := m.sandboxLogin()
 	remotes := make([]Remote, 0, len(ids))
 	for _, id := range ids {
 		s := specs[id]
 		p := props[unitName(id)]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !m.signedIn() || p["StatusText"] == statusNeedsLogin,
+			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !signedIn || p["StatusText"] == statusNeedsLogin,
 			State: stateOf(p["ActiveState"], p["SubState"])}
+		if s.sandboxed() && signedIn {
+			r.LoginEndsAt = loginEndsAt
+		}
 		// The unit of a cluster remote is only active once the agent serves.
 		if s.Place == PlaceKubernetes {
 			r.Cluster = s.Context + "/" + s.Namespace

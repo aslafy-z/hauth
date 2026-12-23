@@ -55,7 +55,7 @@ function seedRemoteSessions() {
 function remoteWording(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return "preparing…";
-  if (r.state === "running") return "running";
+  if (r.state === "running") return endsSoon(r) ? `sign in before ${shortDate(r.login_ends_at)}` : "running";
   if (needsLogin(r)) return "needs sign-in";
   return r.state;
 }
@@ -142,6 +142,7 @@ function renderRemoteSheet() {
     add("runs", r.cluster ? `in the cluster ${r.cluster}` :
       sandboxed(r) ? `in a ${PLACE_NAMES[r.place]} that sees only this folder` : "directly on this host");
     add("access", r.access === "full" ? "never asks" : "asks you first");
+    if (endsSoon(r)) add("login ends", shortDate(r.login_ends_at));
     sheetBody.append(kv);
   }
 
@@ -163,7 +164,10 @@ function renderRemoteSheet() {
       if (!confirm("The agents in your sandboxes will have the same access to GitHub as you. For one repository only, use a fine-grained token in the terminal instead: gh auth login --with-token.")) return;
       await remoteSession(r, "github");
     }));
-    if (r.state !== "running" && !signIn) actions.append(actionBtn("Sign in again", "", () => remoteSession(r, "login")));
+    if (!signIn && (r.state !== "running" || endsSoon(r))) {
+      const again = actionBtn("Sign in again", endsSoon(r) ? "primary" : "", () => remoteSession(r, "login"));
+      if (endsSoon(r)) actions.prepend(again); else actions.append(again);
+    }
   }
   actions.append(actionBtn("Restart", "", async () => {
     await api(`/api/remotes/${r.id}/restart`);

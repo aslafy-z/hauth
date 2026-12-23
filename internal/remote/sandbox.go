@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -121,10 +123,64 @@ func vmSize() (mib, cpus int) {
 	return mib, min(runtime.NumCPU(), 16)
 }
 
-// signedIn reports whether the sandbox home holds a Claude login.
-func (m *Manager) signedIn() bool {
-	_, err := os.Lstat(filepath.Join(m.sandboxHome(), ".claude", ".credentials.json"))
-	return err == nil
+// loginNote is what a sandbox tells the host about its Claude login. Only the
+// vendor's CLI in there knows when the login ends.
+type loginNote struct {
+	SignedOut bool      `json:"signed_out,omitempty"`
+	EndsAt    time.Time `json:"ends_at,omitzero"`
+}
+
+func loginNotePath(home string) string {
+	return filepath.Join(home, ".local", "share", "hauth", "claude-login.json")
+}
+
+// noteLogin records the login's state from inside a sandbox.
+func (m *Manager) noteLogin(ctx context.Context) error {
+	ad, ok := adapter.Get("claude")
+	if !ok {
+		return nil
+	}
+	st, err := ad.Probe(ctx, true)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(loginNote{SignedOut: st.Valid == adapter.ValidityInvalid, EndsAt: st.LoginEndsAt})
+	if err != nil {
+		return err
+	}
+	path := loginNotePath(m.cfg.Home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFile(path, data, 0o600)
+}
+
+// sandboxLogin reports whether the sandbox home holds a Claude login that
+// still works, and when it ends if known.
+func (m *Manager) sandboxLogin() (signedIn bool, endsAt time.Time) {
+	home := m.sandboxHome()
+	if _, err := os.Lstat(filepath.Join(home, ".claude", ".credentials.json")); err != nil {
+		return false, time.Time{}
+	}
+	var note loginNote
+	if data, err := readSmall(loginNotePath(home)); err != nil || json.Unmarshal(data, &note) != nil {
+		return true, time.Time{}
+	}
+	expired := !note.EndsAt.IsZero() && time.Now().After(note.EndsAt)
+	return !note.SignedOut && !expired, note.EndsAt
+}
+
+// readSmall reads a file that a sandbox may have replaced by anything.
+func readSmall(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return io.ReadAll(io.LimitReader(f, 4<<10))
 }
 
 // containerArgs are the podman flags shared by the long-lived container and
@@ -408,6 +464,9 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
 		return err
 	}
+	if err := m.noteLogin(ctx); err != nil {
+		logf("login end date: %v", err)
+	}
 	if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
 		defer func() { _ = os.Remove(servingFile) }()
 	}
@@ -426,6 +485,11 @@ func (m *Manager) ServeLogin(ctx context.Context, name string, logf func(string,
 	}
 	if err := runAsInit(bin, am.Argv); err != nil {
 		return err
+	}
+	if name == "claude" {
+		if err := m.noteLogin(ctx); err != nil {
+			logf("login end date: %v", err)
+		}
 	}
 	if name == "gh" {
 		// Lets git push and pull with the same login.
