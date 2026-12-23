@@ -234,7 +234,7 @@ function choice(label, options, value, onChange) {
 // also takes an address or a folder. onPick gets {name, dir} or {name, repo}.
 function projectPicker(onPick) {
   const box = el("div", "picker");
-  const search = textInput("project-search", "Search or paste an address");
+  const search = textInput("project-search", "Search, new name, path or address");
   search.type = "search";
   search.setAttribute("aria-label", "Search projects");
   const list = el("div", "list");
@@ -262,8 +262,6 @@ function projectPicker(onPick) {
     const match = (p) => words.every((w) => p.name.toLowerCase().includes(w));
     if (/^https:\/\/\S+\/\S+/.test(text)) {
       list.append(row({ name: text.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo: text }, "clone this repository"));
-    } else if (/^(~|\/)/.test(text)) {
-      list.append(row({ name: text, dir: text }, "use this folder"));
     }
     if (!data) { note.textContent = "Looking for your projects…"; return; }
     const busy = (p) => state.remotes.remotes.some((x) => x.harness === "claude" && x.dir === p.dir);
@@ -272,8 +270,15 @@ function projectPicker(onPick) {
     for (const p of here.filter((p) => !busy(p))) list.append(row(p, "on this host"));
     for (const p of github) list.append(row(p, p.private ? "GitHub · private" : "GitHub"));
     for (const p of here.filter(busy)) list.append(row(p, "has an agent"));
+    // A plain name becomes a folder of ~/projects; a path is taken as it is.
+    if (text && !/:\/\//.test(text)) {
+      const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
+      if (!data.folders.some((p) => p.dir === dir || `~/${p.name}` === dir)) {
+        list.append(row({ name: dir, dir, typed: true }, "this folder, created if missing"));
+      }
+    }
     note.textContent = data.error || (list.childElementCount ? "" :
-      text ? "Nothing by that name. Paste the repository's https:// address." : "No repository in your home directory yet.");
+      text ? "" : "No project here yet. Type a name to create one.");
     if (data.sign_in && !text) {
       const b = el("button", "row add");
       b.type = "button";
@@ -345,7 +350,7 @@ function renderRemoteForm() {
     } else if (req.harness === "claude") {
       const chosen = el("div", "chosen");
       const name = el("span", "name", project.name);
-      name.append(el("span", "account", project.dir || project.repo.replace(/^https:\/\/|\.git$/g, "")));
+      name.append(el("span", "account", project.typed ? "created if missing" : project.dir || project.repo.replace(/^https:\/\/|\.git$/g, "")));
       const change = el("button", "btn", "Change");
       change.type = "button";
       change.addEventListener("click", () => { project = null; show(); });

@@ -339,7 +339,39 @@ func parseRepo(repo string) (*url.URL, error) {
 	return u, nil
 }
 
-// projectDir accepts a real folder below the home directory. The home
+// resolveNew follows the symlinks of a path whose last parts may not exist
+// yet.
+func resolveNew(dir string) (string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return real, err
+	}
+	name := filepath.Base(dir)
+	if _, err := os.Lstat(dir); err == nil {
+		return "", fmt.Errorf("%s is a broken link", dir)
+	}
+	if strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("%s would be a hidden folder", dir)
+	}
+	parent, err := resolveNew(filepath.Dir(dir))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, name), nil
+}
+
+// makeDir creates a project folder that does not exist yet.
+func makeDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
+		return fmt.Errorf("%s changed while it was being prepared", dir)
+	}
+	return nil
+}
+
+// projectDir accepts a folder, existing or to be created, below the home directory. The home
 // directory itself is refused because trusting it would trust everything in
 // it, and dot folders because they hold credentials.
 func (m *Manager) projectDir(dir string) (string, error) {
@@ -351,11 +383,11 @@ func (m *Manager) projectDir(dir string) (string, error) {
 	} else if !filepath.IsAbs(dir) {
 		dir = filepath.Join(m.cfg.Home, dir)
 	}
-	real, err := filepath.EvalSymlinks(dir)
+	real, err := resolveNew(filepath.Clean(dir))
 	if err != nil {
-		return "", fmt.Errorf("folder %s does not exist", dir)
+		return "", err
 	}
-	if info, err := os.Stat(real); err != nil || !info.IsDir() {
+	if info, err := os.Stat(real); err == nil && !info.IsDir() {
 		return "", fmt.Errorf("%s is not a folder", dir)
 	}
 	home, err := filepath.EvalSymlinks(m.cfg.Home)
@@ -399,6 +431,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 	}
 	if s.Place == PlaceMicroVM {
 		if err := m.MicroVM(); err != nil {
+			return "", err
+		}
+	}
+	if s.perProject() && s.Place != PlaceKubernetes {
+		if err := makeDir(s.Dir); err != nil {
 			return "", err
 		}
 	}

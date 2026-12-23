@@ -176,7 +176,6 @@ func TestResolveRefusesUnsafeRequests(t *testing.T) {
 		"parent":          {Harness: "claude", Dir: "../"},
 		"symlink outside": {Harness: "claude", Dir: "link"},
 		"hidden":          {Harness: "claude", Dir: ".ssh"},
-		"missing":         {Harness: "claude", Dir: "nope"},
 		"inside a repo":   {Harness: "claude", Dir: "repo/pkg"},
 		"newline folder":  {Harness: "claude", Dir: newline},
 		"newline name":    {Harness: "claude", Dir: "ok", Name: "a\n[Service]"},
@@ -572,5 +571,32 @@ func TestEndTool(t *testing.T) {
 	_ = m.EndTool(context.Background(), adapter.Method{Argv: []string{"podman", "exec", containerName(s.ID()), "bash"}})
 	if len(calls) != 0 {
 		t.Errorf("calls = %q", calls)
+	}
+}
+
+func TestNewFolder(t *testing.T) {
+	m, _, home := newTest(t)
+	want := filepath.Join(home, "projects", "idea", "app")
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: "~/projects/idea/app"})
+	if err != nil || s.Dir != want {
+		t.Fatalf("Resolve = %+v, %v", s, err)
+	}
+	if _, err := os.Stat(want); err == nil {
+		t.Error("asking created the folder")
+	}
+	if err := makeDir(s.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(home, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nowhere", filepath.Join(home, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, home, "repo", ".git")
+	for _, dir := range []string{"~/out/new", "~/broken", "~/broken/new", "/srv/new", "~/.ssh/new", "~/a/.b", "~/repo/new", "~/../x"} {
+		if s, err := m.Resolve(Spec{Harness: "claude", Dir: dir}); err == nil {
+			t.Errorf("%s accepted as %s", dir, s.Dir)
+		}
 	}
 }

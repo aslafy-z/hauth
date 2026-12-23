@@ -34,8 +34,8 @@ const (
 // ErrNoGitHub means there is no GitHub login on this host to list with.
 var ErrNoGitHub = errors.New("not signed in to GitHub on this host")
 
-// Folders lists the git repositories a few levels below the home directory,
-// last used first.
+// Folders lists the git repositories a few levels below the home directory
+// and the plain folders of ~/projects, last used first.
 func (m *Manager) Folders() []Project {
 	var out []Project
 	_ = filepath.WalkDir(m.cfg.Home, func(path string, d fs.DirEntry, err error) error {
@@ -59,6 +59,10 @@ func (m *Manager) Folders() []Project {
 			}
 			return fs.SkipDir
 		}
+		if filepath.Dir(rel) == "projects" && !hasRepository(path) {
+			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path)})
+			return fs.SkipDir
+		}
 		if strings.Count(rel, string(filepath.Separator)) >= projectDepth-1 {
 			return fs.SkipDir
 		}
@@ -68,13 +72,23 @@ func (m *Manager) Folders() []Project {
 	return out
 }
 
-// lastUsed is when git last wrote its index or changed branch.
+// hasRepository reports whether a folder groups repositories.
+func hasRepository(dir string) bool {
+	found, _ := filepath.Glob(filepath.Join(dir, "*", ".git"))
+	return len(found) > 0
+}
+
+// lastUsed is when git last wrote its index or changed branch, or when a
+// plain folder last changed.
 func lastUsed(dir string) time.Time {
 	var last time.Time
 	for _, f := range []string{".git", ".git/index", ".git/HEAD"} {
 		if info, err := os.Lstat(filepath.Join(dir, f)); err == nil && info.ModTime().After(last) {
 			last = info.ModTime()
 		}
+	}
+	if info, err := os.Lstat(dir); err == nil && last.IsZero() {
+		last = info.ModTime()
 	}
 	return last
 }
@@ -188,7 +202,7 @@ func (m *Manager) cloneDir(repo, dir string) (string, error) {
 		if err == nil && len(entries) > 0 && originOf(dir) != repoKey(repo) {
 			continue // another project has that name
 		}
-		return dir, os.MkdirAll(dir, 0o755)
+		return dir, nil
 	}
 	return "", fmt.Errorf("~/projects already has other folders named %s", strings.Join(names, " and "))
 }
