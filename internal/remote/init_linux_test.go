@@ -1,0 +1,60 @@
+package remote
+
+import (
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The helper process stands in for hauth as a container's first process.
+func TestMain(m *testing.M) {
+	if script := os.Getenv("HAUTH_TEST_INIT"); script != "" {
+		if err := runAsInit("/bin/sh", []string{"sh", "-c", script}, true); err != nil {
+			os.Stdout.WriteString(err.Error())
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestRunAsInit(t *testing.T) {
+	helper := func(script string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), "HAUTH_TEST_INIT="+script)
+		return cmd
+	}
+	if out, err := helper("exit 0").CombinedOutput(); err != nil {
+		t.Errorf("success: %v %s", err, out)
+	}
+	if out, err := helper("exit 7").CombinedOutput(); err == nil || !strings.Contains(string(out), "exited with 7") {
+		t.Errorf("failure: %v %s", err, out)
+	}
+
+	cmd := helper("trap 'exit 0' TERM; echo ready; while :; do sleep 0.05; done")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Read(make([]byte, 16)); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("stop: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Error("the stop signal was not passed on")
+	}
+}

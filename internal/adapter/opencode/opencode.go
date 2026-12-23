@@ -44,7 +44,7 @@ func (o *opencodeAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:    "paste",
-			Title: "Interactive provider login",
+			Title: "Sign in to a model provider",
 			Argv:  []string{"opencode", "auth", "login"},
 			// The picker UI varies per provider; explicit rules cover the
 			// ChatGPT device flow ("Go to: <url>" / "Enter code: <code>"),

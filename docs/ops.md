@@ -1,5 +1,7 @@
 # Operations runbook
 
+Running agents on your own server is covered in [server.md](server.md); this page is about workspaces and the store.
+
 ## Deploying with Coder
 
 Use one of the templates in [deploy/](../deploy) (walkthrough in [coder.md](coder.md)). The moving parts:
@@ -24,10 +26,12 @@ Release binaries land in `~/.local/bin` (add it to PATH); official install scrip
 |---|---|---|
 | gh | latest GitHub release binary | `github.com/cli/cli` (`gh_<v>_linux_<arch>.tar.gz`, `gh_<v>_macOS_<arch>.zip`) |
 | claude | official install script | `https://claude.ai/install.sh` (installs to `~/.local/bin/claude`); npm `@anthropic-ai/claude-code` as fallback when bash is missing |
-| codex | latest GitHub release binary | `github.com/openai/codex` (`codex-<triple>.tar.gz`, musl builds on Linux) |
+| codex | official install script, from its GitHub release | `github.com/openai/codex` (`install.sh`); the bare release binary as fallback, which signs in but cannot do remote control |
 | opencode | latest GitHub release binary | `github.com/anomalyco/opencode` (`opencode-<os>-<arch>.tar.gz`/`.zip`); official script `https://opencode.ai/install` as fallback (installs to `~/.opencode/bin`) |
 | agy | official install script | `https://antigravity.google/cli/install.sh` (installs to `~/.local/bin/agy`) |
 | copilot | npm package | `@github/copilot` (npm is the only documented install channel); install-only, hauth does not manage its credentials |
+
+A CLI too old for the sign-in commands hauth runs (Claude Code before 2.1.126, Antigravity before 1.6) counts as not installed: `hauth install`, or the page's Install button, puts a current one in `~/.local/bin`.
 
 Install scripts are fetched by hauth itself and run with `bash`; `curl` is not required. `GITHUB_TOKEN`, when set, is used for GitHub API rate limits.
 
@@ -69,6 +73,15 @@ jq . ~/.local/share/hauth/store/<user>/<harness>/manifest.json
 ```
 
 The manifest lists file paths, hashes, and which files are identity files. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
+
+## Changes in the vendors' CLIs
+
+The `Vendor CLIs` workflow installs the latest releases every day and checks, without an account, that they still take the commands hauth runs and print the links it reads. When it fails, run the same thing locally:
+
+```sh
+hauth install claude codex opencode gh --force
+go test -tags contract -run Contract ./internal/remote
+```
 
 ## Metrics
 

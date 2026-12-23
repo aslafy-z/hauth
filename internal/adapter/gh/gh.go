@@ -41,7 +41,7 @@ func (g *ghAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:    "device",
-			Title: "Device flow",
+			Title: "Sign in with your browser",
 			Argv: []string{
 				"gh", "auth", "login",
 				"--hostname", "github.com",
@@ -59,6 +59,9 @@ func (g *ghAdapter) Methods() []adapter.Method {
 					// helper before starting the flow; accept the default
 					// Yes, which a workspace wants anyway.
 					adapter.Rule{Pattern: regexp.MustCompile(`Authenticate Git with your GitHub credentials`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
+					// Since 2.108 gh asks the same as a list, whose first and
+					// recommended entry is that Yes.
+					adapter.Rule{Pattern: regexp.MustCompile(`> Set up gh as your Git credential helper`), Kind: adapter.EventPrompt, Once: true, Respond: "\r"},
 					adapter.Rule{Pattern: regexp.MustCompile(`(?P<url>https://github\.com/login/device[^\s"']*)`), Kind: adapter.EventURL, Once: true},
 					adapter.Rule{Pattern: regexp.MustCompile(`Logged in as \S+`), Kind: adapter.EventSuccess, Once: true},
 					adapter.Rule{Pattern: regexp.MustCompile(`authorization request was denied|Authentication failed`), Kind: adapter.EventFailure, Once: true},
@@ -69,7 +72,7 @@ func (g *ghAdapter) Methods() []adapter.Method {
 		},
 		{
 			ID:      "token",
-			Title:   "Paste a personal access token",
+			Title:   "Use a personal access token",
 			Argv:    []string{"gh", "auth", "login", "--hostname", "github.com", "--with-token"},
 			Input:   adapter.InputToken,
 			Timeout: 5 * time.Minute,

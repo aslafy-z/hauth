@@ -2,10 +2,10 @@
 
 <h1>hauth</h1>
 
-<p><strong>Log your AI coding CLIs in once. Every workspace stays authenticated.</strong></p>
+<p><strong>Your coding agents on your own server, driven from your phone.</strong></p>
 
-<p>Browser-free logins for <code>gh</code>, <code>claude</code>, <code>codex</code>, <code>opencode</code>, and <code>agy</code>,
-brokered through a phone-friendly loopback kiosk, synced to a per-user credential store.</p>
+<p>Runs the official remote control of Claude Code, Codex and opencode, in a sandbox or not,<br />
+and signs their CLIs in without a browser. One binary, no database.</p>
 
 <p>
   <a href="https://github.com/aslafy-z/hauth/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/aslafy-z/hauth/actions/workflows/ci.yml/badge.svg" /></a>
@@ -17,25 +17,44 @@ brokered through a phone-friendly loopback kiosk, synced to a per-user credentia
 
 </div>
 
-- 🔐 **One login, every workspace.** Credentials land in a per-user file store and are restored into each workspace at start.
-- 📱 **Phone-friendly kiosk.** URLs and one-time codes surface in a tap-to-copy loopback UI, fronted by your platform (Coder app, SSH tunnel, Tailscale).
-- 🙅 **Do-no-harm detection.** Tokens injected by the platform or logins done by hand show as "managed externally" and are never touched, stored, or revoked.
-- 🔁 **Rotation-aware sync.** Rotating token caches get a single lease-holding writer; stable ones sync last-writer-wins. No silent clobbering.
-- 🖥️ **UI optional.** `hauth login <harness>` does every flow from a plain terminal.
+- 🛰️ **Agents that stay up.** hauth supervises the vendors' own remote control servers: started at boot, restarted when they end, reachable from the Claude and ChatGPT apps.
+- 📦 **Sandboxed if you want.** Each agent runs on the host, in a rootless container, in a micro-VM, or in your Kubernetes cluster, and either asks you first or never asks.
+- 📱 **One page on your phone.** Pick a project, start an agent, sign in, open a terminal.
+- 🔐 **Logins without a browser.** For `gh`, `claude`, `codex`, `opencode` and `agy`; in cloud workspaces they follow you from one to the next.
+- 🙅 **Hands off what is not its own.** Tokens set by the platform or logins done by hand show as "managed externally" and are never touched, stored, or revoked.
+
+<p align="center">
+  <img src="docs/screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="70%" />
+</p>
+
+## On a server
+
+On a fresh Debian, Ubuntu, Fedora or Arch server, as root or from [cloud-init](deploy/cloud-init.yaml):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sudo sh -s -- --as agent --podman --owner you@example.com
+```
+
+Then open the page through SSH (`ssh -L 43117:127.0.0.1:43117 agent@server`) or `tailscale serve --bg 43117`, and tap "New agent". The full guide, with what each kind of sandbox protects, is in [docs/server.md](docs/server.md).
 
 > [!WARNING]
 > This project is highly vibe coded. Review it before trusting it with
 > anything you care about.
 >
-> The kiosk UI has no authentication of its own: it binds loopback only and
-> securing access to it is on you (owner-only Coder app, SSH tunnel,
-> Tailscale, or similar). Anything that can reach the port can drive logins.
+> The page has no password of its own: it binds loopback only and securing
+> access to it is on you (SSH tunnel, Tailscale with `--owner`, owner-only
+> Coder app). Whoever opens it can drive logins and, on a server, run
+> commands.
 >
 > Early v0. Interfaces and CLI flags may change between minor versions. The
 > login detectors ship with synthetic transcript fixtures; recording real CLI
 > transcripts is tracked in [docs/flows.md](docs/flows.md).
 
-## The kiosk
+## In a cloud workspace
+
+The rest of this page is about the other use of hauth: signing in to the CLIs once and staying signed in across the workspaces of a platform such as Coder.
+
+### The kiosk
 
 <p align="center">
   <img src="docs/screenshots/overview.png" alt="Glanceable status list" width="58%" />
@@ -81,6 +100,12 @@ Core concepts:
 
 ## Install
 
+On Linux, without root, into `~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
+```
+
 Binaries for linux and darwin (amd64, arm64) are on [GitHub Releases](https://github.com/aslafy-z/hauth/releases):
 
 ```sh
@@ -113,7 +138,7 @@ Open the kiosk through your platform's front door:
 
 - Coder: the `Agent Auth` app from one of the [Coder templates](deploy), shared with the workspace owner only.
 - SSH: `ssh -L 43117:127.0.0.1:43117 <workspace>` then browse to `http://127.0.0.1:43117`.
-- Tailscale: `tailscale serve 43117`.
+- Tailscale: `hauth agent --owner <your Tailscale login>`, then `tailscale serve --bg 43117`.
 
 Or skip the UI entirely and log in from a terminal:
 
@@ -171,7 +196,7 @@ To add hauth to an existing template instead, see [docs/coder.md](docs/coder.md)
 
 ## Security model
 
-The kiosk binds loopback only and has no authentication of its own; whatever fronts it (Coder app, SSH tunnel, Tailscale) is responsible for access control. Browser requests are held to a same-origin policy (`Origin` must match `Host`; `HAUTH_ALLOWED_ORIGINS` can add cross-host fronts). Credential files are written `0600`, store entries are `0600` in `0700` directories, and session output is redacted before it reaches logs or the UI event stream. Details and non-goals: [docs/threat-model.md](docs/threat-model.md).
+The kiosk binds loopback only and has no authentication of its own; whatever fronts it (Coder app, SSH tunnel, Tailscale) is responsible for access control; behind `tailscale serve`, `--owner` admits one login only. Browser requests are held to a same-origin policy (`Origin` must match `Host`, port included; `HAUTH_ALLOWED_ORIGINS` can add cross-host fronts). Credential files are written `0600`, store entries are `0600` in `0700` directories, and session output is redacted before it reaches logs or the UI event stream. Details and non-goals: [docs/threat-model.md](docs/threat-model.md).
 
 ## Contributing
 

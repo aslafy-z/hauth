@@ -7,11 +7,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -62,7 +65,9 @@ type Session struct {
 	ptmx *os.File
 	shim *browserShim
 
+	outMu    sync.Mutex // keeps output in order; guards redactor
 	redactor *StreamRedactor
+	release  *time.Timer
 	detector adapter.Detector
 	lineBuf  []byte
 	osc8Buf  []byte
@@ -77,6 +82,7 @@ type Session struct {
 	subs     map[int]chan []byte
 	nextSub  int
 	seenURLs map[string]bool
+	sawURL   bool // one that works in any browser
 	sawOK    bool
 	sawFail  bool
 	canceled bool
@@ -105,18 +111,6 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 	}
 	if opts.StateDir == "" {
 		opts.StateDir = source.StateDir()
-	}
-
-	if m.Prepare != nil {
-		cwd := m.Cwd
-		if cwd == "" {
-			if wd, err := os.Getwd(); err == nil {
-				cwd = wd
-			}
-		}
-		if err := m.Prepare(opts.Home, cwd); err != nil {
-			return nil, err
-		}
 	}
 
 	var det adapter.Detector
@@ -212,9 +206,14 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		_ = cmd.Wait()
 		_ = ptmx.Close()
 		<-readerDone
+		s.outMu.Lock()
+		if s.release != nil {
+			s.release.Stop()
+		}
 		if rest := s.redactor.Flush(); len(rest) > 0 {
 			s.deliver(rest)
 		}
+		s.outMu.Unlock()
 		s.finalize()
 	}()
 	return s, nil
@@ -308,6 +307,12 @@ func (s *Session) Subscribe() (<-chan []byte, func()) {
 
 func (s *Session) kill() {
 	if s.cmd != nil && s.cmd.Process != nil {
+		if s.method.Grace > 0 {
+			// The terminal stays open: the command may still report.
+			_ = s.cmd.Process.Signal(syscall.SIGTERM)
+			time.AfterFunc(s.method.Grace, func() { _ = s.cmd.Process.Kill() })
+			return
+		}
 		_ = s.cmd.Process.Kill()
 	}
 	if s.ptmx != nil {
@@ -316,10 +321,27 @@ func (s *Session) kill() {
 }
 
 func (s *Session) consumeOutput(p []byte) {
+	s.outMu.Lock()
+	defer s.outMu.Unlock()
 	if out := s.redactor.Write(p); len(out) > 0 {
 		s.deliver(out)
 	}
+	if s.release == nil {
+		s.release = time.AfterFunc(releaseAfter, func() {
+			s.outMu.Lock()
+			defer s.outMu.Unlock()
+			if out := s.redactor.Release(); len(out) > 0 {
+				s.deliver(out)
+			}
+		})
+	} else {
+		s.release.Reset(releaseAfter)
+	}
 }
+
+// releaseAfter is how long output may pause before its held tail shows. A
+// command writes a token at once; a person types slower than this.
+const releaseAfter = 30 * time.Millisecond
 
 func (s *Session) deliver(out []byte) {
 	s.mu.Lock()
@@ -423,15 +445,14 @@ func (s *Session) handleEvent(ev adapter.Event) {
 			return
 		}
 		s.seenURLs[ev.URL] = true
-	case adapter.EventSuccess:
-		firstOK := !s.sawOK
-		s.sawOK = true
-		if firstOK && s.method.EndOnSuccess {
-			// REPL-style CLIs (claude, agy) stay open after a successful
-			// login; end the session for them after a short grace so file
-			// writes settle and the user sees the success output.
-			time.AfterFunc(5*time.Second, s.Cancel)
+		if !returnsHere(ev.URL) {
+			s.sawURL = true
+		} else if s.sawURL {
+			s.mu.Unlock()
+			return
 		}
+	case adapter.EventSuccess:
+		s.sawOK = true
 	case adapter.EventFailure:
 		s.sawFail = true
 	}
@@ -456,6 +477,23 @@ func (s *Session) handleEvent(ev adapter.Event) {
 	}
 }
 
+// returnsHere reports whether a sign-in link ends by sending the browser to a
+// port of this machine. That only works in a browser on it, so such a link
+// never takes the place of another one.
+func returnsHere(link string) bool {
+	u, err := url.Parse(link)
+	if err != nil {
+		return false
+	}
+	back, err := url.Parse(u.Query().Get("redirect_uri"))
+	if err != nil {
+		return false
+	}
+	host := back.Hostname()
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
 func (s *Session) finalize() {
 	s.mu.Lock()
 	if s.timer != nil {
@@ -467,9 +505,8 @@ func (s *Session) finalize() {
 	}
 	s.exitCode = exit
 	switch {
-	// A detected success outlives cancel and timeout: REPL-style CLIs
-	// keep running after logging in, and ending them must not demote a
-	// login that already happened.
+	// A detected success outlives cancel and timeout: ending a CLI that is
+	// still running must not demote a login that already happened.
 	case s.sawOK && !s.sawFail:
 		s.state = StateSucceeded
 	case s.canceled:

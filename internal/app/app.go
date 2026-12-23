@@ -17,6 +17,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
+	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/syncer"
@@ -30,7 +31,9 @@ type Config struct {
 	StateDir string
 	// Syncer is nil when no store is configured; logins then stay local.
 	Syncer *syncer.Syncer
-	Logf   func(format string, args ...any)
+	// Remotes supervises remote control servers; nil turns the feature off.
+	Remotes *remote.Manager
+	Logf    func(format string, args ...any)
 }
 
 // App implements kiosk.Controller.
@@ -42,6 +45,8 @@ type App struct {
 	byHarness map[string]string           // harness -> active session id
 	artifacts map[string]*sessionArtifacts
 	status    map[string]cachedStatus
+	answered  map[string]time.Time // remote -> when Claude's question was last answered
+	answering bool
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event
@@ -152,7 +157,11 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		Validity:  st.Valid.String(),
 		Account:   st.Account,
 		CheckedAt: st.CheckedAt,
-		Refresh:   ad.Refresh().String(),
+
+		LoginEndsAt: st.LoginEndsAt,
+		Synced:      a.cfg.Syncer != nil,
+
+		Refresh: ad.Refresh().String(),
 	}
 	for _, m := range ad.Methods() {
 		v.Methods = append(v.Methods, kiosk.MethodView{ID: m.ID, Title: m.Title, Input: m.Input.String()})
@@ -205,6 +214,7 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		if s := a.sessions[id]; s != nil {
 			state, _ := s.State()
 			v.SessionID = id
+			v.SessionMethod = s.MethodID()
 			v.SessionState = string(state)
 			if art := a.artifacts[name]; art != nil {
 				v.SessionURL = art.url
@@ -301,8 +311,7 @@ func (a *App) StartLogin(ctx context.Context, harness, method string) (string, e
 
 	id := newSessionID()
 	// Adopt as soon as the detector sees success, not only at process
-	// exit: REPL-style CLIs keep running after logging in, and the user
-	// must never have to adopt a login that hauth itself ran.
+	// exit: the user must never have to adopt a login that hauth itself ran.
 	var adoptOnce sync.Once
 	adopt := func() {
 		adoptOnce.Do(func() {
@@ -319,39 +328,10 @@ func (a *App) StartLogin(ctx context.Context, harness, method string) (string, e
 	opts := session.Options{
 		Home:     a.cfg.Home,
 		StateDir: a.cfg.StateDir,
-		OnEvent: func(ev adapter.Event) {
-			out := kiosk.Event{Harness: harness, SessionID: id, URL: ev.URL, Code: ev.Code, Prompt: ev.Prompt}
-			a.mu.Lock()
-			art := a.artifacts[harness]
-			if art == nil {
-				art = &sessionArtifacts{}
-				a.artifacts[harness] = art
-			}
-			switch ev.Kind {
-			case adapter.EventURL:
-				art.url = ev.URL
-			case adapter.EventCode:
-				art.code = ev.Code
-			case adapter.EventPrompt:
-				art.prompt = ev.Prompt
-			}
-			a.mu.Unlock()
-			switch ev.Kind {
-			case adapter.EventURL:
-				out.Type = "session_url"
-			case adapter.EventCode:
-				out.Type = "session_code"
-			case adapter.EventPrompt:
-				out.Type = "session_prompt"
-			case adapter.EventSuccess:
-				// Give the CLI a moment to finish writing credential files.
-				time.AfterFunc(2*time.Second, adopt)
-				return
-			default:
-				return // failure surfaces via session_state
-			}
-			a.publish(out)
-		},
+		OnEvent: a.sessionEvents(harness, id, func() {
+			// Give the CLI a moment to finish writing credential files.
+			time.AfterFunc(2*time.Second, adopt)
+		}),
 	}
 	// The request context dies when the login POST returns; the session
 	// must outlive it.
@@ -374,12 +354,45 @@ func (a *App) StartLogin(ctx context.Context, harness, method string) (string, e
 			// result is not silent adoption. No-op when the success event
 			// already adopted.
 			adopt()
+			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
 	return id, nil
+}
+
+// sessionEvents records what a session surfaces under its slot (a harness
+// name or a remote id) and forwards it to open pages. Failure surfaces via
+// session_state instead.
+func (a *App) sessionEvents(slot, id string, success func()) func(adapter.Event) {
+	return func(ev adapter.Event) {
+		out := kiosk.Event{Harness: slot, SessionID: id, URL: ev.URL, Code: ev.Code, Prompt: ev.Prompt}
+		a.mu.Lock()
+		art := a.artifacts[slot]
+		if art == nil {
+			art = &sessionArtifacts{}
+			a.artifacts[slot] = art
+		}
+		switch ev.Kind {
+		case adapter.EventURL:
+			art.url = ev.URL
+			out.Type = "session_url"
+		case adapter.EventCode:
+			art.code = ev.Code
+			out.Type = "session_code"
+		case adapter.EventPrompt:
+			art.prompt = ev.Prompt
+			out.Type = "session_prompt"
+		}
+		a.mu.Unlock()
+		if out.Type != "" {
+			a.publish(out)
+		} else if ev.Kind == adapter.EventSuccess && success != nil {
+			success()
+		}
+	}
 }
 
 // SendInput implements kiosk.Controller.
@@ -466,38 +479,52 @@ func (a *App) Install(ctx context.Context, harness string) (string, error) {
 		Timeout: 10 * time.Minute,
 	}
 
+	return a.startTool(ctx, harness, m, nil)
+}
+
+// startTool runs a helper command in a session slot (a harness name or a
+// remote id), replacing whatever ran there.
+func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done func(session.State)) (string, error) {
 	a.mu.Lock()
-	if oldID, ok := a.byHarness[harness]; ok {
+	if oldID, ok := a.byHarness[slot]; ok {
 		if old := a.sessions[oldID]; old != nil {
+			if state, _ := old.State(); state == session.StateRunning && old.MethodID() == "create" {
+				a.mu.Unlock()
+				return "", errors.New("this agent is still being prepared")
+			}
 			old.Cancel()
 		}
 		delete(a.sessions, oldID)
-		delete(a.byHarness, harness)
+		delete(a.byHarness, slot)
 	}
-	a.artifacts[harness] = &sessionArtifacts{}
+	a.artifacts[slot] = &sessionArtifacts{}
 	a.mu.Unlock()
 
 	id := newSessionID()
-	s, err := session.Start(context.WithoutCancel(ctx), harness, m, session.Options{
+	s, err := session.Start(context.WithoutCancel(ctx), slot, m, session.Options{
 		Home:     a.cfg.Home,
 		StateDir: a.cfg.StateDir,
+		OnEvent:  a.sessionEvents(slot, id, nil),
 	})
 	if err != nil {
 		return "", err
 	}
 	a.mu.Lock()
 	a.sessions[id] = s
-	a.byHarness[harness] = id
+	a.byHarness[slot] = id
 	a.mu.Unlock()
-	a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(session.StateRunning)})
+	a.publish(kiosk.Event{Type: "session_state", Harness: slot, SessionID: id, State: string(session.StateRunning)})
 
 	go func() {
 		<-s.Done()
 		state, code := s.State()
-		a.cfg.Logf("install session %s (%s) finished: %s (exit %d)", id, harness, state, code)
-		a.invalidate(harness)
-		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
-		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+		a.cfg.Logf("%s session %s (%s) finished: %s (exit %d)", m.ID, id, slot, state, code)
+		a.invalidate(slot)
+		a.publish(kiosk.Event{Type: "session_state", Harness: slot, SessionID: id, State: string(state)})
+		a.publish(kiosk.Event{Type: "status_changed", Harness: slot})
+		if done != nil {
+			done(state)
+		}
 	}()
 	return id, nil
 }
@@ -547,7 +574,7 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 // kiosk until ctx is canceled. With noUI, only the sync loop runs. A light
 // poller publishes status_changed when background file changes shift a
 // harness's resolved source.
-func (a *App) RunAgent(ctx context.Context, listen string, allowedOrigins []string, noUI bool) error {
+func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
 		go func() { errCh <- a.cfg.Syncer.Run(ctx) }()
@@ -555,13 +582,14 @@ func (a *App) RunAgent(ctx context.Context, listen string, allowedOrigins []stri
 		return errors.New("nothing to do: no store configured and no UI requested")
 	}
 	if !noUI {
-		srv, err := kiosk.New(a, kiosk.Options{Listen: listen, AllowedOrigins: allowedOrigins})
+		srv, err := kiosk.New(a, opts)
 		if err != nil {
 			return err
 		}
 		a.cfg.Logf("kiosk listening on http://%s", srv.Addr())
 		go func() { errCh <- srv.Start(ctx) }()
 		go a.pollStatus(ctx)
+		go a.pollRemotes(ctx)
 	}
 	select {
 	case <-ctx.Done():

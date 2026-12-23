@@ -156,10 +156,10 @@ func TestSessionCancel(t *testing.T) {
 	}
 }
 
-// A REPL-style CLI logs in and keeps running; the session must end on its
-// own (EndOnSuccess) and classify as succeeded even though it was canceled
-// rather than exiting.
-func TestSessionEndOnSuccessOutlivesCancel(t *testing.T) {
+// Ending a CLI that is still running after it reported a login must not turn
+// that login into a canceled one.
+func TestSessionSuccessOutlivesCancel(t *testing.T) {
+	succeeded := make(chan struct{}, 1)
 	m := adapter.Method{
 		ID:   "repl",
 		Argv: []string{"sh", "-c", "echo 'Login successful'; sleep 60"},
@@ -168,17 +168,28 @@ func TestSessionEndOnSuccessOutlivesCancel(t *testing.T) {
 				adapter.Rule{Pattern: regexp.MustCompile(`Login successful`), Kind: adapter.EventSuccess, Once: true},
 			)
 		},
-		EndOnSuccess: true,
 	}
-	s, err := session.Start(context.Background(), "fake", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir()})
+	s, err := session.Start(context.Background(), "fake", m, session.Options{
+		Home: t.TempDir(), StateDir: t.TempDir(),
+		OnEvent: func(ev adapter.Event) {
+			if ev.Kind == adapter.EventSuccess {
+				succeeded <- struct{}{}
+			}
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	select {
+	case <-succeeded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("success never detected")
+	}
+	s.Cancel()
+	select {
 	case <-s.Done():
-	case <-time.After(20 * time.Second):
-		s.Cancel()
-		t.Fatal("EndOnSuccess did not finish the session")
+	case <-time.After(10 * time.Second):
+		t.Fatal("cancel did not finish the session")
 	}
 	if state, _ := s.State(); state != session.StateSucceeded {
 		t.Fatalf("state = %s, want succeeded", state)
@@ -236,4 +247,110 @@ func TestSessionOSC8URLExtraction(t *testing.T) {
 		}
 	}
 	t.Fatalf("OSC 8 URI not extracted; got %v", got)
+}
+
+// Claude prints a link that ends on a page with a code, and hands the browser
+// one that ends on a port of the machine it runs on. The first works from a
+// phone, whatever their order.
+func TestSessionPrefersLinkThatWorksAnywhere(t *testing.T) {
+	const good = "https://claude.example/authorize?state=1&redirect_uri=https%3A%2F%2Fclaude.example%2Fcode"
+	const local = "https://claude.example/authorize?state=1&redirect_uri=http%3A%2F%2Flocalhost%3A40065%2Fcallback"
+	print, open := "echo 'go to: "+good+"'; sleep 0.1; ", `"$BROWSER" '`+local+"'; sleep 0.1; "
+	for name, c := range map[string]struct{ script, want string }{
+		"printed first": {print + open, good},
+		"browser first": {open + print, good},
+		"only browser":  {open, local},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			last := ""
+			m := adapter.Method{ID: "login", Argv: []string{"sh", "-c", c.script + "sleep 0.2"}}
+			s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+				OnEvent: func(ev adapter.Event) {
+					if ev.Kind == adapter.EventURL {
+						mu.Lock()
+						last = ev.URL
+						mu.Unlock()
+					}
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-s.Done()
+			mu.Lock()
+			defer mu.Unlock()
+			if last != c.want {
+				t.Errorf("last link %q", last)
+			}
+		})
+	}
+}
+
+// What is typed shows at once, also when it could begin a secret.
+func TestSessionEchoesEachKey(t *testing.T) {
+	m := adapter.Method{ID: "shell", Argv: []string{"sh", "-c", "echo ready; cat"}}
+	screen := make(chan string, 64)
+	s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+		OnOutput: func(p []byte) { screen <- string(p) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Cancel(); <-s.Done() }()
+	seen := ""
+	wait := func(want string) {
+		t.Helper()
+		for !strings.HasSuffix(seen, want) {
+			select {
+			case p := <-screen:
+				seen += p
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%q is missing from %q", want, seen)
+			}
+		}
+	}
+	wait("ready\r\n")
+	for _, key := range []string{"l", "s", " ", "g", "h"} {
+		if err := s.Write(key); err != nil {
+			t.Fatal(err)
+		}
+		wait(key)
+	}
+	wait("ls gh")
+}
+
+// A command with a grace period cleans up before it goes, and is killed when it
+// does not go.
+func TestSessionCancelWithGrace(t *testing.T) {
+	for name, c := range map[string]struct {
+		script string
+		cleans bool
+	}{
+		"cleans up": {`trap 'echo done > "$OUT"; exit 1' TERM; echo ready; while :; do sleep 0.02; done`, true},
+		"stuck":     {`trap '' TERM; echo ready; while :; do sleep 0.02; done`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "out")
+			m := adapter.Method{ID: "create", Argv: []string{"sh", "-c", c.script}, Env: map[string]string{"OUT": out}, Grace: 400 * time.Millisecond}
+			ready := make(chan struct{})
+			var once sync.Once
+			s, err := session.Start(context.Background(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir(),
+				OnOutput: func([]byte) { once.Do(func() { close(ready) }) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-ready
+			s.Cancel()
+			select {
+			case <-s.Done():
+			case <-time.After(5 * time.Second):
+				t.Fatal("still running")
+			}
+			if state, _ := s.State(); state != session.StateCanceled {
+				t.Errorf("state %s", state)
+			}
+			if _, err := os.Stat(out); (err == nil) != c.cleans {
+				t.Errorf("cleaned up: %v", err == nil)
+			}
+		})
+	}
 }

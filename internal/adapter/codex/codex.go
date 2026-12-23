@@ -42,7 +42,7 @@ func (c *codexAdapter) Methods() []adapter.Method {
 	return []adapter.Method{
 		{
 			ID:    "device",
-			Title: "Device code",
+			Title: "Sign in with your browser",
 			Argv:  []string{"codex", "login", "--device-auth"},
 			Detect: func() adapter.Detector {
 				// Matches codex's real device-auth output: the link and
@@ -62,7 +62,7 @@ func (c *codexAdapter) Methods() []adapter.Method {
 		},
 		{
 			ID:      "api_key",
-			Title:   "Paste an OpenAI API key",
+			Title:   "Use an OpenAI API key",
 			Argv:    []string{"codex", "login", "--with-api-key"},
 			Input:   adapter.InputToken,
 			Timeout: 5 * time.Minute,

@@ -23,6 +23,9 @@ type stubController struct {
 	events    chan Event
 	canceled  []string
 	installed string
+
+	remotes     RemotesView
+	remoteCalls []string
 }
 
 func newStubController() *stubController {
@@ -70,6 +73,27 @@ func (c *stubController) Adopt(context.Context, string) error { return nil }
 func (c *stubController) Install(_ context.Context, harness string) (string, error) {
 	c.installed = harness
 	return "install-1", nil
+}
+func (c *stubController) Remotes(context.Context) RemotesView { return c.remotes }
+func (c *stubController) AddRemote(_ context.Context, r RemoteRequest) (string, string, error) {
+	c.remoteCalls = append(c.remoteCalls, "add "+r.Harness+" "+r.Dir)
+	return "claude-x", "", nil
+}
+func (c *stubController) RestartRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "restart "+id)
+	return nil
+}
+func (c *stubController) AllowRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "allow "+id)
+	return nil
+}
+func (c *stubController) RemoveRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "remove "+id)
+	return nil
+}
+func (c *stubController) RemoteSession(_ context.Context, id, kind string) (string, error) {
+	c.remoteCalls = append(c.remoteCalls, kind+" "+id)
+	return "sess-1", nil
 }
 func (c *stubController) Attach(id string) (AttachedSession, bool) {
 	if c.session == nil || id != "sess-1" {
@@ -143,7 +167,8 @@ func TestHostAndOriginChecks(t *testing.T) {
 		want         int
 	}{
 		{"127.0.0.1:43117", "", http.StatusOK},
-		{"localhost:43117", "http://localhost:8080", http.StatusOK},
+		{"localhost:8080", "http://localhost:8080", http.StatusOK},
+		{"box.tail.ts.net", "https://box.tail.ts.net:443", http.StatusOK},
 		{"kiosk.example.com", "https://kiosk.example.com", http.StatusOK},
 		// Same-origin policy: any proxied host works when the page and its
 		// requests share the host, with no configuration.
@@ -154,7 +179,15 @@ func TestHostAndOriginChecks(t *testing.T) {
 		{"auth--main--ws--user.apps.coder.example.com", "https://evil.example.net", http.StatusForbidden},
 		// Explicitly allowed origins may differ from the host.
 		{"anything.example.org", "https://kiosk.example.com", http.StatusOK},
-		{"127.0.0.1:43117", "http://[::1]:9999", http.StatusOK},
+		// Another port of the same machine may be what an agent serves.
+		{"localhost:43117", "http://localhost:3000", http.StatusForbidden},
+		{"127.0.0.1:43117", "http://[::1]:9999", http.StatusForbidden},
+		{"box.tail.ts.net", "https://box.tail.ts.net:8443", http.StatusForbidden},
+		// A proxy on an unusual port that leaves it out of Host.
+		{"kiosk.example.org", "https://kiosk.example.org:8443", http.StatusOK},
+		{"kiosk.example.org:9000", "https://kiosk.example.org:8443", http.StatusForbidden},
+		// A sandboxed frame of any site.
+		{"localhost:43117", "null", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest("GET", "/api/status", nil)
@@ -189,6 +222,7 @@ func TestSessionInputUsesSendLineRoute(t *testing.T) {
 	ctrl := newStubController()
 	s := newTestServer(t, ctrl)
 	req := httptest.NewRequest("POST", "/api/sessions/abc/input", strings.NewReader(`{"text":"XYZ-123"}`))
+	req.Header.Set("Content-Type", "application/json")
 	req.Host = "127.0.0.1:43117"
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
@@ -309,3 +343,5 @@ func TestInstallRoute(t *testing.T) {
 		t.Fatalf("unexpected install result: %+v (installed=%q)", resp, ctrl.installed)
 	}
 }
+
+func (c *stubController) Projects(context.Context) ProjectsView { return ProjectsView{} }

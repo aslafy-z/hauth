@@ -1,0 +1,321 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/kiosk"
+	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/session"
+)
+
+var errNoRemotes = errors.New("remote control is not available here")
+
+// Remotes implements kiosk.Controller.
+func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
+	v := kiosk.RemotesView{Remotes: []remote.Remote{}, Sessions: map[string]kiosk.SessionView{}}
+	if a.cfg.Remotes == nil {
+		v.Unavailable = errNoRemotes.Error()
+		return v
+	}
+	if err := a.cfg.Remotes.Available(ctx); err != nil {
+		v.Unavailable = err.Error()
+		return v
+	}
+	list, err := a.cfg.Remotes.List(ctx)
+	if err != nil {
+		a.cfg.Logf("list remotes: %v", err)
+	}
+	a.answerClaude(list)
+	v.Remotes = append(v.Remotes, list...)
+	v.Host, _ = os.Hostname()
+	v.Shared = a.cfg.Remotes.SharedLogins()
+	if err := a.cfg.Remotes.Podman(); err != nil {
+		v.NoContainer = err.Error()
+	}
+	if err := a.cfg.Remotes.MicroVM(); err != nil {
+		v.NoMicroVM = err.Error()
+	}
+	a.mu.Lock()
+	for slot, id := range a.byHarness {
+		s := a.sessions[id]
+		if _, isHarness := adapter.Get(slot); isHarness || s == nil {
+			continue
+		}
+		state, _ := s.State()
+		sv := kiosk.SessionView{ID: id, Method: s.MethodID(), State: string(state)}
+		if art := a.artifacts[slot]; art != nil {
+			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
+		}
+		v.Sessions[slot] = sv
+	}
+	a.mu.Unlock()
+	return v
+}
+
+// Projects implements kiosk.Controller.
+func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
+	v := kiosk.ProjectsView{Folders: []remote.Project{}, GitHub: []remote.Project{}}
+	if a.cfg.Remotes == nil {
+		return v
+	}
+	v.Folders = append(v.Folders, a.cfg.Remotes.Folders()...)
+	v.Clusters = a.cfg.Remotes.Clusters(ctx)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	repos, err := a.cfg.Remotes.GitHub(ctx, v.Folders)
+	v.GitHub = append(v.GitHub, repos...)
+	switch {
+	case errors.Is(err, remote.ErrNoGitHub):
+		v.SignIn = true
+	case err != nil:
+		v.Error = err.Error()
+	}
+	return v
+}
+
+// detached lets a change finish when the page that asked for it goes away, as
+// it does when a phone locks.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 3*time.Minute)
+}
+
+func (a *App) remotesChanged() { a.publish(kiosk.Event{Type: "remotes_changed"}) }
+
+// AddRemote implements kiosk.Controller.
+func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, string, error) {
+	if a.cfg.Remotes == nil {
+		return "", "", errNoRemotes
+	}
+	want := remote.Spec{Harness: req.Harness, Dir: req.Dir, Name: req.Name,
+		URL: req.URL, Place: req.Place, Access: req.Access, Context: req.Context, Namespace: req.Namespace}
+	if want.Place == remote.PlaceKubernetes {
+		if err := want.FindKubectl(a.cfg.Remotes.Home()); err != nil {
+			return "", "", err
+		}
+	}
+	s, err := a.cfg.Remotes.ResolveChange(want)
+	if err != nil {
+		return "", "", err
+	}
+	if s.Place == remote.PlaceKubernetes || (s.Place == remote.PlaceHost && s.Repo == "") {
+		defer a.remotesChanged()
+		ctx, cancel := detached(ctx)
+		defer cancel()
+		id, err := a.cfg.Remotes.Add(ctx, s, io.Discard)
+		return id, "", err
+	}
+	usable := a.cfg.Remotes.Podman
+	if s.Place == remote.PlaceMicroVM {
+		usable = a.cfg.Remotes.MicroVM
+	}
+	if s.Place == remote.PlaceHost {
+		usable = func() error { return nil }
+	}
+	if err := usable(); err != nil {
+		return "", "", err
+	}
+	// Cloning or building the sandbox can take minutes: run our own command in a
+	// session so the page shows its progress.
+	self, err := os.Executable()
+	if err != nil {
+		return "", "", err
+	}
+	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute, Grace: 20 * time.Second,
+		Argv: []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access, "--repo", s.Repo, "--image", s.Image, "--yes"}}
+	sessionID, err := a.startTool(ctx, s.ID(), m, func(session.State) { a.remotesChanged() })
+	return s.ID(), sessionID, err
+}
+
+// RestartRemote implements kiosk.Controller.
+func (a *App) RestartRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return a.cfg.Remotes.Restart(ctx, id)
+}
+
+// RemoveRemote implements kiosk.Controller.
+func (a *App) RemoveRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return a.cfg.Remotes.Remove(ctx, id, false)
+}
+
+// answerAgain is how long an agent whose question was answered may ask it
+// again before hauth answers once more; meanwhile the page asks the user.
+const answerAgain = 10 * time.Minute
+
+// answerClaude says yes to Claude's question about Remote Control, which
+// adding an agent already means, and shows the agents concerned as starting.
+// One answer runs at a time: it often serves all of them.
+func (a *App) answerClaude(list []remote.Remote) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range list {
+		r := &list[i]
+		if !r.AsksConsent || r.NeedsLogin {
+			continue
+		}
+		if a.answering {
+			r.AsksConsent, r.Starting = false, true
+			continue
+		}
+		if time.Since(a.answered[r.ID]) < answerAgain {
+			continue
+		}
+		if s := a.sessions[a.byHarness[r.ID]]; s != nil {
+			if state, _ := s.State(); state == session.StateRunning {
+				continue // the user is in its terminal
+			}
+		}
+		if a.answered == nil {
+			a.answered = map[string]time.Time{}
+		}
+		a.answered[r.ID] = time.Now()
+		a.answering = true
+		r.AsksConsent, r.Starting = false, true
+		go func(id string) {
+			err := a.AllowRemote(context.Background(), id)
+			a.mu.Lock()
+			a.answering = false
+			a.mu.Unlock()
+			if err != nil {
+				a.cfg.Logf("allow remote control for %s: %v", id, err)
+			}
+			a.remotesChanged()
+		}(r.ID)
+	}
+}
+
+// AllowRemote implements kiosk.Controller.
+func (a *App) AllowRemote(ctx context.Context, id string) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	m, err := a.cfg.Remotes.Allow(id)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	connected := make(chan struct{}, 1)
+	s, err := session.Start(ctx, id, m, session.Options{Home: a.cfg.Home, StateDir: a.cfg.StateDir, OnEvent: func(ev adapter.Event) {
+		if ev.Kind == adapter.EventSuccess {
+			connected <- struct{}{}
+		}
+	}})
+	if err != nil {
+		return err
+	}
+	select {
+	case <-connected:
+		s.Cancel()
+	case <-s.Done():
+	}
+	<-s.Done()
+	if err := a.cfg.Remotes.EndTool(ctx, m); err != nil {
+		a.cfg.Logf("could not remove the container of %s: %v", id, err)
+	}
+	if state, _ := s.State(); state != session.StateSucceeded {
+		return errors.New("could not start Claude: start it in a terminal to see why")
+	}
+	a.wakeRemotes(func(r remote.Remote) bool { return r.AsksConsent || r.ID == id })
+	return nil
+}
+
+// RemoteSession implements kiosk.Controller.
+func (a *App) RemoteSession(ctx context.Context, id, kind string) (string, error) {
+	if a.cfg.Remotes == nil {
+		return "", errNoRemotes
+	}
+	var (
+		m   adapter.Method
+		err error
+	)
+	switch kind {
+	case "connect":
+		m, err = a.cfg.Remotes.Connect(id)
+	case "login":
+		m, err = a.cfg.Remotes.Login(id, "")
+	case "github":
+		m, err = a.cfg.Remotes.Login(id, "gh")
+	case "shell":
+		m, err = a.cfg.Remotes.Shell(ctx, id)
+	default:
+		err = fmt.Errorf("unknown session kind %q", kind)
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.startTool(ctx, id, m, func(session.State) {
+		end, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := a.cfg.Remotes.EndTool(end, m); err != nil {
+			a.cfg.Logf("could not remove the container of %s: %v", id, err)
+		}
+		if kind != "shell" {
+			a.wakeRemotes(func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
+		}
+	})
+}
+
+// wakeRemotes restarts matching remotes that are down, after something they
+// were waiting for happened.
+func (a *App) wakeRemotes(match func(remote.Remote) bool) {
+	if a.cfg.Remotes == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := a.cfg.Remotes.Wake(ctx, match); err != nil {
+		a.cfg.Logf("restart remotes: %v", err)
+	}
+	a.remotesChanged()
+}
+
+// pollRemotes tells open pages when a remote changes state on its own.
+func (a *App) pollRemotes(ctx context.Context) {
+	if a.cfg.Remotes == nil || a.cfg.Remotes.Available(ctx) != nil {
+		return
+	}
+	if err := a.cfg.Remotes.EndTools(ctx); err != nil {
+		a.cfg.Logf("could not remove old terminals: %v", err)
+	}
+	tick := time.NewTicker(15 * time.Second)
+	defer tick.Stop()
+	var last []string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			list, err := a.cfg.Remotes.List(ctx)
+			if err != nil {
+				continue
+			}
+			a.answerClaude(list)
+			now := make([]string, 0, len(list))
+			for _, r := range list {
+				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))
+			}
+			if last != nil && !slices.Equal(last, now) {
+				a.remotesChanged()
+			}
+			last = now
+		}
+	}
+}

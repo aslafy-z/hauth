@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -38,7 +39,7 @@ func newRootCmd() *cobra.Command {
 	f := &rootFlags{}
 	cmd := &cobra.Command{
 		Use:           "hauth",
-		Short:         "Auth broker for AI agent harness CLIs in remote workspaces",
+		Short:         "Sign in and remote control for AI coding CLIs on hosts without a browser",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -49,7 +50,8 @@ func newRootCmd() *cobra.Command {
 	pf.StringVar(&f.storePath, "store-path", os.Getenv("HAUTH_STORE_PATH"), "file store root (default ~/.local/share/hauth/store)")
 	pf.StringVar(&f.stateDir, "state-dir", os.Getenv("HAUTH_STATE_DIR"), "restored-state directory (default ~/.local/state/hauth)")
 
-	cmd.AddCommand(newAgentCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f), newInstallCmd(f), newVersionCmd())
+	cmd.AddCommand(newAgentCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f), newInstallCmd(f),
+		newSetupCmd(f), newDoctorCmd(f), newRemoteCmd(f), newVersionCmd())
 	return cmd
 }
 
@@ -66,11 +68,17 @@ type env struct {
 // setup resolves identity and paths, registers adapters, and builds the
 // store and syncer. Every subcommand starts here.
 func setup(f *rootFlags, logf func(string, ...any)) (*env, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home: %w", err)
 	}
 	e := &env{flags: f, user: f.user, instance: f.instance, home: home, stateDir: f.stateDir}
+	if e.user == "" {
+		// Containers and services often have no USER.
+		if u, err := user.Current(); err == nil {
+			e.user = u.Username
+		}
+	}
 	if e.user == "" {
 		return nil, fmt.Errorf("no user identity: set --user or HAUTH_USER")
 	}
@@ -136,4 +144,16 @@ func splitOrigins(v string) []string {
 		}
 	}
 	return out
+}
+
+// homeDir works without HOME too, which cloud-init does not set.
+func homeDir() (string, error) {
+	if home, err := os.UserHomeDir(); err == nil {
+		return home, nil
+	}
+	u, err := user.Current()
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
 }

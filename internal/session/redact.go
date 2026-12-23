@@ -48,41 +48,38 @@ func isTokenByte(b byte) bool {
 
 // holdStart returns the index from which b must be withheld because its
 // suffix could be the beginning of a secret (a marker followed only by
-// token bytes, or a partial marker cut by the chunk boundary), or -1.
+// token bytes, or a partial marker cut by the chunk boundary), or -1. The
+// earliest such index counts: a token may contain what looks like the start of
+// another one.
 func holdStart(b []byte) int {
-	best := -1
+	run := len(b) // where the token bytes that end b begin
+	for run > 0 && isTokenByte(b[run-1]) {
+		run--
+	}
+	first := len(b)
 	for _, m := range secretMarkers {
-		if idx := bytes.LastIndex(b, m); idx > best {
-			ok := true
-			for _, c := range b[idx+len(m):] {
-				if !isTokenByte(c) {
-					ok = false
-					break
-				}
-			}
-			if ok {
-				best = idx
-			}
+		from := max(0, run-len(m))
+		if i := bytes.Index(b[from:], m); i >= 0 {
+			first = min(first, from+i)
 		}
 		for k := min(len(m)-1, len(b)); k >= 1; k-- {
 			if bytes.HasSuffix(b, m[:k]) {
-				if cand := len(b) - k; cand > best {
-					best = cand
-				}
+				first = min(first, len(b)-k)
 				break
 			}
 		}
 	}
-	if best >= 0 && len(b)-best >= holdCap {
-		return -1 // give up holding unreasonably long runs
+	if first == len(b) || len(b)-first >= holdCap {
+		return -1 // nothing to hold, or an unreasonably long run
 	}
-	return best
+	return first
 }
 
 // StreamRedactor redacts a byte stream incrementally, holding back a tail
-// that could be the start of a secret until the next write or Flush.
+// that could be the start of a secret until the next Write, Release or Flush.
 type StreamRedactor struct {
-	held []byte
+	held  []byte
+	shown int // how much of held was already emitted by Release
 }
 
 func NewStreamRedactor() *StreamRedactor { return &StreamRedactor{} }
@@ -92,16 +89,49 @@ func (r *StreamRedactor) Write(p []byte) []byte {
 	combined := append(r.held, p...)
 	start := holdStart(combined)
 	if start < 0 {
-		r.held = nil
-		return Redact(combined)
+		start = len(combined)
 	}
+	out := r.emit(combined[:start])
 	r.held = append([]byte(nil), combined[start:]...)
-	return Redact(combined[:start])
+	r.shown = max(0, r.shown-start)
+	return out
+}
+
+// Release emits what is held although more may follow, for output that
+// pauses: what someone types is echoed one key at a time. It stays known, so
+// that a secret it turns out to begin is cut there.
+func (r *StreamRedactor) Release() []byte {
+	if secretAt(r.held) != nil {
+		return nil
+	}
+	out := append([]byte(nil), r.held[r.shown:]...)
+	r.shown = len(r.held)
+	return out
 }
 
 // Flush emits whatever is still held, redacted.
 func (r *StreamRedactor) Flush() []byte {
-	out := Redact(r.held)
-	r.held = nil
+	out := r.emit(r.held)
+	r.held, r.shown = nil, 0
 	return out
+}
+
+// emit redacts b, whose first bytes may be on screen already.
+func (r *StreamRedactor) emit(b []byte) []byte {
+	shown := min(r.shown, len(b))
+	if loc := secretAt(b); loc != nil && loc[0] < shown {
+		return append([]byte(redactedMark), Redact(b[loc[1]:])...)
+	}
+	return Redact(b[shown:])
+}
+
+// secretAt locates the first secret in b.
+func secretAt(b []byte) []int {
+	var first []int
+	for _, re := range secretRes {
+		if loc := re.FindIndex(b); loc != nil && (first == nil || loc[0] < first[0]) {
+			first = loc
+		}
+	}
+	return first
 }

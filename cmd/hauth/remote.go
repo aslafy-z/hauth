@@ -1,0 +1,392 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/remote"
+)
+
+func newRemoteManager(home string) (*remote.Manager, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("locate hauth binary: %w", err)
+	}
+	return remote.New(remote.Config{Home: home, Self: self}), nil
+}
+
+func newRemoteCmd(f *rootFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "remote",
+		Short: "Keep the vendors' remote control servers running on this host",
+		Long: "Runs `claude remote-control`, `codex remote-control` and `opencode serve`\n" +
+			"as systemd user services, restarted when they exit and started at boot,\n" +
+			"so the agents on this host stay reachable from the vendors' own apps.",
+	}
+	manager := func() (*remote.Manager, error) {
+		e, err := setup(f, nil)
+		if err != nil {
+			return nil, err
+		}
+		return newRemoteManager(e.home)
+	}
+
+	var asJSON bool
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "Show every remote and its state",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			remotes, err := m.List(cmd.Context())
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			if asJSON {
+				if remotes == nil {
+					remotes = []remote.Remote{}
+				}
+				enc := json.NewEncoder(out)
+				enc.SetIndent("", "  ")
+				return enc.Encode(remotes)
+			}
+			if len(remotes) == 0 {
+				fmt.Fprintln(out, "no remotes yet: hauth remote add claude <folder>")
+				return nil
+			}
+			w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+			fmt.Fprintln(w, "ID\tSTATE\tNAME\tFOLDER\tLAST OUTPUT")
+			for _, r := range remotes {
+				last := ""
+				if n := len(r.Log); n > 0 {
+					last = r.Log[n-1]
+				}
+				state := string(r.State)
+				switch {
+				case r.NeedsLogin:
+					state, last = "needs sign-in", "hauth remote login "+r.ID
+				case r.AsksConsent:
+					state, last = "needs your yes", "hauth remote connect "+r.ID
+				case r.Link != "":
+					last = r.Link
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, state, r.Name, r.Dir, last)
+			}
+			return w.Flush()
+		},
+	}
+	list.Flags().BoolVar(&asJSON, "json", false, "output JSON")
+
+	var (
+		spec remote.Spec
+		yes  bool
+	)
+	add := &cobra.Command{
+		Use:   "add <claude|codex|opencode> [folder or repository URL]",
+		Short: "Start a remote now and at every boot",
+		Long: "Claude serves one project folder per remote; an https:// repository is\n" +
+			"cloned into ~/projects first. Codex and opencode serve\n" +
+			"the whole host and take no folder. Adding the same one again updates it.",
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			s := spec
+			s.Harness = args[0]
+			if len(args) == 2 {
+				s.Dir = args[1]
+				if !strings.HasPrefix(s.Dir, "~/") && !strings.Contains(s.Dir, "://") {
+					// The shell user means a path relative to where they are.
+					if abs, err := absFromCwd(s.Dir); err == nil {
+						s.Dir = abs
+					}
+				}
+			}
+			if s.Place == remote.PlaceKubernetes {
+				if err := s.FindKubectl(m.Home()); err != nil {
+					return err
+				}
+			}
+			if s, err = m.Resolve(s); err != nil {
+				return err
+			}
+			if s.Harness == "claude" && !yes {
+				out := cmd.OutOrStdout()
+				if _, err := os.Stat(s.Dir); errors.Is(err, os.ErrNotExist) && s.Place != remote.PlaceKubernetes {
+					fmt.Fprintf(out, "%s does not exist: it will be created.\n", s.Dir)
+				}
+				fmt.Fprintf(out, "Claude will trust %s: the hooks and settings in that folder will run without asking.\nYou will be able to use it from your claude.ai account (Remote Control).\n", s.Dir)
+				if s.Access == remote.AccessFull && s.Place == remote.PlaceHost {
+					fmt.Fprintln(out, "With full access on this host, it can do everything your user can, without asking.")
+				}
+				fmt.Fprint(out, "Continue? [y/N] ")
+				answer, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+					return errors.New("nothing changed")
+				}
+			}
+			// An interrupted change starts the previous agent again on its way
+			// out. A second Ctrl-C ends hauth at once.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			context.AfterFunc(ctx, stop)
+			id, err := m.Add(ctx, s, cmd.OutOrStdout())
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s started. State: hauth remote list. Connect a phone: hauth remote connect %s\n", id, id)
+			return nil
+		},
+	}
+	add.Flags().StringVar(&spec.Name, "name", "", "name shown on the phone (default: the folder's name)")
+	add.Flags().StringVar(&spec.URL, "url", "", "opencode only: address the phone uses to reach it")
+	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder), microvm (same, with its own kernel) or kubernetes")
+	add.Flags().StringVar(&spec.Access, "access", remote.AccessAsk, "what it may do: ask (it asks you first) or full (it never asks)")
+	add.Flags().StringVar(&spec.Repo, "repo", "", "repository to clone when the folder is empty")
+	add.Flags().StringVar(&spec.Image, "image", "", "container image to use instead of hauth's own")
+	add.Flags().StringVar(&spec.Context, "context", "", "kubernetes only: kubectl context of the cluster")
+	add.Flags().StringVar(&spec.Namespace, "namespace", "", "kubernetes only: existing namespace (default \"default\")")
+	add.Flags().StringVar(&spec.Runtime, "runtime-class", "", "kubernetes only: runtime class, e.g. gvisor or kata")
+	add.Flags().BoolVarP(&yes, "yes", "y", false, "trust the folder and allow Remote Control without asking")
+
+	byID := func(use, short string, run func(ctx context.Context, m *remote.Manager, id string) error) *cobra.Command {
+		return &cobra.Command{
+			Use:   use + " <id>",
+			Short: short,
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				m, err := manager()
+				if err != nil {
+					return err
+				}
+				return run(cmd.Context(), m, args[0])
+			},
+		}
+	}
+
+	force := false
+	remove := byID("remove", "Stop a remote and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
+		return m.Remove(ctx, id, force)
+	})
+	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
+
+	cmd.AddCommand(list, add,
+		byID("restart", "Restart a remote", func(ctx context.Context, m *remote.Manager, id string) error {
+			return m.Restart(ctx, id)
+		}),
+		remove,
+		byID("logs", "Print a remote's last output", func(ctx context.Context, m *remote.Manager, id string) error {
+			for _, line := range m.Log(ctx, id, 100) {
+				fmt.Println(line)
+			}
+			return nil
+		}),
+		byID("connect", "Pair a phone, or answer Claude's one-time confirmation", func(ctx context.Context, m *remote.Manager, id string) error {
+			am, err := m.Connect(id)
+			return runMethod(ctx, am, err)
+		}),
+		byID("login-github", "Sign in to GitHub inside the sandboxes", func(ctx context.Context, m *remote.Manager, id string) error {
+			am, err := m.Login(id, "gh")
+			return runMethod(ctx, am, err)
+		}),
+		byID("login", "Sign in to the CLI used by sandboxes", func(ctx context.Context, m *remote.Manager, id string) error {
+			am, err := m.Login(id, "")
+			if err := runMethod(ctx, am, err); err != nil {
+				return err
+			}
+			return m.Restart(ctx, id)
+		}),
+		byID("shell", "Open a terminal in a sandbox", func(ctx context.Context, m *remote.Manager, id string) error {
+			am, err := m.Shell(ctx, id)
+			return runMethod(ctx, am, err)
+		}),
+		newServeCmd(f),
+		newLoginInsideCmd(f),
+		newQuietlyCmd(),
+		newWatchCmd(manager),
+		newEnsureCmd(manager),
+		&cobra.Command{
+			Use:   "containerfile",
+			Short: "Print the Containerfile of the sandbox image, to publish it for a cluster",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				_, err := fmt.Fprint(cmd.OutOrStdout(), remote.Containerfile())
+				return err
+			},
+		},
+		newHoldCodexCmd(),
+	)
+	return cmd
+}
+
+// runMethod runs an interactive command in the user's own terminal.
+func runMethod(ctx context.Context, am adapter.Method, err error) error {
+	if err != nil {
+		return err
+	}
+	c := exec.CommandContext(ctx, am.Argv[0], am.Argv[1:]...)
+	c.Dir = am.Cwd
+	c.Env = os.Environ()
+	for k, v := range am.Env {
+		c.Env = append(c.Env, k+"="+v)
+	}
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
+func newServeCmd(f *rootFlags) *cobra.Command {
+	var (
+		s    remote.Spec
+		keep bool
+	)
+	cmd := &cobra.Command{
+		Use:    "serve <harness>",
+		Short:  "Run a remote in the foreground (used inside containers)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := setup(f, nil)
+			if err != nil {
+				return err
+			}
+			m, err := newRemoteManager(e.home)
+			if err != nil {
+				return err
+			}
+			s.Harness = args[0]
+			return m.Serve(cmd.Context(), s, keep, cmd.OutOrStdout(), func(format string, args ...any) {
+				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
+			})
+		},
+	}
+	cmd.Flags().StringVar(&s.Dir, "dir", "", "project folder")
+	cmd.Flags().StringVar(&s.Name, "name", "", "name shown on the phone")
+	cmd.Flags().StringVar(&s.Access, "access", remote.AccessAsk, "ask or full")
+	cmd.Flags().StringVar(&s.Repo, "repo", "", "repository to clone into an empty folder")
+	cmd.Flags().BoolVar(&keep, "keep", false, "stay up and try again when the server ends")
+	return cmd
+}
+
+func newQuietlyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "quietly -- <command>...",
+		Short:  "Run a server without the repeats of its status (used by units)",
+		Hidden: true,
+		Args:   cobra.MinimumNArgs(1),
+		RunE:   func(_ *cobra.Command, args []string) error { return remote.ServeQuietly(args) },
+	}
+}
+
+func newLoginInsideCmd(f *rootFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:    "login-inside <cli>",
+		Short:  "Sign in to a CLI (used inside containers)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := setup(f, nil)
+			if err != nil {
+				return err
+			}
+			m, err := newRemoteManager(e.home)
+			if err != nil {
+				return err
+			}
+			return m.ServeLogin(cmd.Context(), args[0], func(format string, args ...any) {
+				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
+			})
+		},
+	}
+}
+
+func newHoldCodexCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "hold-codex",
+		Short:  "Run the codex daemon in the foreground (used by its service)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return remote.HoldCodex(ctx, func(ctx context.Context, args ...string) (int, error) {
+				c := exec.CommandContext(ctx, "codex", args...)
+				if args[len(args)-1] == "start" {
+					c.Stdout, c.Stderr = os.Stdout, os.Stderr
+				}
+				err := c.Run()
+				var ee *exec.ExitError
+				if errors.As(err, &ee) {
+					return ee.ExitCode(), nil
+				}
+				return 0, err
+			}, 0)
+		},
+	}
+}
+
+func newEnsureCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:    "ensure <id>",
+		Short:  "Create a sandbox's container again if it is gone (used by its service)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			return m.EnsureContainer(cmd.Context(), args[0], cmd.OutOrStdout())
+		},
+	}
+}
+
+func newWatchCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:    "watch <id>",
+		Short:  "Follow a remote that runs in a cluster (used by its service)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return m.Watch(ctx, args[0], sdNotify, cmd.OutOrStdout())
+		},
+	}
+}
+
+// sdNotify sends a state to systemd; it does nothing outside a unit.
+func sdNotify(state string) {
+	addr := os.Getenv("NOTIFY_SOCKET")
+	if addr == "" {
+		return
+	}
+	conn, err := net.Dial("unixgram", addr)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = conn.Write([]byte(state))
+}

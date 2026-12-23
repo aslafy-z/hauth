@@ -135,6 +135,10 @@ type Status struct {
 	Valid     Validity
 	Account   string // only if the CLI exposes it cheaply
 	CheckedAt time.Time
+	// LoginEndsAt is when the provider ends this login however much it is
+	// used, so someone must sign in again before then. Zero when the CLI
+	// does not report it.
+	LoginEndsAt time.Time
 }
 
 // Method is one way to log a harness in. Methods are ordered; the first is
@@ -148,14 +152,9 @@ type Method struct {
 	Detect  func() Detector // fresh detector per session; nil means URL-regex only
 	Input   InputKind
 	Timeout time.Duration
-	// EndOnSuccess ends the session shortly after a detected success.
-	// Needed for CLIs whose login happens inside a REPL or TUI that never
-	// exits on its own (claude, agy).
-	EndOnSuccess bool
-	// Prepare runs just before the command starts, with the resolved home
-	// and working directory. Adapters use it to pre-seed config that skips
-	// interactive gates (claude's folder-trust dialog).
-	Prepare func(home, cwd string) error
+	// Grace is how long a canceled command gets to clean up after a SIGTERM.
+	// Without it, the command is killed at once.
+	Grace time.Duration
 }
 
 // Adapter is implemented once per harness CLI.

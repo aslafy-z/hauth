@@ -12,7 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,6 +38,9 @@ type spec struct {
 	// ExtraDirs lists home-relative directories where an official install
 	// script may have placed the binary outside ~/.local/bin.
 	ExtraDirs []string
+	// Since is the first version with the sign-in commands hauth runs. An
+	// older one counts as missing, so that installing replaces it.
+	Since string
 }
 
 // specs holds the install sources verified against each project's official
@@ -56,6 +63,7 @@ var specs = map[string]spec{
 	},
 	"claude": {
 		Binary: "claude",
+		Since:  "2.1.126", // `claude auth login` takes a pasted code
 		Strategies: []strategy{
 			&scriptInstall{URL: "https://claude.ai/install.sh"},
 			&npmInstall{Package: "@anthropic-ai/claude-code"},
@@ -63,7 +71,13 @@ var specs = map[string]spec{
 	},
 	"codex": {
 		Binary: "codex",
+		// Remote control needs the complete package the official script
+		// installs; the bare release binary only covers local use.
 		Strategies: []strategy{
+			&scriptInstall{
+				URL: "https://github.com/openai/codex/releases/latest/download/install.sh",
+				Env: []string{"CODEX_NON_INTERACTIVE=1"},
+			},
 			&releaseInstall{
 				Repo:        "openai/codex",
 				InstallName: "codex",
@@ -98,6 +112,7 @@ var specs = map[string]spec{
 	},
 	"agy": {
 		Binary: "agy",
+		Since:  "1.6", // `agy login`
 		Strategies: []strategy{
 			&scriptInstall{URL: "https://antigravity.google/cli/install.sh"},
 		},
@@ -128,32 +143,89 @@ func BinaryFor(harness string) (string, bool) {
 	return s.Binary, true
 }
 
-// Installed reports whether the harness's CLI is on PATH. Unmapped
-// harnesses report false.
+// Installed reports whether the harness's CLI is on PATH, recent enough for
+// hauth. Unmapped harnesses report false.
 func Installed(harness string) bool {
 	s, ok := specs[harness]
 	if !ok {
 		return false
 	}
-	if _, err := exec.LookPath(s.Binary); err == nil {
+	if path, err := exec.LookPath(s.Binary); err == nil && s.recent(path) {
 		return true
 	}
 	// A fresh install lands in ~/.local/bin (or a script's own directory),
 	// which may not be on PATH yet in this process; count it as installed
 	// so the UI does not offer an endless Install button.
 	if dir, err := binDir(); err == nil {
-		if info, err := os.Stat(filepath.Join(dir, s.Binary)); err == nil && !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(dir, s.Binary)); err == nil && !info.IsDir() && s.recent(filepath.Join(dir, s.Binary)) {
 			return true
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, rel := range s.ExtraDirs {
-			if info, err := os.Stat(filepath.Join(home, rel, s.Binary)); err == nil && !info.IsDir() {
+			if info, err := os.Stat(filepath.Join(home, rel, s.Binary)); err == nil && !info.IsDir() && s.recent(filepath.Join(home, rel, s.Binary)) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+var (
+	versionNumber = regexp.MustCompile(`\d+(\.\d+)+`)
+	recentCache   sync.Map // path and file times -> verdict
+)
+
+// verdict is kept for long only when the CLI is known to be recent: the file
+// may be a wrapper that stays the same when the CLI behind it is updated.
+type verdict struct {
+	recent bool
+	until  time.Time
+}
+
+// recent reports whether the CLI at path is at least s.Since. One that does
+// not tell its version gets the benefit of the doubt.
+func (s spec) recent(path string) bool {
+	if s.Since == "" {
+		return true
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	key := fmt.Sprint(path, info.Size(), info.ModTime().UnixNano())
+	if known, ok := recentCache.Load(key); ok && time.Now().Before(known.(verdict).until) {
+		return known.(verdict).recent
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.WaitDelay = time.Second // a child of a script may keep the output open
+	out, err := cmd.Output()
+	version := ""
+	if err == nil {
+		version = versionNumber.FindString(string(out))
+	}
+	ok := version == "" || !older(version, s.Since)
+	keep := time.Minute
+	if ok && version != "" {
+		keep = 24 * time.Hour
+	}
+	recentCache.Store(key, verdict{ok, time.Now().Add(keep)})
+	return ok
+}
+
+// older compares dotted version numbers.
+func older(version, than string) bool {
+	numbers := func(v string) []int {
+		var n []int
+		for part := range strings.SplitSeq(v, ".") {
+			i, _ := strconv.Atoi(part)
+			n = append(n, i)
+		}
+		return n
+	}
+	return slices.Compare(numbers(version), numbers(than)) < 0
 }
 
 // Available reports whether installation is possible at all. Release

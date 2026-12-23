@@ -1,0 +1,10 @@
+Opening browser to sign in…
+If the browser didn't open, visit:
+]8;;https://claude.ai/oauth/authorize?code=true&client_id=example&state=examplehttps://claude.ai/oauth/authorize?code=true&client_id=example&state=example]8;;
+Paste code here if prompted > not-a-code
+
+That doesn't look like the full code. Copy all of it, including the # in the middle.
+Paste code here if prompted > fakecode#fakestate
+
+Finishing sign-in…
+Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.

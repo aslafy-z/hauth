@@ -30,6 +30,7 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 				Detail    string    `json:"detail"`
 				Refresh   string    `json:"refresh"`
 				CheckedAt time.Time `json:"checked_at"`
+				EndsAt    time.Time `json:"login_ends_at,omitzero"`
 			}
 			var rows []row
 			for _, ad := range adapter.All() {
@@ -45,6 +46,7 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 					Detail:    st.Detail,
 					Refresh:   ad.Refresh().String(),
 					CheckedAt: st.CheckedAt,
+					EndsAt:    st.LoginEndsAt,
 				})
 			}
 			if asJSON {
@@ -53,9 +55,13 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 				return enc.Encode(rows)
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "HARNESS\tSOURCE\tVALIDITY\tACCOUNT\tDETAIL")
+			fmt.Fprintln(w, "HARNESS\tSOURCE\tVALIDITY\tACCOUNT\tLOGIN ENDS\tDETAIL")
 			for _, r := range rows {
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Harness, r.Source, r.Validity, r.Account, r.Detail)
+				ends := ""
+				if !r.EndsAt.IsZero() {
+					ends = r.EndsAt.Local().Format("2006-01-02 15:04")
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Harness, r.Source, r.Validity, r.Account, ends, r.Detail)
 			}
 			return w.Flush()
 		},

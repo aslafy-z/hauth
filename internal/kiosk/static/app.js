@@ -1,7 +1,7 @@
 "use strict";
 
 /* hauth kiosk: compact status list + focused sheet.
-   The sheet shows harness detail and actions; starting a login turns it
+   The sheet shows one tool's account and actions; signing in turns it
    into a guided stepper fed by SSE events (url, code, prompt, state). */
 
 const $ = (sel, el) => (el || document).querySelector(sel);
@@ -9,13 +9,27 @@ const $ = (sel, el) => (el || document).querySelector(sel);
 const listEl = $("#list");
 const sheetEl = $("#sheet");
 const sheetName = $("#sheet-name");
-const sheetBadge = $("#sheet-badge");
 const sheetBody = $("#sheet-body");
 const connEl = $("#conn");
+const accountsEl = $("#accounts");
+
+// What people call each tool, and what it is for.
+const NAMES = { claude: "Claude", codex: "Codex", opencode: "opencode", gh: "GitHub", agy: "Antigravity" };
+const ABOUT = {
+  claude: "Anthropic's coding agent",
+  codex: "OpenAI's coding agent",
+  opencode: "Coding agent for any model",
+  gh: "Get and push code",
+  agy: "Google's coding agent",
+};
+const nameOf = (name) => NAMES[name] || name;
 
 const state = {
   statuses: [],
   selected: null,
+  // the remote whose sheet is open: an id, or "new"
+  remote: null,
+  remotes: { remotes: [], projects: [] },
   returnFocus: null,
   // per-harness login session as seen through events
   sessions: {},
@@ -64,14 +78,12 @@ function loadCachedStatuses() {
     if (!Array.isArray(cached) || !cached.length) return;
     // Display only: session state is seeded from live data, never cache.
     state.statuses = cached.map((h) => ({ ...h, session_id: "", session_state: "" }));
-    connEl.classList.add("refreshing");
     render();
   } catch { /* corrupt or blocked storage */ }
 }
 
 function liveStatuses(list) {
   state.statuses = list || [];
-  connEl.classList.remove("refreshing");
   try { localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(state.statuses)); } catch { /* full or blocked */ }
   seedSessions();
   render();
@@ -93,29 +105,32 @@ function view(name) {
 
 function sourceWording(h) {
   switch (h.source) {
-    case "env": return `Managed externally (${h.detail})`;
-    case "file-external":
-      return h.detail && h.detail !== "files present, not written by hauth"
-        ? `Managed externally (${h.detail})`
-        : "Managed externally (local files)";
-    case "store": return "Logged in, synced to the store";
-    default: return h.installed === false ? "CLI not installed" : "Not logged in";
+    case "env": return `Signed in through the environment (${h.detail})`;
+    case "file-external": return h.synced ? "Signed in here, not shared with your other machines" : "Signed in";
+    case "store": return "Signed in, shared with your other machines";
+    default: return h.installed === false ? "Not installed" : "Not signed in";
   }
 }
 
+// shortState is a word or two, and how much it matters.
 function shortState(h) {
   const s = state.sessions[h.name];
-  if (s && s.state === "running") return "logging in…";
-  if (state.checking[h.name]) return "checking…";
-  if (h.source === "none") return h.installed === false ? "not installed" : "not logged in";
-  const src = { env: "env", "file-external": "external", store: "synced" }[h.source] || h.source;
-  const val = { valid: "valid", invalid: "invalid" }[h.validity];
-  return val ? `${src} · ${val}` : src;
+  if (s && s.state === "running") return [s.install ? "Installing…" : "Signing in…", "busy"];
+  if (h.source === "none") return h.installed === false ? ["Not installed", "off"] : ["Not signed in", "off"];
+  if (h.validity === "invalid") return ["Sign in again", "bad"];
+  if (h.source !== "env" && endsSoon(h)) return [`Sign in before ${shortDate(h.login_ends_at)}`, "wait"];
+  if (state.checking[h.name]) return ["Checking…", "busy"];
+  return ["Signed in", "ok"];
 }
 
-function dotClass(h) {
-  if (h.source === "none") return "dot none";
-  return `dot ${h.validity === "valid" ? "valid" : h.validity === "invalid" ? "invalid" : ""}`;
+const DAY = 86400 * 1000;
+
+function endsSoon(h) {
+  return !!h.login_ends_at && new Date(h.login_ends_at) - Date.now() < 5 * DAY;
+}
+
+function shortDate(iso) {
+  return new Date(iso).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
 }
 
 function relTime(iso) {
@@ -130,6 +145,24 @@ function relTime(iso) {
 
 /* ---------- rendering: list ---------- */
 
+const ICONS = {
+  chevron: "M6 3.5 10.5 8 6 12.5",
+  plus: "M8 3v10M3 8h10",
+  copy: "M6 6h7v7H6zM10 6V3H3v7h3",
+  check: "M3.5 8.5 6.5 11.5 12.5 4.5",
+};
+
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -140,21 +173,17 @@ function el(tag, cls, text) {
 function renderList() {
   listEl.textContent = "";
   if (!state.statuses.length) {
-    listEl.append(el("p", "empty", "No harnesses registered."));
+    listEl.append(el("p", "empty", "Nothing to sign in to."));
     return;
   }
   for (const h of state.statuses) {
     const row = el("button", "row");
     row.type = "button";
     row.dataset.name = h.name;
-    row.append(el("span", dotClass(h)));
-    const name = el("span", "name", h.name);
-    if (h.account) name.append(el("span", "account", h.account));
-    row.append(name);
-    const st = el("span", "state", shortState(h));
-    if (state.sessions[h.name] && state.sessions[h.name].state === "running") st.classList.add("busy");
-    row.append(st);
-    row.append(el("span", "chev", "›"));
+    const name = el("span", "name", nameOf(h.name));
+    name.append(el("span", "account", h.account || ABOUT[h.name] || ""));
+    const [word, tone] = shortState(h);
+    row.append(name, el("span", `status ${tone}`, word), icon("chevron"));
     row.addEventListener("click", () => openSheet(h.name, row));
     listEl.append(row);
   }
@@ -163,6 +192,7 @@ function renderList() {
 /* ---------- sheet ---------- */
 
 function openSheet(name, focusOrigin) {
+  state.remote = null;
   state.selected = name;
   state.returnFocus = focusOrigin || null;
   document.body.classList.add("sheet-open");
@@ -173,6 +203,7 @@ function openSheet(name, focusOrigin) {
 function closeSheet() {
   document.body.classList.remove("sheet-open");
   state.selected = null;
+  state.remote = null;
   closeTerm();
   if (state.returnFocus) state.returnFocus.focus({ preventScroll: true });
 }
@@ -180,34 +211,60 @@ function closeSheet() {
 $("#sheet-close").addEventListener("click", closeSheet);
 $("#backdrop").addEventListener("click", closeSheet);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && state.selected) closeSheet();
+  if (e.key === "Escape" && (state.selected || state.remote)) closeSheet();
 });
+
+// renderOpen redraws whichever sheet is open: a CLI or a remote.
+function renderOpen() {
+  if (state.remote) renderRemoteSheet(); else renderSheet();
+}
 
 function renderSheet() {
   const h = view(state.selected);
   if (!h) { closeSheet(); return; }
-  sheetName.textContent = h.name;
-  sheetBadge.textContent = h.refresh;
   const s = state.sessions[h.name];
+  sheetName.textContent = s && !s.install ? `Sign in to ${nameOf(h.name)}` : nameOf(h.name);
   if (s) renderFlow(h, s); else renderDetail(h);
 }
 
 /* ---------- sheet: detail ---------- */
 
-function actionBtn(label, cls, fn) {
-  const b = el("button", `btn ${cls || ""}`, label);
+function act(b, fn, where) {
+  b.type = "button";
   b.addEventListener("click", async () => {
     b.disabled = true;
-    try { await fn(); } catch (err) { toastError(err); }
+    try { await fn(); } catch (err) { toastError(err, where); }
     b.disabled = false;
   });
   return b;
 }
 
-function toastError(err) {
-  const n = el("div", "note", String(err.message || err));
-  sheetBody.prepend(n);
-  setTimeout(() => n.remove(), 6000);
+function actionBtn(label, cls, fn, where) {
+  return act(el("button", `btn ${cls || ""}`, label), fn, where);
+}
+
+// menuItem is a secondary action, with what it does in a few words.
+function menuItem(title, about, fn, cls) {
+  const b = el("button", `menu-item ${cls || ""}`);
+  b.append(el("span", "title", title), el("span", "about", about));
+  return act(b, fn);
+}
+
+// facts is a small table of [label, value, isCode].
+function facts(rows) {
+  const dl = el("dl", "facts");
+  for (const [k, v, code] of rows) {
+    if (v) dl.append(el("dt", null, k), el("dd", code ? "mono" : null, v));
+  }
+  return dl;
+}
+
+function toastError(err, where) {
+  const n = el("div", "note error", String(err.message || err));
+  n.setAttribute("role", "alert");
+  (where || sheetBody).prepend(n);
+  n.scrollIntoView({ block: "nearest" });
+  setTimeout(() => n.remove(), 9000);
 }
 
 function startLogin(h, methodID) {
@@ -249,66 +306,61 @@ function renderDetail(h) {
   sheetBody.textContent = "";
   autoCheck(h);
 
-  const line = el("div", "status-line");
-  line.append(el("span", dotClass(h)), el("span", null, sourceWording(h)));
-  sheetBody.append(line);
+  const head = el("div", "state-head");
+  head.append(el("span", `status ${shortState(h)[1]}`, h.validity === "invalid" ? "Signed out, or no longer valid" : sourceWording(h)));
+  sheetBody.append(head);
 
-  const kv = el("dl", "kv");
-  const add = (k, v, mono) => {
-    if (!v) return;
-    const r = el("div");
-    r.append(el("span", "k", k), el("span", mono ? "mono" : null, v));
-    kv.append(r);
-  };
-  add("account", h.account, true);
-  add("validity", state.checking[h.name] ? "checking…" : h.validity);
-  add("checked", relTime(h.checked_at));
-  add("sync", h.refresh === "none" ? "nothing to sync" : h.refresh, true);
-  add("lease", h.lease_holder ? `held by ${h.lease_holder}` : "", true);
-  sheetBody.append(kv);
-
+  if (!accountsEl.classList.contains("alone")) sheetBody.append(el("p", "hint", "For your terminal, and for agents that see the whole server. Your other agents have their own accounts."));
+  if (endsSoon(h) && h.source !== "none") sheetBody.append(el("p", "hint", "Sign in again before the date below, or the agents that use this account stop."));
   if (h.login_reason && !h.can_login) sheetBody.append(el("p", "note", h.login_reason));
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));
 
-  const actions = el("div", "actions");
+  const methods = h.can_login && h.installed !== false ? h.methods || [] : [];
+  const good = h.source !== "none" && h.validity !== "invalid" && !endsSoon(h);
   if (h.can_install) {
-    actions.append(actionBtn("Install CLI", "primary", async () => {
+    sheetBody.append(actionBtn(`Install ${nameOf(h.name)}`, "primary wide", async () => {
       const r = await api(`/api/harness/${h.name}/install`);
       state.sessions[h.name] = { id: r.session_id, state: "running", install: true, input: "none" };
       renderSheet();
       toggleTerm(true);
     }));
+  } else if (methods.length && !good) {
+    sheetBody.append(actionBtn("Sign in", "primary wide", () => startLogin(h, methods[0].id)));
   }
-  if (h.can_login && h.installed !== false) {
-    const methods = h.methods || [];
-    methods.forEach((m, i) => {
-      const label = i === 0 ? "Log in" : m.title;
-      actions.append(actionBtn(label, i === 0 ? "primary" : "", () => startLogin(h, m.id)));
-    });
-  }
-  if (h.check_is_expensive && !state.checking[h.name]) {
-    actions.append(actionBtn("Re-check", "", async () => {
+
+  sheetBody.append(facts([
+    ["Account", h.account],
+    ["Valid until", h.login_ends_at ? new Date(h.login_ends_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""],
+    ["Checked", h.source === "none" ? "" : state.checking[h.name] ? "now…" : relTime(h.checked_at)],
+    ["In use by", h.lease_holder, true],
+  ]));
+
+  const menu = el("div", "menu");
+  if (methods.length && good) menu.append(menuItem("Sign in again", "Or with another account", () => startLogin(h, methods[0].id)));
+  for (const m of methods.slice(1)) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id)));
+  if (h.check_is_expensive && !state.checking[h.name] && h.source !== "none") {
+    menu.append(menuItem("Check now", "Ask the provider whether this account still works", async () => {
       await api(`/api/harness/${h.name}/check?force=1`);
       await refreshStatus();
     }));
   }
   if (h.can_adopt) {
-    actions.append(actionBtn("Adopt into store", "", async () => {
-      if (!confirm(`Push ${h.name}'s existing credential files to the store? hauth did not create them.`)) return;
+    menu.append(menuItem("Share with my other machines", "Copies this sign-in to your store", async () => {
+      if (!confirm(`Copy the ${nameOf(h.name)} sign-in of this server to your store? Your other machines will use it.`)) return;
       await api(`/api/harness/${h.name}/adopt`);
       delete autoChecked[h.name];
       await refreshStatus();
     }));
   }
   if (h.can_logout) {
-    actions.append(actionBtn("Log out", "danger", async () => {
-      const extra = h.source === "file-external" ? " These files were not created by hauth." : "";
-      if (!confirm(`Log ${h.name} out and remove its local credentials?${extra}`)) return;
+    menu.append(menuItem("Sign out", "Removes the account from here", async () => {
+      const extra = h.source === "file-external" ? " You did not sign in through hauth." : "";
+      if (!confirm(`Sign out of ${nameOf(h.name)} here?${extra}`)) return;
       await api(`/api/harness/${h.name}/logout`);
       await refreshStatus();
-    }));
+    }, "danger"));
   }
-  sheetBody.append(actions);
+  if (menu.childElementCount) sheetBody.append(menu);
 }
 
 /* ---------- sheet: login flow ---------- */
@@ -320,13 +372,12 @@ function step(n, title, cls) {
   return li;
 }
 
-function copyButton(text, cls) {
+function copyButton(text, cls, label) {
   const b = el("button", `copy ${cls || ""}`);
   b.type = "button";
-  b.title = "Tap to copy";
-  const span = el("span", null, text);
-  const ico = el("span", "ico", "⧉");
-  b.append(span, ico);
+  const span = el("span", null, label || text);
+  if (!label) b.setAttribute("aria-label", `Copy ${text}`);
+  b.append(span, icon("copy"));
   b.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(text);
@@ -339,38 +390,79 @@ function copyButton(text, cls) {
       ta.remove();
     }
     b.classList.add("copied");
-    ico.textContent = "✓";
-    setTimeout(() => { b.classList.remove("copied"); ico.textContent = "⧉"; }, 1600);
+    b.lastChild.replaceWith(icon("check"));
+    setTimeout(() => { b.classList.remove("copied"); b.lastChild.replaceWith(icon("copy")); }, 1600);
   });
   return b;
 }
 
+const TOOL_HINTS = {
+  create: "Setting up your agent. The very first one takes a few minutes. You can close this page.",
+  connect: "Follow what the terminal says, then close it.",
+  shell: "This terminal is where the agent works. What you install here stays.",
+};
+
+// over tells a session that ended with nothing left to read. A pairing code
+// or an error may be the last thing "connect" printed, and a terminal that
+// closes at once says why.
+function over(s) {
+  if (s.state === "running") return false;
+  if (s.tool === "connect") return s.state === "canceled";
+  if (s.tool === "shell") return s.state !== "failed" || (s.endedAt ||= Date.now()) - s.shownAt > 5000;
+  return s.state === "succeeded";
+}
+
 function renderFlow(h, s) {
+  s.shownAt ||= Date.now();
+  if (s.state === "canceled" && !s.tool) {
+    // Back to where the sign-in started.
+    delete state.sessions[h.name];
+    closeTerm();
+    renderOpen();
+    return;
+  }
+  if (over(s)) {
+    // Success needs no page of its own: go back to what it was for.
+    if (!s.leaving) {
+      s.leaving = true;
+      (async () => {
+        await (state.remote ? refreshRemotes() : refreshStatus());
+        if (state.sessions[h.name] === s) delete state.sessions[h.name];
+        closeTerm();
+        if (state.remote || state.selected) renderOpen();
+      })();
+    }
+    return;
+  }
   sheetBody.textContent = "";
   const finished = s.state !== "running";
-  const succeeded = s.state === "succeeded";
 
-  if (s.install) {
+  if (s.tool) {
+    if (!finished) sheetBody.append(el("p", "hint", TOOL_HINTS[s.tool]));
+  } else if (s.install) {
     const w = el("div", "waiting");
     if (!finished) w.append(el("span", "spinner"));
-    w.append(el("span", null, finished ? "" : `Installing ${h.name}…`));
+    w.append(el("span", null, finished ? "" : `Installing ${nameOf(h.name)}…`));
     sheetBody.append(w);
-  } else {
+  } else if (!finished) {
     const steps = el("ol", "steps");
     const wantsInput = s.input && s.input !== "none";
 
     // 1: the sign-in link
-    const st1 = step(1, "Open on any device", s.url ? "done" : finished ? "pending" : "on");
+    const st1 = step(1, "Open the sign-in page", "on");
     if (s.url) {
-      st1.append(copyButton(s.url));
-      const a = el("a", "open-link", "open here instead");
+      let host = "";
+      try { host = new URL(s.url).host; } catch { /* shown without its host */ }
+      const a = el("a", "btn primary", host ? `Open ${host}` : "Open the page");
       a.href = s.url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      st1.append(a);
-    } else if (!finished) {
+      const links = el("div", "links");
+      links.append(a, copyButton(s.url, "", "Copy the link"));
+      st1.append(links);
+    } else {
       const w = el("div", "waiting");
-      w.append(el("span", "spinner"), el("span", null, "Waiting for the sign-in link…"));
+      w.append(el("span", "spinner"), el("span", null, "Getting the link…"));
       st1.append(w);
     }
     steps.append(st1);
@@ -378,43 +470,41 @@ function renderFlow(h, s) {
     // 2: the one-time code shown by the CLI, if the flow has one
     let n = 2;
     if (s.code) {
-      const st2 = step(n++, "Enter this code", s.prompt || succeeded ? "done" : finished ? "" : "on");
+      const st2 = step(n++, "Enter this code there", s.prompt ? "done" : "on");
       st2.append(copyButton(s.code, "code"));
       steps.append(st2);
     }
 
     // 3: paste back into the CLI, when the method takes input
     if (wantsInput) {
-      const st3 = step(n++, "Paste the code back here", s.prompt && !finished ? "on" : succeeded ? "done" : finished ? "" : "pending");
-      if (!finished) {
-        const form = el("form", "input-row");
-        const input = document.createElement("input");
-        input.placeholder = s.input === "token" ? "token" : "code";
-        input.autocomplete = "off";
-        input.autocapitalize = "off";
-        input.spellcheck = false;
-        const send = el("button", "btn primary", "Send");
-        send.type = "submit";
-        form.append(input, send);
-        form.addEventListener("submit", async (e) => {
-          e.preventDefault();
-          if (!input.value) return;
-          try {
-            await api(`/api/sessions/${s.id}/input`, { text: input.value });
-            input.value = "";
-          } catch (err) { toastError(err); }
-        });
-        st3.append(form);
-        if (s.prompt) setTimeout(() => input.focus({ preventScroll: true }), 50);
-      }
+      const st3 = step(n++, s.input === "token" ? "Paste your token here" : "Paste the code it gives you", s.prompt ? "on" : "pending");
+      const form = el("form", "input-row");
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", s.input === "token" ? "Token" : "Code");
+      input.autocomplete = "off";
+      input.autocapitalize = "off";
+      input.spellcheck = false;
+      const send = el("button", "btn primary", "Send");
+      send.type = "submit";
+      form.append(input, send);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!input.value) return;
+        try {
+          await api(`/api/sessions/${s.id}/input`, { text: input.value });
+          input.value = "";
+        } catch (err) { toastError(err); }
+      });
+      st3.append(form);
+      if (s.prompt) setTimeout(() => input.focus({ preventScroll: true }), 50);
       steps.append(st3);
     }
 
     // last: the CLI confirms
-    const last = step(n, s.install ? "Done" : "The CLI confirms", finished ? (succeeded ? "done" : "") : s.url ? "on" : "pending");
-    if (!finished) {
+    const last = step(n, "Done", "pending");
+    if (s.url) {
       const w = el("div", "waiting");
-      w.append(el("span", "spinner"), el("span", null, "Waiting for the CLI…"));
+      w.append(el("span", "spinner"), el("span", null, "This page updates by itself."));
       last.append(w);
     }
     steps.append(last);
@@ -422,29 +512,26 @@ function renderFlow(h, s) {
   }
 
   if (finished) {
-    const ok = s.state === "succeeded";
-    const msg = s.install
-      ? (ok ? "Installed" : "Install failed, open the terminal for details")
-      : (ok ? "Logged in. Credentials synced to the store." : s.state === "canceled" ? "Login canceled." : "Login failed, open the terminal for details.");
-    const out = el("div", `outcome ${ok ? "ok" : "bad"}`, (ok ? "✓ " : "✗ ") + msg);
-    sheetBody.append(out);
+    const terminal = s.tool === "connect" || s.tool === "shell";
+    const what = terminal ? "It stopped with an error." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
+    if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
+    else sheetBody.append(el("div", "outcome bad", state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");
-    done.append(actionBtn("Done", "primary", async () => {
+    done.append(actionBtn("Back", "primary wide", async () => {
       delete state.sessions[h.name];
       closeTerm();
-      await refreshStatus();
-      renderSheet();
+      if (state.remote) await refreshRemotes(); else await refreshStatus();
+      renderOpen();
     }));
     sheetBody.append(done);
   }
 
   const tools = el("div", "session-tools");
-  const termBtn = el("button", "linkish", state.termOpen ? "▾ terminal" : "▸ terminal");
+  const termBtn = el("button", "linkish", state.termOpen ? "Hide details" : "Show details");
   termBtn.addEventListener("click", () => toggleTerm());
   tools.append(termBtn);
   if (!finished) {
-    const cancel = el("button", "linkish", "cancel session");
-    cancel.style.color = "var(--danger)";
+    const cancel = el("button", "linkish", s.tool === "connect" || s.tool === "shell" ? "Close" : "Cancel");
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
     tools.append(cancel);
   }
@@ -510,7 +597,7 @@ function keybar() {
 function toggleTerm(force) {
   state.termOpen = force !== undefined ? force : !state.termOpen;
   if (!state.termOpen) teardownTerm();
-  renderSheet();
+  renderOpen();
 }
 
 function mountTerm(s, host) {
@@ -586,8 +673,8 @@ function session(harness) {
 
 function connect() {
   const es = new EventSource("/events");
-  es.onopen = () => { connEl.className = "conn live"; };
-  es.onerror = () => { connEl.className = "conn lost"; };
+  es.onopen = () => { connEl.className = "conn"; connEl.textContent = ""; };
+  es.onerror = () => { connEl.className = "conn lost"; connEl.textContent = "Offline, reconnecting…"; };
   es.onmessage = (e) => {
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
@@ -597,6 +684,9 @@ function connect() {
         break;
       case "status_changed":
         refreshSoon();
+        break;
+      case "remotes_changed":
+        refreshRemotes();
         break;
       case "session_url": {
         const s = session(ev.harness);
@@ -643,7 +733,8 @@ function seedSessions() {
       state.sessions[h.name] = {
         id: h.session_id,
         state: h.session_state,
-        input: methodInput(h),
+        input: methodInput(h, h.session_method),
+        install: h.session_method === "install",
         url: h.session_url,
         code: h.session_code,
         prompt: h.session_prompt,
@@ -662,7 +753,9 @@ function seedSessions() {
 
 function render() {
   renderList();
-  if (state.selected) renderSheet();
+  renderRemotes();
+  // The form of a new remote must survive background refreshes.
+  if (state.selected || (state.remote && state.remote !== "new")) renderOpen();
 }
 
 // Keep the sheet clear of the soft keyboard. Android shrinks the layout
@@ -682,6 +775,3 @@ if (window.visualViewport) {
   vv.addEventListener("scroll", applyInset);
 }
 
-loadCachedStatuses();
-refreshStatus();
-connect();

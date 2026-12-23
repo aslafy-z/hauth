@@ -3,6 +3,8 @@ package kiosk
 import (
 	"context"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 // Controller is the seam between the kiosk HTTP layer and the rest of hauth.
@@ -28,6 +30,23 @@ type Controller interface {
 	// Install installs the harness's CLI in a session so the UI can
 	// stream progress like a login flow.
 	Install(ctx context.Context, harness string) (sessionID string, err error)
+	// Remotes returns the supervised remote control servers of this host.
+	Remotes(ctx context.Context) RemotesView
+	// Projects lists what a new agent could work on.
+	Projects(ctx context.Context) ProjectsView
+	// AddRemote creates a remote. When that takes long (building a
+	// sandbox), sessionID names the session that shows its progress.
+	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
+	RestartRemote(ctx context.Context, id string) error
+	RemoveRemote(ctx context.Context, id string) error
+	// AllowRemote answers yes to Claude's one-time question about Remote
+	// Control. It is there for when the answer hauth gives by itself failed.
+	AllowRemote(ctx context.Context, id string) error
+	// RemoteSession opens a session for a remote: "connect" is the
+	// vendor's pairing or first-run confirmation, "login" and "github" the
+	// sign-ins of a container, "shell" a terminal inside it. Sessions of a remote carry
+	// its id where login sessions carry the harness name.
+	RemoteSession(ctx context.Context, id, kind string) (sessionID string, err error)
 	Attach(sessionID string) (AttachedSession, bool)
 	// Subscribe returns a channel of status and session events plus a
 	// cancel function. The channel is closed after cancel.
@@ -44,10 +63,14 @@ type HarnessView struct {
 	CheckedAt time.Time `json:"checked_at"`
 	Refresh   string    `json:"refresh"` // none | stable | rotating
 
+	// LoginEndsAt is when the provider ends this login, when known.
+	LoginEndsAt time.Time `json:"login_ends_at,omitzero"`
+
 	Methods []MethodView `json:"methods"`
 
-	SessionID    string `json:"session_id,omitempty"`
-	SessionState string `json:"session_state,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	SessionMethod string `json:"session_method,omitempty"` // a login method, "install" or "remote"
+	SessionState  string `json:"session_state,omitempty"`
 	// Accumulated artifacts of the active session, so clients that
 	// connect (or reconnect) mid-login can rebuild the flow: live events
 	// are not replayed.
@@ -57,7 +80,9 @@ type HarnessView struct {
 
 	// Installed reports whether the harness's CLI is on PATH; CanInstall
 	// is set when hauth knows how to install it.
-	Installed  bool `json:"installed"`
+	Installed bool `json:"installed"`
+	// Synced reports whether a store is configured, for wording only.
+	Synced     bool `json:"synced"`
 	CanInstall bool `json:"can_install"`
 
 	CanLogout    bool   `json:"can_logout"`
@@ -69,6 +94,60 @@ type HarnessView struct {
 	// network call; the UI shows an explicit "check" button for them.
 	CheckIsExpensive bool   `json:"check_is_expensive"`
 	LeaseHolder      string `json:"lease_holder,omitempty"`
+}
+
+// RemotesView is the state of remote control on this host.
+type RemotesView struct {
+	// Unavailable says why this host cannot supervise remotes; the UI
+	// then hides the whole section.
+	Unavailable string          `json:"unavailable,omitempty"`
+	Remotes     []remote.Remote `json:"remotes"`
+	// NoContainer says why containers cannot be used, empty when they can.
+	NoContainer string `json:"no_container,omitempty"`
+	// NoMicroVM is the same for micro-VMs.
+	NoMicroVM string `json:"no_microvm,omitempty"`
+	// Host names this machine.
+	Host string `json:"host,omitempty"`
+	// Shared are the logins sandboxed agents have in common.
+	Shared remote.SharedLogins `json:"shared"`
+	// Sessions are the current sessions of remotes, by remote id.
+	Sessions map[string]SessionView `json:"sessions"`
+}
+
+// SessionView lets a page that connects late rebuild a session.
+type SessionView struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	State  string `json:"state"`
+	URL    string `json:"url,omitempty"`
+	Code   string `json:"code,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+}
+
+// ProjectsView is what the project picker shows.
+type ProjectsView struct {
+	Folders []remote.Project `json:"folders"`
+	GitHub  []remote.Project `json:"github"`
+	// SignIn is set when a GitHub login on this host would list more.
+	SignIn bool `json:"sign_in,omitempty"`
+	// Error says why the GitHub list is missing.
+	Error string `json:"error,omitempty"`
+	// Clusters are the kubectl contexts an agent could run in.
+	Clusters []string `json:"clusters,omitempty"`
+}
+
+// RemoteRequest asks for a new remote. TrustFolder records that the user
+// was told a Claude project's own hooks and settings will run.
+type RemoteRequest struct {
+	Harness     string `json:"harness"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Place       string `json:"place"`
+	Access      string `json:"access"`
+	TrustFolder bool   `json:"trust_folder"`
+	Context     string `json:"context"`   // kubernetes only
+	Namespace   string `json:"namespace"` // kubernetes only
 }
 
 // MethodView describes one login method button.
@@ -91,7 +170,7 @@ type AttachedSession interface {
 }
 
 // Event is pushed to SSE clients. Type is one of: status_changed,
-// session_url, session_code, session_prompt, session_state.
+// remotes_changed, session_url, session_code, session_prompt, session_state.
 type Event struct {
 	Type      string `json:"type"`
 	Harness   string `json:"harness,omitempty"`

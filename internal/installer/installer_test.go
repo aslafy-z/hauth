@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestKnownAndBinaryFor(t *testing.T) {
@@ -337,6 +338,22 @@ func TestInstalledWithStubOnPath(t *testing.T) {
 	}
 }
 
+func TestInstalledWantsRecentEnough(t *testing.T) {
+	for output, want := range map[string]bool{
+		"1.5.21": false, "agy 1.6.0 (linux)": true, "1.6": true, "1.10.2": true, "2.0.0": true, "": true, "dev build": true,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\necho '"+output+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		withBinDir(t)
+		t.Setenv("PATH", dir+":/usr/bin:/bin")
+		if got := Installed("agy"); got != want {
+			t.Errorf("version %q: installed %v", output, got)
+		}
+	}
+}
+
 func TestInstalledSeesFreshBinDir(t *testing.T) {
 	dir := withBinDir(t)
 	t.Setenv("PATH", t.TempDir())
@@ -386,5 +403,27 @@ func TestInstallAllJoinsErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %v does not mention %s", err, want)
 		}
+	}
+}
+
+// The page asks for every CLI's state: one that hangs must not hold it up.
+func TestInstalledDoesNotWaitForHungCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the time limit")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nsleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withBinDir(t)
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	start := time.Now()
+	for range 2 {
+		if !Installed("agy") {
+			t.Error("a CLI that does not tell its version counts as missing")
+		}
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s", took)
 	}
 }
