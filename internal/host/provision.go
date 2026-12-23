@@ -75,9 +75,9 @@ func (h *Host) installPodman(ctx context.Context, out io.Writer) error {
 		cmds [][]string
 	}{
 		{"apt-get", [][]string{{"update"}, {"install", "--yes", "--no-install-recommends",
-			"podman", "passt", "uidmap", "netavark", "aardvark-dns", "dbus-user-session"}}},
-		{"dnf", [][]string{{"install", "--assumeyes", "podman"}}},
-		{"pacman", [][]string{{"--sync", "--refresh", "--needed", "--noconfirm", "podman"}}},
+			"podman", "uidmap", "dbus-user-session", "git"}}},
+		{"dnf", [][]string{{"install", "--assumeyes", "podman", "git"}}},
+		{"pacman", [][]string{{"--sync", "--refresh", "--needed", "--noconfirm", "podman", "git"}}},
 	} {
 		if _, err := exec.LookPath(pm.bin); err != nil {
 			continue
@@ -85,6 +85,15 @@ func (h *Host) installPodman(ctx context.Context, out io.Writer) error {
 		for _, args := range pm.cmds {
 			if err := h.stream(ctx, out, pm.bin, args...); err != nil {
 				return err
+			}
+		}
+		if pm.bin == "apt-get" {
+			// The network tools Podman wants depend on its version, and no
+			// release of Debian or Ubuntu has them all.
+			for _, name := range []string{"passt", "slirp4netns", "netavark", "aardvark-dns"} {
+				if err := h.stream(ctx, out, pm.bin, "install", "--yes", "--no-install-recommends", name); err != nil {
+					fmt.Fprintf(out, "%s is not available here, going on without it\n", name)
+				}
 			}
 		}
 		return nil
@@ -98,6 +107,10 @@ func (h *Host) stream(ctx context.Context, out io.Writer, name string, args ...s
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+	if name == "apt-get" {
+		// A new server is often still installing its first updates.
+		cmd.Args = append([]string{name, "-o", "DPkg::Lock::Timeout=300"}, args...)
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
