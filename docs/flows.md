@@ -11,12 +11,12 @@ One section per harness: the flow hauth drives, the env vars that short-circuit 
 
 ## gh (GitHub CLI)
 
-- Method `device`: `gh auth login --web --git-protocol https --skip-ssh-key --hostname github.com`. The CLI prints a one-time code and the `https://github.com/login/device` URL, then polls until the user approves. hauth surfaces both; no input is fed back to the CLI besides an Enter keypress when prompted to continue.
+- Method `device`: `gh auth login --web --git-protocol https --skip-ssh-key --hostname github.com`. The CLI prints a one-time code and the `https://github.com/login/device` URL, then polls until the user approves. hauth surfaces both; no input is fed back to the CLI besides an Enter keypress when prompted to continue, or to accept `gh` as the Git credential helper. Since 2.108 the token expires within hours and `gh` renews it.
 - Env short-circuit: `GH_TOKEN`, then `GITHUB_TOKEN`. When set, `gh` ignores `hosts.yml`, so the source is `env` and login is pointless while it is set.
 - Files: `~/.config/gh/hosts.yml`. Sync policy: stable.
 - Logout: `gh auth logout --hostname github.com`.
 - Status probe: cheap probe inspects files/env only; the expensive probe runs `gh auth status`.
-- Fixture status: synthetic. Needs a recorded transcript of a full device flow, including the "Press Enter to open" prompt wording.
+- Fixture status: the credential helper question is recorded from 2.108.0; the rest is synthetic. The daily contract test checks that the link of the current release is found.
 
 ## claude (Claude Code)
 

@@ -56,6 +56,22 @@ func TestDeviceDetector(t *testing.T) {
 	}
 }
 
+func TestCredentialHelperList(t *testing.T) {
+	raw, err := os.ReadFile("../../../testdata/gh-credential-helper.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enters := 0
+	for _, e := range common.ReplayTranscript(New(testCfg(t)).Methods()[0].Detect(), raw) {
+		if e.Respond == "\r" {
+			enters++
+		}
+	}
+	if enters != 1 {
+		t.Fatalf("answered %d times, want once", enters)
+	}
+}
+
 func TestProbeCheap(t *testing.T) {
 	cfg := testCfg(t)
 	writeHosts(t, cfg.Home)

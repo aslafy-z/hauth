@@ -13,7 +13,8 @@ test exercises. The first line of `gh-device.txt` is the real gh 2.97
 preamble (terminal status queries plus the git-credentials gate).
 `claude-auth-login.txt` (claude 2.1.357) and `agy-login-no-browser.txt`
 (agy 1.6.3) are real recordings of refused logins on Debian 13, with the
-URL parameters replaced.
+URL parameters replaced. `gh-credential-helper.txt` is the real first
+question of gh 2.108.0 on Debian 13.
 
 `fakecli/` is a stand-in harness CLI used by end-to-end tests and demo mode.
 It implements `login` (paste-code flow writing
