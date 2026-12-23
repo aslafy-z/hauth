@@ -20,13 +20,18 @@ const (
 	// An agent that fails seems to run during each new try, which can build an
 	// image, and hauth sometimes answers Claude's question by itself.
 	overAfter = 6 * time.Minute
-	// A phone that could not be reached is tried again this much later.
-	retryAlert = 2 * time.Minute
+	// A phone that could not be reached is tried again after this long, twice
+	// as long each time up to maxRetryAlert.
+	retryAlert    = 2 * time.Minute
+	maxRetryAlert = 30 * time.Minute
 	// Setups shorter than this end in front of whoever started them.
 	longSetup = time.Minute
 	// loginWarning is how long before a sign-in ends to say so.
 	loginWarning = 5 * 24 * time.Hour
 )
+
+// sandboxes stands for the remote in the needs all sandboxes share.
+const sandboxes = "sandboxes"
 
 // need is something only the owner can settle.
 type need struct {
@@ -43,8 +48,19 @@ type watch struct {
 
 type lasting struct {
 	first, last time.Time
-	tried       time.Time // when an alert last left
-	told        bool      // and arrived
+	next        time.Time // no alert leaves before
+	wait        time.Duration
+	told        bool // one arrived
+}
+
+// forget makes the needs of a remote new again, or those of all with an empty
+// id. The owner who just acted wants to hear if that did not hold.
+func (w *watch) forget(id string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	maps.DeleteFunc(w.needs, func(key string, _ *lasting) bool {
+		return id == "" || strings.HasSuffix(key, " "+id)
+	})
 }
 
 // settle records whether an alert arrived.
@@ -71,8 +87,9 @@ func (w *watch) due(list []remote.Remote, now time.Time) map[string]need {
 			w.needs[key] = l
 		}
 		l.last = now
-		if !l.told && now.Sub(l.first) >= n.after && now.Sub(l.tried) >= retryAlert {
-			l.tried = now
+		if !l.told && now.Sub(l.first) >= n.after && !now.Before(l.next) {
+			l.wait = min(max(2*l.wait, retryAlert), maxRetryAlert)
+			l.next = now.Add(l.wait)
 			out[key] = n
 		}
 	}
@@ -86,6 +103,7 @@ func needsOf(list []remote.Remote, now time.Time) map[string]need {
 	for _, r := range list {
 		switch {
 		case r.State == remote.StateStopped:
+		case r.Starting: // or hauth is answering Claude's question
 		case r.NeedsLogin && r.SharesLogin():
 			waiting = append(waiting, r.Name)
 		case r.NeedsLogin:
@@ -104,7 +122,7 @@ func needsOf(list []remote.Remote, now time.Time) map[string]need {
 		if len(waiting) > 1 {
 			title = fmt.Sprintf("%d agents need you", len(waiting))
 		}
-		out["login"] = need{title, "Sign in to Claude on hauth's page: " + strings.Join(waiting, ", ") + ".", waitingAlert}
+		out["login "+sandboxes] = need{title, "Sign in to Claude on hauth's page: " + strings.Join(waiting, ", ") + ".", waitingAlert}
 	}
 	return out
 }

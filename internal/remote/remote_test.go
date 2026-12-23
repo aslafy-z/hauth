@@ -23,12 +23,16 @@ type fakeSystemd struct {
 	show  string
 	log   string
 	down  bool
+	fails string // the systemctl command that does
 }
 
 func (f *fakeSystemd) run(_ context.Context, name string, args ...string) (string, string, int, error) {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	if f.down {
 		return "", "Failed to connect to bus", 1, nil
+	}
+	if f.fails != "" && slices.Contains(args, f.fails) {
+		return "", "interrupted", 1, nil
 	}
 	if name == "journalctl" && f.log != "" {
 		return f.log, "", 0, nil
@@ -353,6 +357,23 @@ func TestStoppedStaysStopped(t *testing.T) {
 	}
 	if list, _ = m.List(ctx); len(list[0].Log) != 1 || !strings.Contains(list[0].Log[0], "folder is gone") {
 		t.Errorf("log %q", list[0].Log)
+	}
+}
+
+// A first setup cut short leaves nothing that looks like a stopped agent.
+func TestFirstSetupCutShort(t *testing.T) {
+	for _, step := range []string{"daemon-reload", "enable"} {
+		m, f, home := newTest(t)
+		s := Spec{Harness: "claude", Dir: mkdir(t, home, "web")}
+		f.fails, f.show = step, "disabled\n"
+		if _, err := m.Add(t.Context(), s, io.Discard); err == nil {
+			t.Fatalf("%s: no error", step)
+		}
+		f.fails, f.calls = "", nil
+		id, err := m.Add(t.Context(), s, io.Discard)
+		if err != nil || !f.called("enable "+unitName(id)) || !f.called("restart --no-block "+unitName(id)) {
+			t.Errorf("%s: the next try did not start it: %v, %v", step, err, f.calls)
+		}
 	}
 }
 

@@ -196,6 +196,7 @@ func (a *App) RestartRemote(ctx context.Context, id string) error {
 	defer a.remotesChanged()
 	ctx, cancel := detached(ctx)
 	defer cancel()
+	a.needs.forget(id)
 	return a.cfg.Remotes.Restart(ctx, id)
 }
 
@@ -218,6 +219,7 @@ func (a *App) StartRemote(ctx context.Context, id string) error {
 	defer a.remotesChanged()
 	ctx, cancel := detached(ctx)
 	defer cancel()
+	a.needs.forget(id)
 	return a.cfg.Remotes.Start(ctx, id)
 }
 
@@ -340,7 +342,11 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 	if err != nil {
 		return "", err
 	}
-	return a.startTool(ctx, id, m, func(session.State) {
+	return a.startTool(ctx, id, m, func(state session.State) {
+		if kind != "shell" && state == session.StateSucceeded {
+			a.needs.forget(id)
+			a.needs.forget(sandboxes)
+		}
 		end, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := a.cfg.Remotes.EndTool(end, m); err != nil {
@@ -382,8 +388,8 @@ func (a *App) pollRemotes(ctx context.Context) {
 		a.openDoors(ctx, list)
 	}
 	var (
-		last  []string
-		needs watch
+		last    []string
+		alertTo string
 	)
 	for {
 		select {
@@ -402,9 +408,13 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			a.answerClaude(list)
 			a.openDoors(ctx, list)
-			if a.alerts.Address() != "" {
-				for key, n := range needs.due(list, time.Now()) {
-					a.tell(n, func(arrived bool) { needs.settle(key, arrived) })
+			if to := a.alerts.Address(); to != alertTo {
+				a.needs.forget("") // another phone knows nothing yet
+				alertTo = to
+			}
+			if alertTo != "" {
+				for key, n := range a.needs.due(list, time.Now()) {
+					a.tell(n, func(arrived bool) { a.needs.settle(key, arrived) })
 				}
 			}
 			now := make([]string, 0, len(list))

@@ -617,13 +617,14 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := common.WriteFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
 		return "", err
 	}
-	if _, err := m.systemctl(ctx, "daemon-reload"); err != nil {
-		return "", err
-	}
-	if stopped {
+	_, err = m.systemctl(ctx, "daemon-reload")
+	if err == nil && stopped {
 		return id, nil // new settings are no reason to start it
 	}
-	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+	if err == nil {
+		_, err = m.systemctl(ctx, "enable", unitName(id))
+	}
+	if err != nil {
 		if !recorded { // or the next try would take it for one that was stopped
 			_ = os.Remove(filepath.Join(m.unitDir(), unitName(id)))
 		}

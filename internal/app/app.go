@@ -55,6 +55,7 @@ type App struct {
 
 	projects projectList
 	alerts   *alert.Sender
+	needs    watch
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event
