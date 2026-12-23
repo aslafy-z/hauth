@@ -37,6 +37,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	v.Remotes = append(v.Remotes, list...)
 	v.Host, _ = os.Hostname()
 	v.Shared = a.cfg.Remotes.SharedLogins()
+	v.Alerts = a.alerts.Address() != ""
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}
@@ -148,8 +149,10 @@ func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.Stat
 		argv = append(argv, "--can-start-agents")
 	}
 	m := adapter.Method{ID: "create", Title: "Prepare the agent", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	started := time.Now()
 	return a.startTool(ctx, s.ID(), m, func(state session.State) {
 		a.remotesChanged()
+		a.tellSetup(s.Name, started, state)
 		if done != nil {
 			done(state)
 		}
@@ -374,7 +377,10 @@ func (a *App) pollRemotes(ctx context.Context) {
 	if list, err := a.cfg.Remotes.List(ctx); err == nil {
 		a.openDoors(ctx, list)
 	}
-	var last []string
+	var (
+		last  []string
+		needs watch
+	)
 	for {
 		select {
 		case <-ctx.Done():
@@ -392,6 +398,9 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			a.answerClaude(list)
 			a.openDoors(ctx, list)
+			for _, n := range needs.due(list, time.Now()) {
+				a.tell(n)
+			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
 				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))

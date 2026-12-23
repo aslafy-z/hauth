@@ -297,12 +297,12 @@ func proxied(r *http.Request) bool {
 }
 
 // reachesAgents reports whether a request starts an agent, enters one, or
-// tells what is on the host.
+// tells what is on the host, or has it write to an address.
 func (s *Server) reachesAgents(r *http.Request) bool {
 	if strings.HasPrefix(r.URL.Path, "/api/remotes") {
 		return r.Method != http.MethodGet
 	}
-	if r.URL.Path == "/api/projects" {
+	if r.URL.Path == "/api/projects" || r.URL.Path == "/api/alerts" {
 		return true
 	}
 	for _, prefix := range []string{"/ws/sessions/", "/api/sessions/"} {

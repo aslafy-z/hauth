@@ -77,6 +77,13 @@ func (c *stubController) Install(_ context.Context, harness string) (string, err
 	c.installed = harness
 	return "install-1", nil
 }
+func (c *stubController) Alerts() AlertsView {
+	return AlertsView{Address: "https://ntfy.example.com/x"}
+}
+func (c *stubController) SetAlerts(_ context.Context, address string) error {
+	c.remoteCalls = append(c.remoteCalls, "alerts "+address)
+	return nil
+}
 func (c *stubController) Remotes(context.Context) RemotesView { return c.remotes }
 func (c *stubController) AddRemote(_ context.Context, r RemoteRequest) (string, string, error) {
 	c.remoteCalls = append(c.remoteCalls, "add "+r.Harness+" "+r.Dir)

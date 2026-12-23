@@ -118,6 +118,8 @@ hauth remote remove <id>       # the project folder stays; --force if its contai
 
 An agent whose server ends is started again after 90 seconds, and right after a sign-in. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
 
+To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
+
 To move an agent to another place, or change what it may do, add it again with the new options.
 
 ## Uninstall
@@ -130,4 +132,6 @@ rm ~/.config/systemd/user/hauth.service
 rm -rf ~/.local/share/hauth ~/.local/state/hauth
 ```
 
-`~/.local/share/hauth/sandbox` holds the sandboxes' logins.
+`~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
+
+To sign the sandboxes out of an account and keep them, open a terminal in one (`hauth remote shell <id>`) and run `claude auth logout`, `gh auth logout` or `glab auth logout`.

@@ -1,0 +1,68 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/remote"
+)
+
+func TestWatch(t *testing.T) {
+	now := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	agent := func(name string, change func(*remote.Remote)) remote.Remote {
+		r := remote.Remote{ID: "claude-" + name, Name: name, Place: remote.PlaceContainer, State: remote.StateRunning}
+		change(&r)
+		return r
+	}
+	ok := func(*remote.Remote) {}
+	signedOut := func(r *remote.Remote) { r.State, r.NeedsLogin = remote.StateRetrying, true }
+	failing := func(r *remote.Remote) { r.State = remote.StateRetrying }
+	stopped := func(r *remote.Remote) { r.State = remote.StateStopped }
+	endsSoon := func(r *remote.Remote) { r.LoginEndsAt = now.Add(48 * time.Hour) }
+
+	// run polls every 15 seconds, as the page's server does.
+	run := func(w *watch, minutes int, list func(tick int) []remote.Remote) string {
+		var titles []string
+		for i := range minutes * 4 {
+			now = now.Add(15 * time.Second)
+			for _, n := range w.due(list(i), now) {
+				titles = append(titles, n.title)
+			}
+		}
+		return strings.Join(titles, "; ")
+	}
+	always := func(list ...remote.Remote) func(int) []remote.Remote {
+		return func(int) []remote.Remote { return list }
+	}
+
+	w := &watch{}
+	if got := run(w, 10, always(agent("a", ok), agent("b", stopped))); got != "" {
+		t.Errorf("nothing wrong: %s", got)
+	}
+	if got := run(w, 1, always(agent("a", signedOut))); got != "" {
+		t.Errorf("while its owner signs in: %s", got)
+	}
+	if got := run(w, 60, always(agent("a", signedOut), agent("b", signedOut))); got != "2 agents need you" {
+		t.Errorf("signed out for long: %s", got)
+	}
+	if got := run(w, 60, always(agent("a", ok), agent("b", ok))); got != "" {
+		t.Errorf("signed in: %s", got)
+	}
+	if got := run(w, 10, always(agent("a", signedOut))); got != "a needs you" {
+		t.Errorf("signed out again: %s", got)
+	}
+	// Each new try looks like it runs.
+	flapping := func(i int) []remote.Remote {
+		if i%6 == 0 {
+			return always(agent("shop", ok))(i)
+		}
+		return always(agent("shop", failing))(i)
+	}
+	if got := run(&watch{}, 60, flapping); got != "shop keeps failing" {
+		t.Errorf("failing: %s", got)
+	}
+	if got := run(&watch{}, 60, always(agent("a", endsSoon), agent("b", endsSoon))); got != "Sign in to Claude before Jan 12" {
+		t.Errorf("sign-in about to end: %s", got)
+	}
+}
