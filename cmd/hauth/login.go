@@ -46,7 +46,7 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&method, "method", "", "login method id (default: the harness's first method)")
-	cmd.Flags().StringVar(&host, "host", "", "your own GitHub Enterprise (gh) or GitLab (glab) server")
+	cmd.Flags().StringVar(&host, "host", "", "GitHub Enterprise (gh) or GitLab Self-Managed (glab) server")
 	cmd.Flags().BoolVar(&noStore, "no-store", false, "do not push the result to the store")
 	return cmd
 }
