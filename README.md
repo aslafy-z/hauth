@@ -100,7 +100,7 @@ Core concepts:
 
 ## Install
 
-On Linux, without root; installs to `~/.local/bin` and starts hauth at boot:
+On Linux, without root, into `~/.local/bin`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh

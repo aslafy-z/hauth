@@ -18,9 +18,10 @@ On a machine you already use, without root:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
+~/.local/bin/hauth setup   # starts the page now and at every boot
 ```
 
-`hauth doctor` checks the host and says how to fix what is wrong. Running the installer again updates hauth.
+`hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay.
 
 ## Open the page
 
