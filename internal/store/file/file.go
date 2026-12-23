@@ -114,7 +114,14 @@ func writeFileAtomic(abs string, content []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+	// A lease is renewed all the time and means nothing after a crash.
+	if filepath.Base(abs) != leaseFile {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	return os.Rename(name, abs)
