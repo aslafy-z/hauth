@@ -31,6 +31,8 @@ Release binaries land in `~/.local/bin` (add it to PATH); official install scrip
 | agy | official install script | `https://antigravity.google/cli/install.sh` (installs to `~/.local/bin/agy`) |
 | copilot | npm package | `@github/copilot` (npm is the only documented install channel); install-only, hauth does not manage its credentials |
 
+A CLI too old for the sign-in commands hauth runs (Claude Code before 2.1.126, Antigravity before 1.6) counts as not installed: `hauth install`, or the page's Install button, puts a current one in `~/.local/bin`.
+
 Install scripts are fetched by hauth itself and run with `bash`; `curl` is not required. `GITHUB_TOKEN`, when set, is used for GitHub API rate limits.
 
 ## Log locations

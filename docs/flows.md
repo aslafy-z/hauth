@@ -49,7 +49,7 @@ Verified against claude 2.1.357 on Debian 13 (refused login recorded; a complete
 
 ## agy (Antigravity CLI)
 
-Verified against agy 1.6.3 on Debian 13 (refused login recorded; a completed one is not). Older versions (1.5.21 checked) have no `login` command: update the CLI with `hauth install agy --force`.
+Verified against agy 1.6.3 on Debian 13 (refused login recorded; a completed one is not). Older versions (1.5.21 checked) have no `login` command: hauth shows them as not installed, and installing replaces them.
 
 - Method `paste_code`: `agy login --no-browser`. It prints a Google sign-in URL and waits for the authorization code or the full callback URL, then exits.
 - Env short-circuit: none documented.

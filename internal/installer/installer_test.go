@@ -337,6 +337,22 @@ func TestInstalledWithStubOnPath(t *testing.T) {
 	}
 }
 
+func TestInstalledWantsRecentEnough(t *testing.T) {
+	for output, want := range map[string]bool{
+		"1.5.21": false, "agy 1.6.0 (linux)": true, "1.6": true, "1.10.2": true, "2.0.0": true, "": true, "dev build": true,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\necho '"+output+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		withBinDir(t)
+		t.Setenv("PATH", dir+":/usr/bin:/bin")
+		if got := Installed("agy"); got != want {
+			t.Errorf("version %q: installed %v", output, got)
+		}
+	}
+}
+
 func TestInstalledSeesFreshBinDir(t *testing.T) {
 	dir := withBinDir(t)
 	t.Setenv("PATH", t.TempDir())
