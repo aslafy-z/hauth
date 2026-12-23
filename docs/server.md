@@ -58,7 +58,7 @@ The first start in a sandbox builds its image, which takes a few minutes. Then s
 | `host` | everything your user can | nothing |
 | `container` | its project folder and the internet | rootless Podman |
 | `microvm` (experimental) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
-| `kubernetes` (experimental) | its own clone in a pod of your cluster, with no access to the cluster's API | `kubectl` on this host |
+| `kubernetes` (experimental) | its own clone in a pod of your cluster, without credentials for the cluster's API | `kubectl` on this host |
 
 All sandboxes of a server share one home directory, so you sign in once for all of them. It is separate from your own: a sandboxed agent sees neither your SSH keys nor the logins of the host. Each cluster agent has its own home and login.
 
