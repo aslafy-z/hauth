@@ -9,6 +9,15 @@ mise install     # Go, goreleaser, golangci-lint
 mise tasks       # list available tasks
 ```
 
+To see the page with your changes, on Linux:
+
+```sh
+mise run build
+./hauth agent --store none --listen 127.0.0.1:43999
+```
+
+It shows the logins and agents of your own user, and what you do there is real. `--store none` keeps it from copying your logins. For anything that installs, adds or removes agents, use a virtual machine or a container with systemd.
+
 Common tasks:
 
 ```sh
@@ -28,6 +37,19 @@ Without mise, plain `go build ./...` and `go test ./...` work; CI runs gofmt, `g
 - Unit tests live next to their packages. Detector tests run against transcript fixtures in `testdata/`.
 - End-to-end tests use the fake adapter (`HAUTH_ENABLE_FAKE=1`) so no real provider is contacted.
 - If you touch an adapter, update its fixture and its section in `docs/flows.md`, including the verification status.
+
+## Where things are
+
+| Folder | What it holds |
+|---|---|
+| `internal/remote` | agents: systemd units, containers, micro-VMs, Kubernetes, projects |
+| `internal/kiosk` | the page: HTTP API and, in `static`, plain HTML, CSS and JavaScript without a build step |
+| `internal/app` | what connects the page to agents, logins and the store |
+| `internal/adapter` | one package per CLI: how it signs in and where it keeps its login |
+| `internal/session` | terminals of logins, with secrets removed from what they show |
+| `internal/host`, `install.sh` | setting a server up, and `hauth doctor` |
+
+There is no database: the systemd unit files are the only record of agents. Keep it that way, and prefer the standard library to a new dependency.
 
 ## Adding a harness adapter
 

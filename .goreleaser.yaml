@@ -51,7 +51,7 @@ dockers:
     build_flag_templates:
       - --platform=linux/amd64
       - --label=org.opencontainers.image.title={{ .ProjectName }}
-      - --label=org.opencontainers.image.description=Harness auth broker for cloud workspaces
+      - --label=org.opencontainers.image.description=Coding agents on your own server, driven from your phone
       - --label=org.opencontainers.image.url=https://github.com/aslafy-z/hauth
       - --label=org.opencontainers.image.source=https://github.com/aslafy-z/hauth
       - --label=org.opencontainers.image.version={{ .Version }}
@@ -68,7 +68,7 @@ dockers:
     build_flag_templates:
       - --platform=linux/arm64
       - --label=org.opencontainers.image.title={{ .ProjectName }}
-      - --label=org.opencontainers.image.description=Harness auth broker for cloud workspaces
+      - --label=org.opencontainers.image.description=Coding agents on your own server, driven from your phone
       - --label=org.opencontainers.image.url=https://github.com/aslafy-z/hauth
       - --label=org.opencontainers.image.source=https://github.com/aslafy-z/hauth
       - --label=org.opencontainers.image.version={{ .Version }}

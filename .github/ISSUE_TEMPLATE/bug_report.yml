@@ -24,6 +24,24 @@ body:
     validations:
       required: true
   - type: dropdown
+    id: place
+    attributes:
+      label: Where the agent runs
+      options:
+        - container
+        - micro-VM
+        - Kubernetes
+        - on the server
+        - no agent, only a login
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `hauth doctor`
+      description: It tells the distribution and what is missing. Remove names you do not want public.
+      render: text
+  - type: dropdown
     id: store
     attributes:
       label: Store backend
