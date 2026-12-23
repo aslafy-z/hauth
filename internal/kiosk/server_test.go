@@ -347,4 +347,4 @@ func TestInstallRoute(t *testing.T) {
 	}
 }
 
-func (c *stubController) Projects(context.Context) ProjectsView { return ProjectsView{} }
+func (c *stubController) Projects(context.Context, bool) ProjectsView { return ProjectsView{} }

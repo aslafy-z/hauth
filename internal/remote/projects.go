@@ -108,11 +108,9 @@ func (m *Manager) Online(ctx context.Context, folders []Project) ([]Project, err
 				if s.CLI != c.name {
 					continue
 				}
-				one, cancel := context.WithTimeout(ctx, common.PerHost)
-				if lists[i], errs[i] = m.projectsOn(one, s); errs[i] != nil {
+				if lists[i], errs[i] = m.projectsOn(ctx, s); errs[i] != nil {
 					errs[i] = fmt.Errorf("%s: %w", s.Host, errs[i])
 				}
-				cancel()
 			}
 		})
 	}
@@ -131,22 +129,13 @@ func (m *Manager) projectsOn(ctx context.Context, s Site) ([]Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv := []string{bin, "api", "--hostname", s.Host,
-		"user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator,organization_member"}
+	query := "user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator,organization_member"
 	if s.CLI == "glab" {
-		// Its --hostname takes no port.
-		argv = []string{"env", "GITLAB_HOST=" + s.Host, bin, "api",
-			"projects?membership=true&archived=false&simple=true&order_by=last_activity_at&per_page=100"}
+		query = "projects?membership=true&archived=false&simple=true&order_by=last_activity_at&per_page=100"
 	}
-	out, stderr, code, err := m.cfg.Runner(ctx, argv[0], argv[1:]...)
+	out, err := m.ask(ctx, s, bin, query)
 	if err != nil {
 		return nil, err
-	}
-	if ctx.Err() != nil {
-		return nil, errors.New("no answer")
-	}
-	if code != 0 {
-		return nil, errors.New(cmp.Or(errorLine(stderr), "no answer"))
 	}
 	// Each of the two fills its own names.
 	var repos []struct {
@@ -175,6 +164,33 @@ func (m *Manager) projectsOn(ctx context.Context, s Site) ([]Project, error) {
 		}
 	}
 	return list, nil
+}
+
+// ask reads one address of a site's API.
+func (m *Manager) ask(ctx context.Context, s Site, bin, query string) (string, error) {
+	unlock, err := common.LockCLI(ctx, m.cfg.Home, s.CLI)
+	if err != nil {
+		return "", errors.New("no answer")
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(ctx, common.PerHost)
+	defer cancel()
+	argv := []string{bin, "api", "--hostname", s.Host, query}
+	if s.CLI == "glab" {
+		// Its --hostname takes no port.
+		argv = []string{"env", "GITLAB_HOST=" + s.Host, bin, "api", query}
+	}
+	out, stderr, code, err := m.cfg.Runner(ctx, argv[0], argv[1:]...)
+	if err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil {
+		return "", errors.New("no answer")
+	}
+	if code != 0 {
+		return "", errors.New(cmp.Or(errorLine(stderr), "no answer"))
+	}
+	return out, nil
 }
 
 // errorLine is what a CLI said went wrong. glab puts a title above it.
@@ -335,6 +351,9 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 		if err != nil || !strings.EqualFold(site.Host, u.Host) {
 			continue
 		}
+		// A token about to end is renewed here, under the lock, rather than by
+		// the helper. When this fails, git says what is wrong.
+		_, _ = m.ask(ctx, site, bin, "user")
 		// Private repositories, without changing the user's git settings.
 		helper := "credential.https://" + u.Host + ".helper="
 		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(bin, "'", `'\''`) + "' auth git-credential"}, args...)

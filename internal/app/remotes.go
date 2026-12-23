@@ -60,16 +60,19 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 }
 
 // Projects implements kiosk.Controller.
-func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
+func (a *App) Projects(ctx context.Context, online bool) kiosk.ProjectsView {
 	v := kiosk.ProjectsView{Folders: []remote.Project{}, Online: []remote.Project{}, Sites: []remote.Site{}}
 	if a.cfg.Remotes == nil {
 		return v
 	}
 	v.Folders = append(v.Folders, a.cfg.Remotes.Folders()...)
 	v.Clusters = a.cfg.Remotes.Clusters(ctx)
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	v.Sites = append(v.Sites, a.cfg.Remotes.Sites()...)
+	if !online {
+		return v
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
 	repos, err := a.cfg.Remotes.Online(ctx, v.Folders)
 	v.Online = append(v.Online, repos...)
 	if err != nil {

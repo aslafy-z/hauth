@@ -275,6 +275,19 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
+// ownCredentials refuses a change of the stored credentials that another
+// machine keeps fresh: what this one has may be out of date.
+func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
+	if a.cfg.Syncer == nil || ad.Refresh() != adapter.RefreshRotating {
+		return nil
+	}
+	held, holder, err := a.cfg.Syncer.Leases().EnsureHolder(ctx, ad.Name())
+	if err == nil && !held {
+		return fmt.Errorf("credentials for %s are owned by %s; take-over happens automatically once its lease expires", ad.Name(), holder)
+	}
+	return nil
+}
+
 // StartLogin implements kiosk.Controller. Starting a new session for a
 // harness cancels the previous one. For rotating harnesses backed by a
 // store, the lease is acquired first so the login's result may be pushed.
@@ -287,11 +300,8 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err != nil {
 		return "", err
 	}
-	if a.cfg.Syncer != nil && ad.Refresh() == adapter.RefreshRotating {
-		held, holder, err := a.cfg.Syncer.Leases().EnsureHolder(ctx, harness)
-		if err == nil && !held {
-			return "", fmt.Errorf("credentials for %s are owned by %s; take-over happens automatically once its lease expires", harness, holder)
-		}
+	if err := a.ownCredentials(ctx, ad); err != nil {
+		return "", err
 	}
 
 	a.mu.Lock()
@@ -456,6 +466,11 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
+	if src == adapter.SourceStore {
+		if err := a.ownCredentials(ctx, ad); err != nil {
+			return err
+		}
+	}
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err
 	}
@@ -470,9 +485,21 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 }
 
 // Relogin implements kiosk.Controller: logout, then the default method, as
-// one operation so the user never ends up half logged out.
+// one operation so the user never ends up half logged out. The logins to other
+// servers than the default one stay.
 func (a *App) Relogin(ctx context.Context, harness string) (string, error) {
-	if err := a.Logout(ctx, harness); err != nil {
+	out := func() error { return a.Logout(ctx, harness) }
+	if ad, _ := adapter.Get(harness); ad != nil {
+		if h, ok := ad.(adapter.Hosted); ok && len(h.Hosts()) > 0 {
+			out = func() error {
+				if !slices.Contains(h.Hosts(), h.DefaultHost()) {
+					return nil
+				}
+				return a.LogoutHost(ctx, harness, h.DefaultHost())
+			}
+		}
+	}
+	if err := out(); err != nil {
 		return "", err
 	}
 	return a.StartLogin(ctx, harness, "", "")

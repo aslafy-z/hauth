@@ -61,11 +61,12 @@ function seedRemoteSessions() {
     // One that could not be prepared stays listed until it is read: nothing
     // else says why it is missing.
     const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
-    if (!s && (v.state === "running" || failed)) {
-      state.sessions[id] = {
+    if (replaced.has(v.id)) continue;
+    if (!s && failed || (!s || s.id !== v.id) && v.state === "running") {
+      putSession(id, {
         id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
         url: v.url, code: v.code, prompt: v.prompt,
-      };
+      });
     } else if (s && s.id === v.id) {
       s.tool = tool; // started elsewhere: its first event does not say what it is
       s.site = v.site || s.site;
@@ -404,10 +405,10 @@ function talk(r) {
 async function remoteSession(r, kind, to = {}) {
   const res = await api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined);
   const tool = kind === "login" || kind === "site" ? undefined : kind;
-  state.sessions[r.id] = {
+  putSession(r.id, {
     id: res.session_id, state: "running", tool, cli: to.cli, method: to.method, site: to.cli && siteHost(to.cli, to.host),
     input: kind === "login" ? "code" : to.method === "token" ? "token" : "none",
-  };
+  });
   if (state.remote === "new") state.remote = r.id;
   if (tool) toggleTerm(true); else renderOpen();
   setTimeout(refreshRemotes, 900);
@@ -545,15 +546,9 @@ function projectPicker(picked, onChange) {
     const busy = here.filter(agentOf);
     busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));
     busyTitle.hidden = busyList.hidden = !busy.length;
-    note.textContent = data.error || (text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
+    note.textContent = data.error || (data.partial ? "Looking for your online projects…" : text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
     // One tap each until there is one; then a single line for the others.
-    const own = async (to) => {
-      const h = view(to.cli);
-      if (h.can_install) throw new Error(`Install ${NAMES[to.cli]} first, in the accounts of the server.`);
-      await startLogin(h, to.method, to.host);
-      state.remote = null;
-      renderSheet();
-    };
+    const own = (to) => signInAt(view(to.cli), to);
     const connect = (title, about, go) => {
       const b = el("button", "row project");
       b.type = "button";
@@ -584,11 +579,14 @@ function projectPicker(picked, onChange) {
     if (first && search.value.trim()) first.click();
   });
   draw();
-  fetch("/api/projects").then((res) => {
+  const read = (address) => fetch(address).then((res) => {
     if (!res.ok) throw new Error(res.statusText);
     return res.json();
-  }).then((v) => { data = v; state.clusters = v.clusters || []; draw(); }).catch(() => {
-    data = { folders: [], online: [], error: "Could not list your projects. Paste a link, or type a folder starting with ~/." };
+  });
+  // The folders of the server do not wait for the sites.
+  read("/api/projects?only=folders").then((v) => { if (!data) { data = { ...v, partial: v.sites.length > 0 }; draw(); } }).catch(() => {});
+  read("/api/projects").then((v) => { data = v; state.clusters = v.clusters || []; draw(); }).catch(() => {
+    data = { folders: data?.folders || [], online: [], error: "Could not list your projects. Paste a link, or type a folder starting with ~/." };
     draw();
   });
   return box;
@@ -685,7 +683,7 @@ function renderChangeForm(r) {
     go.disabled = true;
     try {
       const res = await api("/api/remotes", { harness: "claude", dir: r.dir, place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
-      if (res.session_id) state.sessions[res.id] = { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name };
+      if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name });
       state.remote = res.id;
       await refreshRemotes();
     } catch (err) { toastError(err); }
@@ -774,7 +772,7 @@ function renderRemoteForm() {
       try {
         last = await api("/api/remotes", body);
         picked.delete(projectKey(p));
-        if (last.session_id) state.sessions[last.id] = { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name };
+        if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name });
       } catch (err) { failed.push(`${p.name}: ${err.message}`); }
     }
     if (failed.length) {

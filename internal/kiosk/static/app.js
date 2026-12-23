@@ -276,10 +276,11 @@ function toastError(err, where) {
 
 function startLogin(h, methodID, host) {
   return api(`/api/harness/${h.name}/login`, { method: methodID, host }).then((r) => {
-    state.sessions[h.name] = {
+    putSession(h.name, {
       id: r.session_id, state: "running", input: methodInput(h, methodID),
       site: h.default_host && siteHost(h.name, host), method: methodID,
-    };
+    });
+    state.remote = null;
     state.selected = h.name;
     renderSheet();
     // Backfill from HarnessView in case early events raced the stream.
@@ -298,9 +299,12 @@ function methodInput(h, id) {
   return m ? m.input : "none";
 }
 
+// install gets a command. then is the sign-in it is for, { host, method }.
 function install(h, then) {
   return api(`/api/harness/${h.name}/install`).then((r) => {
-    state.sessions[h.name] = { id: r.session_id, state: "running", install: true, input: "none", then };
+    putSession(h.name, { id: r.session_id, state: "running", install: true, input: "none", then });
+    state.remote = null;
+    state.selected = h.name;
     renderSheet();
     toggleTerm(true);
   });
@@ -312,10 +316,20 @@ async function signInOnServer(cli) {
   const h = view(cli);
   openSheet(cli, state.returnFocus);
   if (!h || (h.hosts || []).some((x) => x.host === h.default_host)) return;
+  const s = state.sessions[cli];
+  if (s && s.state === "running" && (s.install || !s.site || s.site === h.default_host)) {
+    if (s.install) s.then ||= {};
+    return;
+  }
   try {
-    if (h.can_install) await install(h, "sign-in");
-    else if (h.can_login) await startLogin(h, "");
+    if (h.can_install || h.can_login) await signInAt(h, {});
   } catch (err) { toastError(err); }
+}
+
+// signInAt signs this server in to a site, { host, method }, getting the
+// command it needs first.
+function signInAt(h, to) {
+  return h.can_install ? install(h, to) : startLogin(h, to.method || "", to.host);
 }
 
 // addressForm asks which server run by others to sign in to. clis are the
@@ -412,16 +426,12 @@ function renderDetail(h) {
     menu.append(menuItem(`Sign in to ${nameOf(h.name)}`, h.default_host, () => startLogin(h, methods[0].id)));
   }
   for (const m of hosts.length < 2 ? methods.slice(1) : []) menu.append(menuItem(m.title, h.name === "claude" ? "Does not sign your agents in" : "Another way to sign in", () => startLogin(h, m.id, again)));
-  if (methods.length && h.default_host) {
+  if ((methods.length || h.can_install) && h.default_host) {
     menu.append(menuItem(h.name === "gh" ? "GitHub Enterprise" : "Your own GitLab", "Sign in to another server", async () => {
       const cli = state.selected;
       state.selected = null;
       state.remote = "new"; // keeps background refreshes from redrawing the form
-      addressForm([cli], async (to) => {
-        await startLogin(h, to.method, to.host);
-        state.remote = null;
-        renderSheet();
-      });
+      addressForm([cli], (to) => signInAt(h, to));
     }));
   }
   if (h.check_is_expensive && !state.checking[h.name] && h.source !== "none") {
@@ -510,6 +520,7 @@ function renderFlow(h, s) {
   s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
     // Back to where the sign-in started.
+    replaced.add(s.id);
     delete state.sessions[h.name];
     closeTerm();
     renderOpen();
@@ -582,6 +593,8 @@ function renderFlow(h, s) {
       input.spellcheck = false;
       const send = el("button", "btn primary", "Send");
       send.type = "submit";
+      // Sent before it is asked for, a token would show in the terminal.
+      send.disabled = s.input === "token" && !s.prompt;
       form.append(input, send);
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -775,8 +788,28 @@ function closeTerm() {
 
 /* ---------- events ---------- */
 
-function session(harness) {
-  return (state.sessions[harness] ||= { state: "running", input: "none" });
+// Sessions that another one took the place of: what still arrives from them
+// must not touch it.
+const replaced = new Set();
+
+// putSession makes s the session of a slot, a command or an agent. What events
+// already said about it stays.
+function putSession(slot, s) {
+  const old = state.sessions[slot];
+  if (old && old.id === s.id) return Object.assign(old, s, { state: old.state });
+  if (old && old.id) replaced.add(old.id);
+  return (state.sessions[slot] = s);
+}
+
+// session is the one an event is about, or nothing when it was replaced. One
+// started on another page is new here: the next refresh says what it is.
+function session(ev) {
+  if (replaced.has(ev.session_id)) return undefined;
+  const s = state.sessions[ev.harness];
+  if (s && s.id === ev.session_id) return s;
+  refreshSoon();
+  refreshRemotes();
+  return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
 function connect() {
@@ -797,8 +830,8 @@ function connect() {
         refreshRemotes();
         break;
       case "session_url": {
-        const s = session(ev.harness);
-        s.id = ev.session_id;
+        const s = session(ev);
+        if (!s) break;
         // TUIs may print a truncated display URL while the full one comes
         // from the escape sequence or the browser shim: prefer the longer
         // of two URLs when one extends the other.
@@ -806,22 +839,33 @@ function connect() {
         render();
         break;
       }
-      case "session_code":
-        session(ev.harness).id = ev.session_id;
-        session(ev.harness).code = ev.code;
+      case "session_code": {
+        const s = session(ev);
+        if (!s) break;
+        s.code = ev.code;
         render();
         break;
-      case "session_prompt":
-        session(ev.harness).id = ev.session_id;
-        session(ev.harness).prompt = ev.prompt || true;
+      }
+      case "session_prompt": {
+        const s = session(ev);
+        if (!s) break;
+        s.prompt = ev.prompt || true;
         render();
         break;
+      }
       case "session_state": {
-        const s = session(ev.harness);
-        s.id = ev.session_id;
+        const s = session(ev);
+        if (!s) break;
         s.state = ev.state;
-        if (ev.state === "succeeded" && s.then && view(ev.harness)) {
-          startLogin(view(ev.harness), "").catch(toastError);
+        const h = view(ev.harness);
+        // The sign-in it was for goes on, unless the person went elsewhere.
+        if (ev.state === "succeeded" && s.then && h && state.selected === ev.harness) {
+          startLogin(h, s.then.method || "", s.then.host).catch(async (err) => {
+            delete state.sessions[ev.harness];
+            closeTerm();
+            await refreshStatus();
+            toastError(err);
+          });
           break;
         }
         // Fresh credentials outdate any earlier probe: let the next
@@ -841,8 +885,9 @@ function seedSessions() {
   for (const h of state.statuses) {
     if (!h.session_id) continue;
     const s = state.sessions[h.name];
-    if (!s && h.session_state === "running") {
-      state.sessions[h.name] = {
+    if (replaced.has(h.session_id)) continue;
+    if ((!s || s.id !== h.session_id) && h.session_state === "running") {
+      putSession(h.name, {
         id: h.session_id,
         state: h.session_state,
         input: h.session_input || "none",
@@ -852,9 +897,12 @@ function seedSessions() {
         url: h.session_url,
         code: h.session_code,
         prompt: h.session_prompt,
-      };
+      });
     } else if (s && s.id === h.session_id) {
       s.site = h.session_site || s.site;
+      s.input = h.session_input || s.input;
+      s.method = h.session_method || s.method;
+      s.install = h.session_method === "install";
       s.url ||= h.session_url;
       s.code ||= h.session_code;
       s.prompt ||= h.session_prompt;

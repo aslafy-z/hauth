@@ -23,7 +23,7 @@ func testBundle(t *testing.T, harness, content string) bundle.Bundle {
 		t.Fatal(err)
 	}
 	pattern := ".config/" + harness + "/creds.json"
-	b, err := bundle.Pack(home, harness, "ws-test", []string{pattern}, []string{pattern}, nil)
+	b, err := bundle.Pack(home, harness, "ws-test", []string{pattern}, []string{pattern}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

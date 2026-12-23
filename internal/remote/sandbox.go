@@ -219,7 +219,10 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--workdir", s.Dir,
 	}
 	if bundle := hostCAs(); bundle != "" {
-		args = append(args, "--volume", bundle+":"+sandboxCAs+":ro", "--env", "NODE_EXTRA_CA_CERTS="+sandboxCAs)
+		args = append(args, "--volume", bundle+":"+sandboxCAs+":ro")
+		for _, name := range []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"} {
+			args = append(args, "--env", name+"="+sandboxCAs)
+		}
 	}
 	if s.StartsAgents {
 		// The folder, not the socket: hauth makes a new one when it restarts.
@@ -237,8 +240,9 @@ func (m *Manager) containerArgs(s Spec) []string {
 	return args
 }
 
-// sandboxCAs is where the image has the authorities it trusts.
-const sandboxCAs = "/etc/ssl/certs/ca-certificates.crt"
+// sandboxCAs is where a sandbox finds the authorities of the host. The image's
+// own list stays in place: its packages must be able to replace it.
+const sandboxCAs = "/etc/ssl/hauth-host-cas.crt"
 
 // Where distributions keep the authorities an administrator added, and all
 // those the host trusts.
@@ -249,7 +253,7 @@ var (
 		"/etc/pki/ca-trust/source/anchors/*",
 		"/etc/ca-certificates/trust-source/anchors/*",
 	}
-	allCAs = []string{sandboxCAs, "/etc/pki/tls/certs/ca-bundle.crt"}
+	allCAs = []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"}
 )
 
 // hostCAs returns the authorities this host trusts when some were added to it,

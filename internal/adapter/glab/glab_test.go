@@ -16,7 +16,7 @@ import (
 
 func testCfg(t *testing.T) common.Config {
 	t.Helper()
-	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST"} {
+	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST", "GL_HOST"} {
 		t.Setenv(k, "")
 	}
 	return common.Config{Home: t.TempDir(), StateDir: t.TempDir()}
@@ -72,16 +72,34 @@ func TestProbe(t *testing.T) {
 	if st.Source != adapter.SourceFileExternal || st.Account != "jo" || len(st.Hosts) != 1 || st.Valid != adapter.ValidityUnknown {
 		t.Fatalf("cheap: %+v", st)
 	}
-	for code, want := range map[int]adapter.Validity{0: adapter.ValidityValid, 1: adapter.ValidityInvalid} {
+	for _, c := range []struct {
+		code    int
+		answers bool
+		want    adapter.Validity
+	}{{0, true, adapter.ValidityValid}, {1, true, adapter.ValidityInvalid}, {1, false, adapter.ValidityUnknown}} {
+		cfg.Answers = func(_ context.Context, host string) bool { return c.answers && host == "gitlab.example.com" }
 		cfg.Runner = func(_ context.Context, _ string, args ...string) (string, string, int, error) {
 			if args[len(args)-1] != "gitlab.example.com" {
 				t.Errorf("asked about %v", args)
 			}
-			return "", "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as joe (config.yml)\n", code, nil
+			return "", "gitlab.example.com\n  ✓ Logged in to gitlab.example.com as joe (config.yml)\n", c.code, nil
 		}
-		if st, _ = New(cfg).Probe(context.Background(), false); st.Valid != want {
-			t.Errorf("exit %d: %+v", code, st)
+		if st, _ = New(cfg).Probe(context.Background(), false); st.Valid != c.want {
+			t.Errorf("%+v: %+v", c, st)
 		}
+	}
+}
+
+// glab notes when it last looked for a new version in the file that says who
+// is signed in: that must not look like another login.
+func TestIdentity(t *testing.T) {
+	read := adapter.ReadIdentity(New(testCfg(t)))
+	id := func(content string) string { return string(read(configPath, []byte(content))) }
+	if id(signedIn) != id("last_update_check_timestamp: 2026\n"+signedIn) {
+		t.Error("a setting changed who is signed in")
+	}
+	if id(signedIn) == id(strings.Replace(signedIn, "abc", "abd", 1)) {
+		t.Error("another token is the same login")
 	}
 }
 

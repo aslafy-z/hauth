@@ -35,7 +35,7 @@ At startup the template's `coder_script` installs hauth if needed, installs the 
 
 ## The Agent Auth app
 
-The **Agent Auth** app is the hauth kiosk: a mobile-friendly loopback UI showing the authentication state of `gh`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default. The kiosk enforces a same-origin policy on browser requests, so the proxied Coder app and SSH tunnels both work without hostname configuration.
+The **Agent Auth** app is the hauth kiosk: a mobile-friendly loopback UI showing the authentication state of `gh`, `glab`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default. The kiosk enforces a same-origin policy on browser requests, so the proxied Coder app and SSH tunnels both work without hostname configuration.
 
 The kiosk has no authentication of its own. The Coder app is `share = "owner"`; that owner-only sharing is the access control.
 

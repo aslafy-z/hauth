@@ -13,7 +13,7 @@ import (
 
 func testCfg(t *testing.T) common.Config {
 	t.Helper()
-	return common.Config{Home: t.TempDir(), StateDir: t.TempDir()}
+	return common.Config{Home: t.TempDir(), StateDir: t.TempDir(), Answers: func(context.Context, string) bool { return true }}
 }
 
 func writeHosts(t *testing.T, home string) {
@@ -124,5 +124,34 @@ func TestLogoutRemovesFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Home, ".config/gh/hosts.yml")); !os.IsNotExist(err) {
 		t.Fatal("hosts.yml still present after logout")
+	}
+}
+
+func TestServerWithSettingsOnly(t *testing.T) {
+	if got := Logins([]byte("ghe.example.com:\n    git_protocol: ssh\ngithub.com:\n    user: me\n")); len(got) != 1 || got[0].Host != "github.com" {
+		t.Errorf("logins: %+v", got)
+	}
+}
+
+// gh does not sign out of a server with several accounts without being told
+// which one.
+func TestLogoutHostWithSeveralAccounts(t *testing.T) {
+	cfg := testCfg(t)
+	writeHosts(t, cfg.Home)
+	file := filepath.Join(cfg.Home, ".config/gh/hosts.yml")
+	left := []string{"octocat", "hubot"}
+	cfg.Runner = func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+		if len(left) > 1 && args[len(args)-2] != "--user" {
+			return "", "unable to determine which account to log out of", 1, nil
+		}
+		left = left[1:]
+		content := ""
+		if len(left) > 0 {
+			content = "github.com:\n    user: " + left[0] + "\n"
+		}
+		return "", "", 0, os.WriteFile(file, []byte(content), 0o600)
+	}
+	if err := New(cfg).(adapter.Hosted).LogoutHost(context.Background(), "github.com"); err != nil || len(left) != 0 {
+		t.Errorf("%v, left %v", err, left)
 	}
 }

@@ -82,7 +82,7 @@ hauth login glab --host gitlab.example.com
 hauth login gh --host github.example.com --method token
 ```
 
-Only `https://` addresses work. A server whose certificate comes from an authority of your own is accepted once this host trusts that authority (`update-ca-certificates` or your distribution's equivalent). Containers get it from the host when they are created: for an agent that exists already, change one of its settings to have its container made again. In a cluster, it has to be in the image.
+Only `https://` addresses work, and only servers at the root of their address, not under a path such as `example.com/gitlab`. A server whose certificate comes from an authority of your own is accepted once this host trusts that authority (`update-ca-certificates` or your distribution's equivalent). Containers get it from the host when they are created: for an agent that exists already, change one of its settings to have its container made again. In a cluster, it has to be in the image.
 
 ### Agents that start others
 

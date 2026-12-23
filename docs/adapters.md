@@ -24,6 +24,7 @@ Method by method:
 - `IdentityPaths` is the subset that answers "who is logged in". Files the CLI rewrites on its own for non-auth reasons (onboarding flags, UI state) stay out, so they cannot flip a harness from `store` to `file-external` on their own.
 - `EnvAuth` lists env vars most specific first. If any is set, the source is `env` and hauth keeps its hands off.
 - `EnvOverridesFiles` controls whether the kiosk offers "log in anyway" while an env var is set. For gh, glab, claude, and codex the env var wins, so the button would produce a login the CLI then ignores; return true and the kiosk hides it.
+- An adapter whose identity file also holds things the CLI changes by itself implements `IdentityReader`, which reduces the file to what tells who is signed in.
 - `Methods` are executed in a pty by `internal/session`. Each method carries its own detector.
 - `Probe` with `cheap=true` must not touch the network: resolve the source (via `internal/source.Resolve`), read account info from local files if available, and leave validity `unknown` when only a network call can tell. The expensive probe may run the CLI's own status command.
 - `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) get a single lease-holding workspace that pushes; `Stable` CLIs sync last-writer-wins on content change.

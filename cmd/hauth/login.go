@@ -11,6 +11,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/session"
+	"github.com/aslafy-z/hauth/internal/source"
 )
 
 func newLoginCmd(f *rootFlags) *cobra.Command {
@@ -117,7 +118,13 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		if err := e.syncer.Adopt(context.WithoutCancel(ctx), harness); err != nil {
 			return fmt.Errorf("login succeeded but store push failed: %w", err)
 		}
-		fmt.Fprintln(out, "credentials pushed to the store")
+		said := "credentials pushed to the store"
+		if a, ok := adapter.Get(harness); ok {
+			if src, _ := source.Resolve(a, e.home, e.stateDir); src != adapter.SourceStore {
+				said = "this login stays on this machine: its file has no token to share"
+			}
+		}
+		fmt.Fprintln(out, said)
 	}
 	return nil
 }

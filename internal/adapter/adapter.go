@@ -208,6 +208,21 @@ type FileFilter interface {
 	FilterFile(rel string, content []byte) (out []byte, ok bool)
 }
 
+// IdentityReader is optionally implemented by adapters whose identity files
+// also hold things the CLI changes by itself. It reduces a file to what tells
+// who is signed in.
+type IdentityReader interface {
+	Identity(rel string, content []byte) []byte
+}
+
+// ReadIdentity returns the IdentityReader of a, or nil.
+func ReadIdentity(a Adapter) func(rel string, content []byte) []byte {
+	if r, ok := a.(IdentityReader); ok {
+		return r.Identity
+	}
+	return nil
+}
+
 // Env returns the ordered env var names from EnvAuth.
 func EnvVars(a Adapter) []string {
 	specs := a.EnvAuth()

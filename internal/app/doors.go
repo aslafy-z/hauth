@@ -40,7 +40,7 @@ func (l *projectList) get(ctx context.Context, a *App) kiosk.ProjectsView {
 		return l.view
 	}
 	// Whoever asks may go away before the end; the others still get it all.
-	view := a.Projects(context.WithoutCancel(ctx))
+	view := a.Projects(context.WithoutCancel(ctx), true)
 	if view.Error == "" || len(view.Online) > 0 {
 		l.view, l.at = view, time.Now()
 	}

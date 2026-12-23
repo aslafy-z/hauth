@@ -361,7 +361,7 @@ const (
 )
 
 func noSiteEnv(t *testing.T) {
-	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST"} {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_HOST", "GL_HOST"} {
 		t.Setenv(k, "")
 	}
 }
@@ -380,8 +380,13 @@ func TestSites(t *testing.T) {
 	}
 	t.Setenv("GITLAB_TOKEN", "x")
 	t.Setenv("GITHUB_TOKEN", "x")
-	if got := m.Sites(); !slices.Equal(got, append(want, Site{CLI: "glab", Host: "gitlab.com"})) {
+	// glab would send this token to the server of its file too.
+	if got := m.Sites(); !slices.Equal(got, append(want[:2:2], Site{CLI: "glab", Host: "gitlab.com"})) {
 		t.Errorf("with the environment: %+v", got)
+	}
+	t.Setenv("GITLAB_HOST", "https://gitlab.example.com:8443")
+	if got := m.Sites(); !slices.Equal(got, append(want[:2:2], Site{CLI: "glab", Host: "gitlab.example.com:8443"})) {
+		t.Errorf("with a server in the environment: %+v", got)
 	}
 }
 

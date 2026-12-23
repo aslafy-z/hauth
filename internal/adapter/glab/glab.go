@@ -4,7 +4,9 @@
 package glab
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"slices"
@@ -96,6 +98,15 @@ func Logins(data []byte) []common.HostEntry {
 	return out
 }
 
+// EnvHost is the server a token in the environment is for.
+func EnvHost() string {
+	host, err := adapter.CleanHost(cmp.Or(os.Getenv("GITLAB_HOST"), os.Getenv("GL_HOST"), DefaultHost))
+	if err != nil {
+		return DefaultHost
+	}
+	return host
+}
+
 func (g *glabAdapter) logins() []common.HostEntry {
 	data, _ := os.ReadFile(g.cfg.Abs(configPath))
 	return Logins(data)
@@ -107,6 +118,12 @@ func (g *glabAdapter) Hosts() []string { return common.HostNames(g.logins()) }
 // login, or it is in this machine's keyring.
 func (g *glabAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
 	return content, slices.ContainsFunc(Logins(content), func(e common.HostEntry) bool { return e.Fields["token"] != "" })
+}
+
+// Identity is the logins alone: glab also notes in this file when it last
+// looked for a new version.
+func (g *glabAdapter) Identity(_ string, content []byte) []byte {
+	return fmt.Append(nil, Logins(content))
 }
 
 var statusAcctRe = regexp.MustCompile(`Logged in to \S+ as (\S+)`)
@@ -121,26 +138,10 @@ func (g *glabAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, er
 		st.Hosts = append(st.Hosts, adapter.HostStatus{Host: e.Host, Account: e.Fields["user"]})
 	}
 	if src == adapter.SourceEnv {
-		host := DefaultHost
-		if h, err := adapter.CleanHost(os.Getenv("GITLAB_HOST")); err == nil {
-			host = h
-		}
-		st.Hosts = []adapter.HostStatus{{Host: host}}
+		st.Hosts = []adapter.HostStatus{{Host: EnvHost()}}
 	}
 	if !cheap {
-		common.CheckHosts(ctx, st.Hosts, func(ctx context.Context, h *adapter.HostStatus) {
-			stdout, stderr, code, err := g.cfg.Run(ctx, "glab", "auth", "status", "--hostname", h.Host)
-			if err != nil || ctx.Err() != nil {
-				return // glab is not installed, or the server does not answer
-			}
-			h.Valid = adapter.ValidityInvalid
-			if code == 0 {
-				h.Valid = adapter.ValidityValid
-				if m := statusAcctRe.FindStringSubmatch(stdout + stderr); m != nil {
-					h.Account = m[1]
-				}
-			}
-		})
+		g.cfg.CheckHosts(ctx, g.Name(), st.Hosts, statusAcctRe)
 		st.Valid = common.Worst(st.Hosts)
 	}
 	st.Account = common.Accounts(st.Hosts)
@@ -159,7 +160,7 @@ func (g *glabAdapter) Logout(ctx context.Context, src adapter.Source) error {
 		return nil
 	}
 	for _, host := range g.Hosts() {
-		_, _, _, _ = g.cfg.Run(ctx, "glab", "auth", "logout", "--hostname", host)
+		_ = g.LogoutHost(ctx, host)
 	}
 	// The file also holds settings, which are lost only if glab could not do
 	// its part.

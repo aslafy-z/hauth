@@ -87,7 +87,7 @@ func Resolve(a adapter.Adapter, home, stateDir string) (adapter.Source, string) 
 		return adapter.SourceNone, "no credentials"
 	}
 	if m, ok := LoadRestored(stateDir, a.Name()); ok {
-		if m.IdentityMatchesLocal(home, identity) {
+		if m.IdentityMatchesLocal(home, identity, adapter.ReadIdentity(a)) {
 			return adapter.SourceStore, "files match store bundle"
 		}
 	}

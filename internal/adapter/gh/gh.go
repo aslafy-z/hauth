@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,8 +91,13 @@ func (g *ghAdapter) MethodsFor(host string) ([]adapter.Method, error) {
 	}, nil
 }
 
-// Logins reads the servers in gh's file.
-func Logins(data []byte) []common.HostEntry { return common.HostEntries(data, "") }
+// Logins reads the servers signed in to in gh's file, which also lists those
+// that only have settings. A token in the keyring leaves the name here.
+func Logins(data []byte) []common.HostEntry {
+	return slices.DeleteFunc(common.HostEntries(data, ""), func(e common.HostEntry) bool {
+		return e.Fields["user"] == "" && e.Fields["oauth_token"] == ""
+	})
+}
 
 func (g *ghAdapter) logins() []common.HostEntry {
 	data, _ := os.ReadFile(g.cfg.Abs(".config/gh/hosts.yml"))
@@ -115,19 +121,7 @@ func (g *ghAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, erro
 		st.Hosts = []adapter.HostStatus{{Host: DefaultHost}}
 	}
 	if !cheap {
-		common.CheckHosts(ctx, st.Hosts, func(ctx context.Context, h *adapter.HostStatus) {
-			stdout, stderr, code, err := g.cfg.Run(ctx, "gh", "auth", "status", "--hostname", h.Host)
-			if err != nil || ctx.Err() != nil {
-				return // gh is not installed, or the server does not answer
-			}
-			h.Valid = adapter.ValidityInvalid
-			if code == 0 {
-				h.Valid = adapter.ValidityValid
-				if m := statusAcctRe.FindStringSubmatch(stdout + stderr); m != nil {
-					h.Account = m[1] + m[2]
-				}
-			}
-		})
+		g.cfg.CheckHosts(ctx, g.Name(), st.Hosts, statusAcctRe)
 		st.Valid = common.Worst(st.Hosts)
 	}
 	st.Account = common.Accounts(st.Hosts)
@@ -135,7 +129,24 @@ func (g *ghAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, erro
 }
 
 func (g *ghAdapter) LogoutHost(ctx context.Context, host string) error {
-	return g.cfg.LogoutHost(ctx, "gh", host)
+	err := g.cfg.LogoutHost(ctx, "gh", host)
+	if err == nil {
+		return nil
+	}
+	// With several accounts on a server, gh wants to be told which one, and
+	// makes another the current one.
+	for range 10 {
+		logins := g.logins()
+		i := slices.IndexFunc(logins, func(e common.HostEntry) bool { return e.Host == host })
+		if i < 0 {
+			return nil
+		}
+		user := logins[i].Fields["user"]
+		if user == "" || g.cfg.LogoutHost(ctx, "gh", host, "--user", user) != nil {
+			break
+		}
+	}
+	return err
 }
 
 func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
@@ -147,7 +158,7 @@ func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	}
 	// Provider-side revocation first, while the token is still readable.
 	for _, host := range g.Hosts() {
-		_, _, _, _ = g.cfg.Run(ctx, "gh", "auth", "logout", "--hostname", host)
+		_ = g.LogoutHost(ctx, host)
 	}
 	if err := common.RemoveFiles(g.cfg.Home, g.Paths()); err != nil {
 		return err

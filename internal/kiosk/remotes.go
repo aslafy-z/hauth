@@ -13,7 +13,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.ctrl.Projects(r.Context()))
+		writeJSON(w, http.StatusOK, s.ctrl.Projects(r.Context(), r.URL.Query().Get("only") != "folders"))
 	})
 	mux.HandleFunc("POST /api/remotes", func(w http.ResponseWriter, r *http.Request) {
 		var req RemoteRequest

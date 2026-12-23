@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -166,7 +167,7 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	if err != nil {
 		return err
 	}
-	if b.Manifest.IdentityMatchesLocal(s.cfg.Home, a.IdentityPaths()) {
+	if b.Manifest.IdentityMatchesLocal(s.cfg.Home, a.IdentityPaths(), adapter.ReadIdentity(a)) {
 		// Local files already are the stored bundle; refresh the record so
 		// they resolve as store-managed.
 		return source.SaveRestored(s.cfg.StateDir, b.Manifest)
@@ -177,6 +178,9 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 		s.logf("restore %s: skipped, %s", a.Name(), detail)
 		return nil
 	}
+	if err := s.keepSettings(a); err != nil {
+		return err
+	}
 	if err := bundle.Unpack(b, s.cfg.Home); err != nil {
 		return fmt.Errorf("unpack rev %s: %w", rev, err)
 	}
@@ -184,6 +188,32 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 		return err
 	}
 	s.logf("restore %s: rev %s from %s", a.Name(), rev, b.Manifest.Instance)
+	return nil
+}
+
+// keepSettings copies a file that has settings and no login before the stored
+// one takes its place.
+func (s *Syncer) keepSettings(a adapter.Adapter) error {
+	if _, ok := a.(adapter.IdentityReader); !ok {
+		return nil
+	}
+	if _, ok := source.LoadRestored(s.cfg.StateDir, a.Name()); ok {
+		return nil
+	}
+	rels, err := bundle.ExpandGlobs(s.cfg.Home, a.IdentityPaths())
+	if err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		path := filepath.Join(s.cfg.Home, filepath.FromSlash(rel))
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(path+".before-hauth", content, 0o600); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -224,7 +254,7 @@ func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (b
 			return false, nil
 		}
 	}
-	b, err := bundle.Pack(s.cfg.Home, harness, s.cfg.Instance, a.Paths(), a.IdentityPaths(), filterFor(a))
+	b, err := bundle.Pack(s.cfg.Home, harness, s.cfg.Instance, a.Paths(), a.IdentityPaths(), filterFor(a), adapter.ReadIdentity(a))
 	if err != nil {
 		return false, err
 	}

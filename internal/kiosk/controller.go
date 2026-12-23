@@ -36,7 +36,8 @@ type Controller interface {
 	// Remotes returns the supervised remote control servers of this host.
 	Remotes(ctx context.Context) RemotesView
 	// Projects lists what a new agent could work on.
-	Projects(ctx context.Context) ProjectsView
+	// Without online, only what is known at once: folders and sites.
+	Projects(ctx context.Context, online bool) ProjectsView
 	// AddRemote creates a remote. When that takes long (building a
 	// sandbox), sessionID names the session that shows its progress.
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)

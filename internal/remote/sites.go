@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/gh"
 	"github.com/aslafy-z/hauth/internal/adapter/glab"
@@ -73,10 +72,9 @@ func (m *Manager) Sites() []Site {
 		add("gh", gh.DefaultHost)
 	}
 	if cmp.Or(os.Getenv("GITLAB_TOKEN"), os.Getenv("GITLAB_ACCESS_TOKEN"), os.Getenv("OAUTH_TOKEN")) != "" {
-		host, err := adapter.CleanHost(cmp.Or(os.Getenv("GITLAB_HOST"), glab.DefaultHost))
-		if err == nil {
-			add("glab", host)
-		}
+		// glab would give this token to any server it is asked about.
+		sites = slices.DeleteFunc(sites, func(s Site) bool { return s.CLI == "glab" })
+		add("glab", glab.EnvHost())
 	}
 	return sites
 }

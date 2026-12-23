@@ -37,7 +37,7 @@ At startup, `/opt/hauth/start-hapi.sh` (baked into the image) installs the selec
 
 ## The Agent Auth app
 
-The **Agent Auth** app is the hauth kiosk: a mobile-friendly loopback UI showing the authentication state of `gh`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. The Copilot CLI is install-only: `hauth install copilot` provisions it for HAPI's Copilot agent, but its authentication is not brokered and it does not appear in the kiosk. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default.
+The **Agent Auth** app is the hauth kiosk: a mobile-friendly loopback UI showing the authentication state of `gh`, `glab`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. The Copilot CLI is install-only: `hauth install copilot` provisions it for HAPI's Copilot agent, but its authentication is not brokered and it does not appear in the kiosk. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default.
 
 hauth also persists credentials: after a login, the credential files are bundled and written to a per-user store, and any other workspace of the same user restores them at start. Tokens injected by the platform (for example `GH_TOKEN` from external auth) or logins done by hand are reported as "managed externally" and never touched.
 

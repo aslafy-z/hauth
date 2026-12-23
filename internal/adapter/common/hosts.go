@@ -2,9 +2,14 @@ package common
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -98,22 +103,97 @@ func Accounts(hosts []adapter.HostStatus) string {
 }
 
 // PerHost is how long to wait for one server when several are asked in turn.
-// It is never all at once: a CLI may renew a token at any call, and then
-// writes the file that has them all.
 const PerHost = 7 * time.Second
 
-// CheckHosts runs check for each server.
-func CheckHosts(ctx context.Context, hosts []adapter.HostStatus, check func(context.Context, *adapter.HostStatus)) {
+// LockCLI keeps the calls hauth makes to a CLI from running at the same time,
+// in this process or another: any of them may renew a token that works only
+// once, and then writes the file that has the logins to all servers.
+func LockCLI(ctx context.Context, home, cli string) (unlock func(), err error) {
+	return LockFile(ctx, home, cli+".lock")
+}
+
+// LockFile takes a lock between the hauth processes of a user.
+func LockFile(ctx context.Context, home, name string) (unlock func(), err error) {
+	dir := filepath.Join(home, ".local", "share", "hauth")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		// Locks belong to the open file, so this also holds between the
+		// requests of one process.
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("another change is still going on: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// answers reports whether a server can be reached at all, whatever it says.
+func answers(ctx context.Context, host string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+host+"/", nil)
+	if err != nil {
+		return false
+	}
+	res, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	_ = res.Body.Close()
+	return true
+}
+
+// CheckHosts asks each server whether its login still works, and as whom:
+// account finds the name in what the CLI says. One that cannot be reached
+// stays unknown, since its login may be fine.
+func (c Config) CheckHosts(ctx context.Context, cli string, hosts []adapter.HostStatus, account *regexp.Regexp) {
 	for i := range hosts {
-		one, cancel := context.WithTimeout(ctx, PerHost)
-		check(one, &hosts[i])
-		cancel()
+		c.checkHost(ctx, cli, &hosts[i], account)
+	}
+}
+
+func (c Config) checkHost(ctx context.Context, cli string, h *adapter.HostStatus, account *regexp.Regexp) {
+	unlock, err := LockCLI(ctx, c.Home, cli)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(ctx, PerHost)
+	defer cancel()
+	stdout, stderr, code, err := c.Run(ctx, cli, "auth", "status", "--hostname", h.Host)
+	switch {
+	case err != nil: // not installed
+	case code == 0:
+		h.Valid = adapter.ValidityValid
+		if m := account.FindStringSubmatch(stdout + stderr); m != nil {
+			h.Account = strings.Join(m[1:], "")
+		}
+	case c.Answers(ctx, h.Host):
+		h.Valid = adapter.ValidityInvalid
 	}
 }
 
 // LogoutHost runs a CLI's own sign-out of one server.
-func (c Config) LogoutHost(ctx context.Context, cli, host string) error {
-	_, stderr, code, err := c.Run(ctx, cli, "auth", "logout", "--hostname", host)
+func (c Config) LogoutHost(ctx context.Context, cli, host string, more ...string) error {
+	unlock, err := LockCLI(ctx, c.Home, cli)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, stderr, code, err := c.Run(ctx, cli, append([]string{"auth", "logout", "--hostname", host}, more...)...)
 	if err != nil {
 		return err
 	}

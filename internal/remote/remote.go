@@ -22,7 +22,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -672,32 +671,7 @@ func (m *Manager) lock(ctx context.Context) (unlock func(), err error) {
 }
 
 func (m *Manager) lockFile(ctx context.Context, name string) (unlock func(), err error) {
-	dir := filepath.Join(m.cfg.Home, ".local", "share", "hauth")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		// Locks belong to the open file, so this also holds between the
-		// requests of one process.
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { _ = f.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			_ = f.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, fmt.Errorf("another change is still going on: %w", ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	return common.LockFile(ctx, m.cfg.Home, name)
 }
 
 // Restart restarts one remote.
