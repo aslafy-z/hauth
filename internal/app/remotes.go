@@ -19,7 +19,7 @@ var errNoRemotes = errors.New("remote control is not available here")
 
 // Remotes implements kiosk.Controller.
 func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
-	v := kiosk.RemotesView{Remotes: []remote.Remote{}, Projects: []string{}, Sessions: map[string]kiosk.SessionView{}}
+	v := kiosk.RemotesView{Remotes: []remote.Remote{}, Sessions: map[string]kiosk.SessionView{}}
 	if a.cfg.Remotes == nil {
 		v.Unavailable = errNoRemotes.Error()
 		return v
@@ -53,7 +53,26 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		v.Sessions[slot] = sv
 	}
 	a.mu.Unlock()
-	v.Projects = append(v.Projects, a.cfg.Remotes.Projects()...)
+	return v
+}
+
+// Projects implements kiosk.Controller.
+func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
+	v := kiosk.ProjectsView{Folders: []remote.Project{}, GitHub: []remote.Project{}}
+	if a.cfg.Remotes == nil {
+		return v
+	}
+	v.Folders = append(v.Folders, a.cfg.Remotes.Folders()...)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	repos, err := a.cfg.Remotes.GitHub(ctx, v.Folders)
+	v.GitHub = append(v.GitHub, repos...)
+	switch {
+	case errors.Is(err, remote.ErrNoGitHub):
+		v.SignIn = true
+	case err != nil:
+		v.Error = err.Error()
+	}
 	return v
 }
 
@@ -69,7 +88,7 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if s.Place == remote.PlaceHost {
+	if s.Place == remote.PlaceHost && s.Repo == "" {
 		defer a.remotesChanged()
 		id, err := a.cfg.Remotes.Add(ctx, s, io.Discard)
 		return id, "", err
@@ -78,10 +97,13 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if s.Place == remote.PlaceMicroVM {
 		usable = a.cfg.Remotes.MicroVM
 	}
+	if s.Place == remote.PlaceHost {
+		usable = func() error { return nil }
+	}
 	if err := usable(); err != nil {
 		return "", "", err
 	}
-	// Building the sandbox can take minutes: run our own command in a
+	// Cloning or building the sandbox can take minutes: run our own command in a
 	// session so the page shows its progress.
 	self, err := os.Executable()
 	if err != nil {

@@ -1,0 +1,217 @@
+package remote
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Project is something an agent can work on: a repository on this host, or
+// one on GitHub that would be cloned.
+type Project struct {
+	Name    string    `json:"name"`
+	Dir     string    `json:"dir,omitempty"`  // absolute folder on this host
+	Repo    string    `json:"repo,omitempty"` // address to clone
+	Private bool      `json:"private,omitempty"`
+	Updated time.Time `json:"updated,omitzero"`
+}
+
+// How far and how many repositories Folders looks for.
+const (
+	projectDepth = 3
+	projectLimit = 200
+)
+
+// ErrNoGitHub means there is no GitHub login on this host to list with.
+var ErrNoGitHub = errors.New("not signed in to GitHub on this host")
+
+// Folders lists the git repositories a few levels below the home directory,
+// last used first.
+func (m *Manager) Folders() []Project {
+	var out []Project
+	_ = filepath.WalkDir(m.cfg.Home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() || path == m.cfg.Home {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" {
+			return fs.SkipDir
+		}
+		rel, _ := filepath.Rel(m.cfg.Home, path)
+		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path)})
+			if len(out) >= projectLimit {
+				return fs.SkipAll
+			}
+			return fs.SkipDir
+		}
+		if strings.Count(rel, string(filepath.Separator)) >= projectDepth-1 {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	slices.SortStableFunc(out, func(a, b Project) int { return b.Updated.Compare(a.Updated) })
+	return out
+}
+
+// lastUsed is when git last wrote its index or changed branch.
+func lastUsed(dir string) time.Time {
+	var last time.Time
+	for _, f := range []string{".git", ".git/index", ".git/HEAD"} {
+		if info, err := os.Lstat(filepath.Join(dir, f)); err == nil && info.ModTime().After(last) {
+			last = info.ModTime()
+		}
+	}
+	return last
+}
+
+// GitHub lists the repositories of this host's GitHub login, last pushed
+// first, leaving out those already in folders.
+func (m *Manager) GitHub(ctx context.Context, folders []Project) ([]Project, error) {
+	gh, err := m.lookPath("gh")
+	if err != nil {
+		return nil, ErrNoGitHub
+	}
+	if _, _, code, err := m.cfg.Runner(ctx, gh, "auth", "token", "--hostname", "github.com"); err != nil || code != 0 {
+		return nil, ErrNoGitHub
+	}
+	out, stderr, code, err := m.cfg.Runner(ctx, gh, "api",
+		"user/repos?sort=pushed&per_page=100&affiliation=owner,collaborator,organization_member")
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("GitHub: %s", strings.TrimSpace(stderr))
+	}
+	var repos []struct {
+		FullName string    `json:"full_name"`
+		CloneURL string    `json:"clone_url"`
+		Private  bool      `json:"private"`
+		Archived bool      `json:"archived"`
+		PushedAt time.Time `json:"pushed_at"`
+	}
+	if err := json.Unmarshal([]byte(out), &repos); err != nil {
+		return nil, fmt.Errorf("unexpected answer from GitHub: %w", err)
+	}
+	here := map[string]bool{}
+	for _, f := range folders {
+		here[originOf(f.Dir)] = true
+	}
+	var list []Project
+	for _, r := range repos {
+		if !r.Archived && !here[repoKey(r.CloneURL)] {
+			list = append(list, Project{Name: r.FullName, Repo: r.CloneURL, Private: r.Private, Updated: r.PushedAt})
+		}
+	}
+	return list, nil
+}
+
+// repoKey reduces the ways to write a repository's address to one.
+func repoKey(address string) string {
+	s := strings.TrimSpace(address)
+	if _, rest, ok := strings.Cut(s, "://"); ok {
+		s = rest
+	} else {
+		s = strings.Replace(s, ":", "/", 1) // git@host:owner/name
+	}
+	if _, rest, ok := strings.Cut(s, "@"); ok {
+		s = rest
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(s, "/"), ".git"))
+}
+
+// originOf reads where a repository was cloned from. It reads the file rather
+// than run git, which would obey whatever configuration an agent left there.
+func originOf(dir string) string {
+	path := filepath.Join(dir, ".git", "config")
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	in := false
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == `[remote "origin"]`
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); in && ok && strings.TrimSpace(k) == "url" {
+			return repoKey(v)
+		}
+	}
+	return ""
+}
+
+// cloneDir returns the folder of a repository: the one it already has below
+// ~/projects, or a new one there.
+func (m *Manager) cloneDir(repo, dir string) (string, error) {
+	name, err := repoName(repo)
+	if err != nil {
+		return "", err
+	}
+	if dir != "" {
+		return dir, nil
+	}
+	u, err := parseRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	names := []string{name}
+	if owner := filepath.Base(filepath.Dir(u.Path)); owner != "/" && owner != "." && !strings.HasPrefix(owner, ".") {
+		names = append(names, owner+"-"+name)
+	}
+	for _, n := range names {
+		dir := filepath.Join(m.cfg.Home, "projects", n)
+		entries, err := os.ReadDir(dir)
+		if err == nil && len(entries) > 0 && originOf(dir) != repoKey(repo) {
+			continue // another project has that name
+		}
+		return dir, os.MkdirAll(dir, 0o755)
+	}
+	return "", fmt.Errorf("~/projects already has other folders named %s", strings.Join(names, " and "))
+}
+
+// clone fills an empty project folder. git's own output explains failures.
+func (m *Manager) clone(ctx context.Context, s Spec, out io.Writer) error {
+	if s.Repo == "" {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(s.Dir, ".git")); err == nil {
+		return nil
+	}
+	args := []string{"clone", "--", s.Repo, s.Dir}
+	if gh, err := m.lookPath("gh"); err == nil {
+		// Private repositories, without changing the user's git settings.
+		helper := "credential.https://github.com.helper="
+		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(gh, "'", `'\''`) + "' auth git-credential"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("could not clone %s (if it is private, sign in to GitHub first): %w", s.Repo, err)
+	}
+	return nil
+}

@@ -10,6 +10,9 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, s.ctrl.Remotes(r.Context()))
 	})
 
+	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.ctrl.Projects(r.Context()))
+	})
 	mux.HandleFunc("POST /api/remotes", func(w http.ResponseWriter, r *http.Request) {
 		var req RemoteRequest
 		if err := decodeBody(r, &req); err != nil {

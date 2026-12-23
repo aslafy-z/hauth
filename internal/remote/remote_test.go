@@ -305,8 +305,69 @@ func TestProjects(t *testing.T) {
 	mkdir(t, home, "src", "org", "c", ".git")
 	mkdir(t, home, "src", "org", "deep", "d", ".git")
 	mkdir(t, home, ".cache", "e", ".git")
-	if got := strings.Join(m.Projects(), " "); got != "a src/org/c" {
-		t.Errorf("Projects = %q", got)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(home, "a", ".git"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range m.Folders() {
+		got = append(got, p.Name)
+	}
+	if strings.Join(got, " ") != "src/org/c a" {
+		t.Errorf("Folders = %q, want the last used first", got)
+	}
+}
+
+func TestRepositoryFolders(t *testing.T) {
+	m, _, home := newTest(t)
+	repo := func(address, folder string) {
+		t.Helper()
+		s, err := m.Resolve(Spec{Harness: "claude", Dir: address})
+		if err != nil || s.Dir != filepath.Join(home, "projects", folder) {
+			t.Errorf("%s goes to %s (%v), want %s", address, s.Dir, err, folder)
+		}
+	}
+	repo("https://github.com/me/shop", "shop")
+	mkdir(t, home, "projects", "shop", ".git")
+	config := "[core]\n\turl = https://github.com/other/thing\n[remote \"origin\"]\n\turl = git@github.com:Me/shop.git\n"
+	if err := os.WriteFile(filepath.Join(home, "projects", "shop", ".git", "config"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo("https://github.com/me/shop.git", "shop")
+	// The same name from someone else must not land in my folder.
+	repo("https://github.com/you/shop", "you-shop")
+}
+
+func TestGitHub(t *testing.T) {
+	m, _, home := newTest(t)
+	ctx := context.Background()
+	signedIn := false
+	m.cfg.Runner = func(_ context.Context, name string, args ...string) (string, string, int, error) {
+		if args[0] == "auth" {
+			if signedIn {
+				return "token", "", 0, nil
+			}
+			return "", "", 1, nil
+		}
+		return `[{"full_name":"me/new","clone_url":"https://github.com/me/new.git","private":true},
+			{"full_name":"me/old","clone_url":"https://github.com/me/old.git","archived":true},
+			{"full_name":"me/shop","clone_url":"https://github.com/me/shop.git"}]`, "", 0, nil
+	}
+	mkdir(t, home, ".local", "bin")
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "gh"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.GitHub(ctx, nil); !errors.Is(err, ErrNoGitHub) {
+		t.Errorf("err = %v, want ErrNoGitHub", err)
+	}
+	signedIn = true
+	mkdir(t, home, "shop", ".git")
+	if err := os.WriteFile(filepath.Join(home, "shop", ".git", "config"), []byte("[remote \"origin\"]\nurl = https://github.com/me/shop\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.GitHub(ctx, m.Folders())
+	if err != nil || len(got) != 1 || got[0].Name != "me/new" || !got[0].Private {
+		t.Errorf("GitHub = %+v, %v", got, err)
 	}
 }
 
@@ -457,7 +518,7 @@ func TestCloneOnHost(t *testing.T) {
 		t.Fatalf("Resolve = %+v, %v", s, err)
 	}
 	mkdir(t, s.Dir, ".git")
-	if err := clone(context.Background(), s, io.Discard); err != nil {
+	if err := m.clone(context.Background(), s, io.Discard); err != nil {
 		t.Errorf("an existing repository was cloned over: %v", err)
 	}
 }

@@ -663,6 +663,14 @@ body.sheet-open .sheet { transform: translateY(0); }
 .choice .about { display: block; color: var(--muted); font-size: 13px; }
 .choice[disabled] { opacity: .5; cursor: not-allowed; }
 
+.remote-form [hidden] { display: none; }
+.picker .list { margin-top: 10px; max-height: 46vh; overflow-y: auto; }
+.picker .row.project { grid-template-columns: 1fr auto auto; }
+.picker .row .name { overflow-wrap: anywhere; }
+.chosen { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.chosen .name { font-family: var(--mono); font-weight: 600; overflow-wrap: anywhere; }
+.chosen .account { display: block; color: var(--muted); font-family: var(--sans); font-size: 13px; font-weight: 400; }
+
 .field { display: block; margin-bottom: 16px; }
 .field .k { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
 .field .help { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }

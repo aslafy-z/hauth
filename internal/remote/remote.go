@@ -339,37 +339,6 @@ func parseRepo(repo string) (*url.URL, error) {
 	return u, nil
 }
 
-// cloneDir checks a repository address and creates the folder it goes to,
-// ~/projects/<name> by default.
-func (m *Manager) cloneDir(repo, dir string) (string, error) {
-	name, err := repoName(repo)
-	if err != nil {
-		return "", err
-	}
-	if dir != "" {
-		return dir, nil
-	}
-	dir = filepath.Join(m.cfg.Home, "projects", name)
-	return dir, os.MkdirAll(dir, 0o755)
-}
-
-// clone fills an empty project folder. git's own output explains failures.
-func clone(ctx context.Context, s Spec, out io.Writer) error {
-	if s.Repo == "" {
-		return nil
-	}
-	if _, err := os.Stat(filepath.Join(s.Dir, ".git")); err == nil {
-		return nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "clone", "--", s.Repo, s.Dir)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not clone %s: %w", s.Repo, err)
-	}
-	return nil
-}
-
 // projectDir accepts a real folder below the home directory. The home
 // directory itself is refused because trusting it would trust everything in
 // it, and dot folders because they hold credentials.
@@ -433,8 +402,10 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 			return "", err
 		}
 	}
-	if s.Place == PlaceHost {
-		if err := clone(ctx, s, out); err != nil {
+	// Cloned here, a private repository needs no GitHub login in the sandbox.
+	// Without git here, the sandbox clones it itself.
+	if _, err := exec.LookPath("git"); s.Place == PlaceHost || (s.sandboxed() && err == nil) {
+		if err := m.clone(ctx, s, out); err != nil {
 			return "", err
 		}
 	}
@@ -633,42 +604,4 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
-}
-
-const (
-	projectDepth = 3
-	projectLimit = 200
-)
-
-// Projects lists git repositories a few levels below the home directory,
-// relative to it, as suggestions for the add form.
-func (m *Manager) Projects() []string {
-	var out []string
-	_ = filepath.WalkDir(m.cfg.Home, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if !d.IsDir() || path == m.cfg.Home {
-			return nil
-		}
-		if strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" {
-			return fs.SkipDir
-		}
-		rel, _ := filepath.Rel(m.cfg.Home, path)
-		if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
-			out = append(out, rel)
-			if len(out) >= projectLimit {
-				return fs.SkipAll
-			}
-			return fs.SkipDir
-		}
-		if strings.Count(rel, string(filepath.Separator)) >= projectDepth-1 {
-			return fs.SkipDir
-		}
-		return nil
-	})
-	return out
 }

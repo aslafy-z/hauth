@@ -230,6 +230,76 @@ function choice(label, options, value, onChange) {
   return g;
 }
 
+// projectPicker lists what an agent could work on, with a search field that
+// also takes an address or a folder. onPick gets {name, dir} or {name, repo}.
+function projectPicker(onPick) {
+  const box = el("div", "picker");
+  const search = textInput("project-search", "Search or paste an address");
+  search.type = "search";
+  search.setAttribute("aria-label", "Search projects");
+  const list = el("div", "list");
+  const note = el("p", "hint");
+  box.append(search, list, note);
+  let data = null;
+
+  const row = (p, about) => {
+    const b = el("button", "row project");
+    b.type = "button";
+    const name = el("span", "name", p.name);
+    if (about) name.append(el("span", "account", about));
+    b.append(name, el("span", "state", p.updated ? relTime(p.updated) : ""), el("span", "chev", "›"));
+    b.addEventListener("click", () => {
+      const r = p.dir && state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
+      if (r) openRemote(r.id, state.returnFocus); else onPick(p);
+    });
+    return b;
+  };
+
+  const draw = () => {
+    list.textContent = "";
+    const text = search.value.trim();
+    const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+    const match = (p) => words.every((w) => p.name.toLowerCase().includes(w));
+    if (/^https:\/\/\S+\/\S+/.test(text)) {
+      list.append(row({ name: text.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo: text }, "clone this repository"));
+    } else if (/^(~|\/)/.test(text)) {
+      list.append(row({ name: text, dir: text }, "use this folder"));
+    }
+    if (!data) { note.textContent = "Looking for your projects…"; return; }
+    const busy = (p) => state.remotes.remotes.some((x) => x.harness === "claude" && x.dir === p.dir);
+    const here = data.folders.filter(match);
+    const github = data.github.filter(match);
+    for (const p of here.filter((p) => !busy(p))) list.append(row(p, "on this host"));
+    for (const p of github) list.append(row(p, p.private ? "GitHub · private" : "GitHub"));
+    for (const p of here.filter(busy)) list.append(row(p, "has an agent"));
+    note.textContent = data.error || (list.childElementCount ? "" :
+      text ? "Nothing by that name. Paste the repository's https:// address." : "No repository in your home directory yet.");
+    if (data.sign_in && !text) {
+      const b = el("button", "row add");
+      b.type = "button";
+      b.append(el("span", "plus", "+"), el("span", "name", "Show my GitHub repositories"), el("span"), el("span", "chev", "›"));
+      b.addEventListener("click", () => openSheet("gh", state.returnFocus));
+      list.append(b);
+    }
+  };
+  search.addEventListener("input", draw);
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const first = list.querySelector(".project");
+    if (first && search.value.trim()) first.click();
+  });
+  draw();
+  fetch("/api/projects").then((res) => {
+    if (!res.ok) throw new Error(res.statusText);
+    return res.json();
+  }).then((v) => { data = v; draw(); }).catch(() => {
+    data = { folders: [], github: [], error: "Could not list your projects. Paste an address, or type a folder starting with ~/." };
+    draw();
+  });
+  return box;
+}
+
 function renderRemoteForm() {
   sheetName.textContent = "Start an agent";
   sheetBadge.textContent = "";
@@ -241,19 +311,13 @@ function renderRemoteForm() {
   const req = { harness: choices[0], place: noContainer ? "host" : "container", access: noContainer ? "ask" : "full" };
 
   const form = el("form", "remote-form");
+  let project = null;
+  let picker = null;
+  const actions = el("div", "actions");
   if (choices.length > 1) form.append(choice("CLI", choices.map((h) => [h, h]), req.harness, (v) => { req.harness = v; show(); }));
   const fields = el("div", "fields");
   form.append(fields);
 
-  const dir = textInput("remote-dir", "projects/my-app or https://github.com/…");
-  dir.setAttribute("list", "projects");
-  const options = document.createElement("datalist");
-  options.id = "projects";
-  for (const p of state.remotes.projects) {
-    const o = document.createElement("option");
-    o.value = p;
-    options.append(o);
-  }
   const url = textInput("remote-url", "https://my-host.my-tailnet.ts.net:8443");
   url.type = "url";
   const trust = document.createElement("input");
@@ -268,20 +332,31 @@ function renderRemoteForm() {
       : "I trust this folder: Claude will run its hooks and settings.";
   };
   const access = () => choice("Access", [
-    ["full", "Never asks", sandboxed(req) ? "Best in a sandbox: the rest of the host is out of reach." : "Risky here: it can touch everything on this host."],
-    ["ask", "Asks me first", "Each sensitive action waits for you on the phone."],
+    ["full", "Never asks", sandboxed(req) ? "The rest of the host is out of reach." : "Risky: it can touch everything on this host."],
+    ["ask", "Asks me first", "On the phone, before each sensitive action."],
   ], req.access, (v) => { req.access = v; describeTrust(); });
 
   function show() {
     fields.textContent = "";
-    if (req.harness === "claude") {
-      fields.append(field("Project", dir, "A folder in your home directory, or the https:// address of a repository to clone."), options);
+    actions.hidden = req.harness === "claude" && !project;
+    if (actions.hidden) {
+      picker ||= projectPicker((p) => { project = p; show(); });
+      fields.append(field("Project", picker));
+    } else if (req.harness === "claude") {
+      const chosen = el("div", "chosen");
+      const name = el("span", "name", project.name);
+      name.append(el("span", "account", project.dir || project.repo.replace(/^https:\/\/|\.git$/g, "")));
+      const change = el("button", "btn", "Change");
+      change.type = "button";
+      change.addEventListener("click", () => { project = null; show(); });
+      chosen.append(name, change);
+      fields.append(field("Project", chosen));
       const accessBox = el("div");
       accessBox.append(access());
       fields.append(field("Where it runs", choice("Where it runs", [
-        ["container", "In a sandbox", noContainer || "It sees only this folder, and can install what it wants.", noContainer],
-        ["microvm", "In a micro-VM", state.remotes.no_microvm || "Same as a sandbox, with its own kernel. Stronger isolation, experimental.", state.remotes.no_microvm],
-        ["host", "On this host", "It works with your tools and logins."],
+        ["container", "In a sandbox", noContainer || "Sees only this folder.", noContainer],
+        ["microvm", "In a micro-VM", state.remotes.no_microvm || "Same, with its own kernel. Experimental.", state.remotes.no_microvm],
+        ["host", "On this host", "With your tools and logins."],
       ], req.place, (v) => {
         req.place = v;
         // Each place has its own sensible default.
@@ -303,7 +378,6 @@ function renderRemoteForm() {
   }
   show();
 
-  const actions = el("div", "actions");
   const go = el("button", "btn primary", "Start");
   go.type = "submit";
   actions.append(go);
@@ -317,12 +391,12 @@ function renderRemoteForm() {
     go.disabled = true;
     try {
       const body = { harness: req.harness };
-      if (req.harness === "claude") Object.assign(body, { dir: dir.value.trim(), place: req.place, access: req.access, trust_folder: true });
+      if (req.harness === "claude") Object.assign(body, { dir: project.repo || project.dir, place: req.place, access: req.access, trust_folder: true });
       if (req.harness === "opencode") body.url = url.value.trim();
       const res = await api("/api/remotes", body);
       state.remote = res.id;
       if (res.session_id) {
-        state.sessions[res.id] = { id: res.session_id, state: "running", tool: "create", input: "none", title: body.dir };
+        state.sessions[res.id] = { id: res.session_id, state: "running", tool: "create", input: "none", title: project && project.name };
         toggleTerm(true);
       }
       await refreshRemotes();

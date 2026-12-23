@@ -44,7 +44,7 @@ var kubeName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 // brings every way of signing in to a cluster, so hauth has none of its own.
 func (m *Manager) Kubectl() error {
 	if _, err := exec.LookPath("kubectl"); err != nil {
-		return errors.New("Kubernetes needs kubectl on this host")
+		return errors.New("clusters need kubectl on this host")
 	}
 	return nil
 }

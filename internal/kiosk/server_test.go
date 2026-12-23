@@ -329,3 +329,5 @@ func TestInstallRoute(t *testing.T) {
 		t.Fatalf("unexpected install result: %+v (installed=%q)", resp, ctrl.installed)
 	}
 }
+
+func (c *stubController) Projects(context.Context) ProjectsView { return ProjectsView{} }

@@ -32,6 +32,8 @@ type Controller interface {
 	Install(ctx context.Context, harness string) (sessionID string, err error)
 	// Remotes returns the supervised remote control servers of this host.
 	Remotes(ctx context.Context) RemotesView
+	// Projects lists what a new agent could work on.
+	Projects(ctx context.Context) ProjectsView
 	// AddRemote creates a remote. When that takes long (building a
 	// sandbox), sessionID names the session that shows its progress.
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
@@ -103,8 +105,6 @@ type RemotesView struct {
 	NoMicroVM string `json:"no_microvm,omitempty"`
 	// Sessions are the current sessions of remotes, by remote id.
 	Sessions map[string]SessionView `json:"sessions"`
-	// Projects are folder suggestions, relative to the home directory.
-	Projects []string `json:"projects"`
 }
 
 // SessionView lets a page that connects late rebuild a session.
@@ -115,6 +115,16 @@ type SessionView struct {
 	URL    string `json:"url,omitempty"`
 	Code   string `json:"code,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
+}
+
+// ProjectsView is what the project picker shows.
+type ProjectsView struct {
+	Folders []remote.Project `json:"folders"`
+	GitHub  []remote.Project `json:"github"`
+	// SignIn is set when a GitHub login on this host would list more.
+	SignIn bool `json:"sign_in,omitempty"`
+	// Error says why the GitHub list is missing.
+	Error string `json:"error,omitempty"`
 }
 
 // RemoteRequest asks for a new remote. TrustFolder records that the user

@@ -90,11 +90,11 @@ func (m *Manager) MicroVM() error {
 		return errors.New("micro-VMs need access to /dev/kvm: sudo chmod 666 /dev/kvm")
 	}
 	if err != nil {
-		return errors.New("micro-VMs need /dev/kvm, which this server does not have")
+		return errors.New("micro-VMs need /dev/kvm, absent here")
 	}
 	_ = kvm.Close()
 	if _, err := exec.LookPath("krun"); err != nil {
-		return errors.New("micro-VMs need krun (package crun-krun on Fedora, krun on Arch)")
+		return errors.New("micro-VMs need krun (Fedora: crun-krun, Arch: krun)")
 	}
 	return nil
 }
@@ -291,7 +291,7 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err != nil {
 		return err
 	}
-	if err := clone(ctx, s, out); err != nil {
+	if err := m.clone(ctx, s, out); err != nil {
 		return err
 	}
 	if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
