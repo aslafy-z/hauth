@@ -128,15 +128,7 @@ func (s *Server) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	fileServer := http.FileServerFS(static)
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			// The app shell must not be cached: it reflects the
-			// running binary's embedded assets.
-			w.Header().Set("Cache-Control", "no-store")
-		}
-		fileServer.ServeHTTP(w, r)
-	})
+	mux.Handle("GET /", assets(static))
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

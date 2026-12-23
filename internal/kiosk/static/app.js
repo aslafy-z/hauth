@@ -739,7 +739,26 @@ function toggleTerm(force) {
   renderOpen();
 }
 
-function mountTerm(s, host) {
+// The terminal's code weighs more than the rest of the page: it is fetched when
+// a terminal first opens.
+let termCode;
+function loadTermCode() {
+  const load = (src) => new Promise((resolve, reject) => {
+    const script = el("script");
+    script.src = src;
+    script.onload = resolve;
+    script.onerror = () => { script.remove(); reject(new Error("Could not load the terminal. Close it and open it again.")); };
+    document.head.append(script);
+  });
+  termCode ||= load("vendor/xterm.js").then(() => load("vendor/addon-fit.js")).catch((err) => { termCode = null; throw err; });
+  return termCode;
+}
+
+async function mountTerm(s, host) {
+  if (!window.FitAddon) {
+    try { await loadTermCode(); } catch (err) { toastError(err); return; }
+    if (!host.isConnected || !state.termOpen) return; // the page was redrawn meanwhile
+  }
   if (state.term && state.term.sid === s.id) {
     host.append(state.term.el);
     state.term.ro.disconnect();
