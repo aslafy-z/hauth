@@ -216,6 +216,14 @@ func (s Spec) needsClone() bool {
 	return err != nil
 }
 
+// checkFree refuses to clone over someone's files.
+func checkFree(s Spec) error {
+	if entries, err := os.ReadDir(s.Dir); err == nil && len(entries) > 0 {
+		return fmt.Errorf("%s is not empty and is not a clone of %s", s.Dir, s.Repo)
+	}
+	return nil
+}
+
 const stagingPrefix = ".hauth-clone-"
 
 // clone downloads the repository next to its future folder and returns where.
@@ -226,8 +234,8 @@ func (m *Manager) clone(ctx context.Context, s Spec, out io.Writer) (string, err
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", errors.New("cloning needs git on this host: sudo apt install git")
 	}
-	if entries, err := os.ReadDir(s.Dir); err == nil && len(entries) > 0 {
-		return "", fmt.Errorf("%s is not empty and is not a clone of %s", s.Dir, s.Repo)
+	if err := checkFree(s); err != nil {
+		return "", err
 	}
 	parent := filepath.Dir(s.Dir)
 	if err := makeDir(parent); err != nil {

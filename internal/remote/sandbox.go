@@ -231,20 +231,40 @@ func (m *Manager) ensureImage(ctx context.Context, s Spec, out io.Writer) error 
 	return m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-")
 }
 
-// EnsureContainer creates a remote's container again if something removed it,
-// as `podman system prune` does. Its service runs it before each start.
+// EnsureContainer makes a remote's container match its record: again if
+// something removed it, as `podman system prune` does, or if a change was cut
+// short between the two. Its service runs it before each start.
 func (m *Manager) EnsureContainer(ctx context.Context, id string, out io.Writer) error {
 	s, err := m.known(id)
+	if err != nil || !s.sandboxed() {
+		return err
+	}
+	if err := m.ensureImage(ctx, s, out); err != nil && !m.hasContainer(ctx, s) {
+		return err
+	}
+	unlock, err := m.lock(ctx)
 	if err != nil {
 		return err
 	}
-	if !s.sandboxed() || m.stream(ctx, io.Discard, "", "podman", "container", "exists", containerName(id)) == nil {
-		return nil
-	}
-	if err := m.ensureImage(ctx, s, out); err != nil {
+	defer unlock()
+	if s, err = m.known(id); err != nil || !s.sandboxed() || m.hasContainer(ctx, s) {
 		return err
 	}
 	return m.createContainer(ctx, s, out)
+}
+
+const specLabel = "io.hauth.spec"
+
+func (s Spec) sum() string {
+	sum := sha256.Sum256([]byte(s.record()))
+	return hex.EncodeToString(sum[:])
+}
+
+// hasContainer reports whether the container of exactly this remote exists.
+func (m *Manager) hasContainer(ctx context.Context, s Spec) bool {
+	out, _, code, err := m.cfg.Runner(ctx, "podman", "container", "inspect",
+		"--format", `{{index .Config.Labels "`+specLabel+`"}}`, containerName(s.ID()))
+	return err == nil && code == 0 && strings.TrimSpace(out) == s.sum()
 }
 
 // createContainer (re)creates the remote's container. It is kept between
@@ -254,7 +274,7 @@ func (m *Manager) createContainer(ctx context.Context, s Spec, out io.Writer) er
 	if err := os.MkdirAll(m.sandboxHome(), 0o700); err != nil {
 		return err
 	}
-	args := append(s.podman("create", "--replace", "--name", containerName(s.ID())), m.containerArgs(s)...)
+	args := append(s.podman("create", "--replace", "--label", specLabel+"="+s.sum(), "--name", containerName(s.ID())), m.containerArgs(s)...)
 	args = append(append(args, s.image()), s.asUser(s.serveArgs())...)
 	return m.stream(ctx, out, "", args[0], args[1:]...)
 }
@@ -273,7 +293,7 @@ var toolName = regexp.MustCompile(toolPattern)
 func (m *Manager) EndTool(ctx context.Context, am adapter.Method) error {
 	for _, a := range am.Argv {
 		if toolName.MatchString(a) {
-			return m.stream(ctx, io.Discard, "", "podman", "rm", "--force", "--ignore", "--time", "0", a)
+			return m.removeContainers(ctx, "0", a)
 		}
 	}
 	return nil
@@ -292,11 +312,18 @@ func (m *Manager) EndTools(ctx context.Context) error {
 	if len(names) == 0 {
 		return nil
 	}
-	return m.stream(ctx, io.Discard, "", "podman", append([]string{"rm", "--force", "--ignore", "--time", "0"}, names...)...)
+	return m.removeContainers(ctx, "0", names...)
 }
 
 func (m *Manager) removeContainer(ctx context.Context, id string) error {
-	return m.stream(ctx, io.Discard, "", "podman", "rm", "--force", "--ignore", "--time", "10", containerName(id))
+	return m.removeContainers(ctx, "10", containerName(id))
+}
+
+// removeContainers stops first because `podman rm` only takes a delay since
+// Podman 4.
+func (m *Manager) removeContainers(ctx context.Context, seconds string, names ...string) error {
+	_ = m.stream(ctx, io.Discard, "", "podman", append([]string{"stop", "--ignore", "--time", seconds}, names...)...)
+	return m.stream(ctx, io.Discard, "", "podman", append([]string{"rm", "--force", "--ignore"}, names...)...)
 }
 
 // claudeArgs is the server command, the same on the host and in a container.

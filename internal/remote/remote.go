@@ -22,7 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -78,10 +78,7 @@ type Config struct {
 }
 
 // Manager creates, lists, and removes remotes.
-type Manager struct {
-	cfg Config
-	mu  sync.Mutex // serializes changes to unit files
-}
+type Manager struct{ cfg Config }
 
 // Home is the home directory the manager works in.
 func (m *Manager) Home() string { return m.cfg.Home }
@@ -463,7 +460,7 @@ func (m *Manager) checkNesting(s Spec) error {
 // For Claude it also marks the folder as trusted: callers must have told the
 // user that the folder's own hooks and settings will run. Progress of long
 // steps goes to out.
-func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error) {
+func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string, failure error) {
 	s, err := m.Resolve(s)
 	if err != nil {
 		return "", err
@@ -478,34 +475,58 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 	}
 	// Everything that takes long or may fail comes before touching the agent
 	// that already runs, if there is one.
+	if _, err := m.command(s); err != nil {
+		return "", err
+	}
 	if s.sandboxed() {
 		if err := m.ensureImage(ctx, s, out); err != nil {
 			return "", err
 		}
 	}
+	local := s.perProject() && s.Place != PlaceKubernetes
 	staging := ""
-	if s.perProject() && s.Place != PlaceKubernetes && s.needsClone() {
+	if local && s.needsClone() {
 		// Cloned here, a private repository needs no GitHub login in the
 		// sandbox.
 		if staging, err = m.clone(ctx, s, out); err != nil {
 			return "", err
 		}
-		defer func() { _ = os.RemoveAll(staging) }()
+		clone := staging
+		defer func() { _ = os.RemoveAll(clone) }()
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id := s.ID()
-	if old, err := m.known(id); err == nil && old.sandboxed() {
-		_, _ = m.systemctl(ctx, "stop", unitName(id))
-		if err := m.removeContainer(ctx, id); err != nil {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	// Another hauth may have changed things during the download.
+	if err := m.checkNesting(s); err != nil {
+		return "", err
+	}
+	if staging != "" {
+		if !s.needsClone() {
+			staging = ""
+		} else if err := checkFree(s); err != nil {
 			return "", err
 		}
+	}
+	id := s.ID()
+	old, err := m.known(id)
+	replaces := err == nil && old.sandboxed()
+	if replaces {
+		_, _ = m.systemctl(ctx, "stop", unitName(id))
+		defer func() {
+			if failure != nil {
+				// Whatever is on record starts again, with its container.
+				_, _ = m.systemctl(context.WithoutCancel(ctx), "start", "--no-block", unitName(id))
+			}
+		}()
 	}
 	if staging != "" {
 		if err := settle(staging, s.Dir); err != nil {
 			return "", err
 		}
-	} else if s.perProject() && s.Place != PlaceKubernetes {
+	} else if local {
 		if err := makeDir(s.Dir); err != nil {
 			return "", err
 		}
@@ -529,6 +550,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (string, error
 		}
 	case s.Harness == "opencode":
 		if err := m.ensureOpencodePassword(); err != nil {
+			return "", err
+		}
+	}
+	if replaces && !s.sandboxed() {
+		if err := m.removeContainer(ctx, id); err != nil {
 			return "", err
 		}
 	}
@@ -560,8 +586,45 @@ func (m *Manager) known(id string) (Spec, error) {
 	return s, nil
 }
 
+// lock keeps other hauth processes, and other requests of this one, from
+// changing remotes at the same time. It is never held during a download or an
+// image build.
+func (m *Manager) lock(ctx context.Context) (unlock func(), err error) {
+	dir := filepath.Join(m.cfg.Home, ".local", "share", "hauth")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "remotes.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		// Locks belong to the open file, so this also holds between the
+		// requests of one process.
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("another change is still going on: %w", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 // Restart restarts one remote.
 func (m *Manager) Restart(ctx context.Context, id string) error {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s, err := m.known(id)
 	if err != nil {
 		return err
@@ -575,29 +638,39 @@ func (m *Manager) Restart(ctx context.Context, id string) error {
 	return err
 }
 
-// Remove stops a remote and deletes its unit. The project is untouched.
-func (m *Manager) Remove(ctx context.Context, id string) error {
+// Remove stops a remote and deletes its unit. The project is untouched. With
+// force it forgets the remote even when its container or pod cannot be
+// removed, and the error only says what was left behind.
+func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s, err := m.known(id)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if s.Place == PlaceKubernetes {
-		// First, so that an unreachable cluster leaves no forgotten agent.
-		if err := m.undeploy(ctx, s); err != nil {
-			return err
-		}
-	}
-	if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
-		return err
-	}
 	// The unit file is the only record: it goes last, so that whatever fails
 	// can be tried again.
-	if s.sandboxed() {
-		if err := m.removeContainer(ctx, id); err != nil {
+	var left []error
+	if s.Place == PlaceKubernetes {
+		if err := m.undeploy(ctx, s); err != nil {
+			left = append(left, fmt.Errorf("%s may still run in %s/%s: %w", containerName(id), s.Context, s.Namespace, err))
+		}
+	}
+	if len(left) == 0 || force {
+		if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
 			return err
 		}
+		if s.sandboxed() {
+			if err := m.removeContainer(ctx, id); err != nil {
+				left = append(left, fmt.Errorf("the container %s may still be there: %w", containerName(id), err))
+			}
+		}
+	}
+	if len(left) > 0 && !force {
+		return fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", errors.Join(left...), id)
 	}
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -605,7 +678,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	_, err = m.systemctl(ctx, "daemon-reload")
 	// Fails when the unit left no trace, which is the goal.
 	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
-	return err
+	return errors.Join(append(left, err)...)
 }
 
 // Wake restarts the matching remotes that are not running, so a fresh

@@ -173,13 +173,17 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		}
 	}
 
+	force := false
+	remove := byID("remove", "Stop a remote and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
+		return m.Remove(ctx, id, force)
+	})
+	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
+
 	cmd.AddCommand(list, add,
 		byID("restart", "Restart a remote", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Restart(ctx, id)
 		}),
-		byID("remove", "Stop a remote and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
-			return m.Remove(ctx, id)
-		}),
+		remove,
 		byID("logs", "Print a remote's last output", func(ctx context.Context, m *remote.Manager, id string) error {
 			for _, line := range m.Log(ctx, id, 100) {
 				fmt.Println(line)

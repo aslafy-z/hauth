@@ -242,14 +242,14 @@ func TestRemoveOnlyKnownRemotes(t *testing.T) {
 	}
 	f.calls = nil
 	for _, id := range []string{"../../x", "sshd", ""} {
-		if m.Remove(ctx, id) == nil || m.Restart(ctx, id) == nil {
+		if m.Remove(ctx, id, false) == nil || m.Restart(ctx, id) == nil {
 			t.Errorf("%q accepted", id)
 		}
 	}
 	if len(f.calls) != 0 {
 		t.Errorf("systemctl called for unknown remotes: %v", f.calls)
 	}
-	if err := m.Remove(ctx, "codex"); err != nil {
+	if err := m.Remove(ctx, "codex", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config/systemd/user", unitName("codex"))); !os.IsNotExist(err) {
@@ -436,7 +436,7 @@ func TestContainerRemote(t *testing.T) {
 	}
 	create := podman[len(podman)-1]
 	for _, want := range []string{
-		"create --replace --name hauth-" + id, "--userns=keep-id",
+		"create --replace --label io.hauth.spec=", "--name hauth-" + id, "--userns=keep-id",
 		"--volume " + dir + ":" + dir, filepath.Join(home, ".local/share/hauth/sandbox") + ":" + home,
 		"/usr/local/bin/hauth:/usr/local/bin/hauth:ro", "--access full",
 	} {
@@ -465,7 +465,7 @@ func TestContainerRemote(t *testing.T) {
 	if again, err := m.Add(ctx, s, io.Discard); err != nil || again != id {
 		t.Fatalf("back to host: %q, %v", again, err)
 	}
-	if len(podman) != 1 || !strings.HasPrefix(podman[0], "podman rm --force") {
+	if len(podman) != 2 || !strings.HasPrefix(podman[1], "podman rm --force") {
 		t.Errorf("podman = %v", podman)
 	}
 	if _, err := m.Shell(ctx, id); err == nil {
@@ -639,47 +639,132 @@ func TestFailedUpdateKeepsTheAgent(t *testing.T) {
 
 	// Removing keeps the record until the container is gone.
 	m.cfg.Stream = func(context.Context, io.Writer, string, string, ...string) error { return errors.New("busy") }
-	if err := m.Remove(ctx, id); err == nil {
+	if err := m.Remove(ctx, id, false); err == nil {
 		t.Fatal("the container is still there")
 	}
 	if _, err := m.known(id); err != nil {
 		t.Errorf("forgotten: %v", err)
 	}
+	if err := m.Remove(ctx, id, true); err == nil || !strings.Contains(err.Error(), containerName(id)) {
+		t.Errorf("what is left behind is not named: %v", err)
+	}
+	if _, err := m.known(id); err == nil {
+		t.Error("still there after --force")
+	}
 }
 
 func TestEnsureContainer(t *testing.T) {
-	m, _, home := newTest(t)
+	m, f, home := newTest(t)
 	ctx := context.Background()
 	mkdir(t, home, "web")
 	t.Setenv("PATH", filepath.Join(home, ".local", "bin"))
 	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	gone, created := false, 0
+	label, created := "", 0
+	m.cfg.Runner = func(ctx context.Context, name string, args ...string) (string, string, int, error) {
+		if name == "podman" && label == "" {
+			return "", "no such container", 125, nil
+		}
+		if name == "podman" {
+			return label + "\n", "", 0, nil
+		}
+		return f.run(ctx, name, args...)
+	}
 	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
-		switch {
-		case args[0] == "container" && gone:
-			return errors.New("no such container")
-		case args[0] == "create":
+		if args[0] == "create" {
 			created++
+			label = strings.TrimPrefix(args[slices.Index(args, "--label")+1], specLabel+"=")
 		}
 		return nil
 	}
-	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "web", Place: PlaceContainer}, io.Discard)
+	s := Spec{Harness: "claude", Dir: "web", Place: PlaceContainer, Access: AccessFull}
+	id, err := m.Add(ctx, s, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unit, _ := os.ReadFile(filepath.Join(home, ".config/systemd/user", unitName(id)))
+	unitPath := filepath.Join(home, ".config/systemd/user", unitName(id))
+	unit, _ := os.ReadFile(unitPath)
 	if !strings.Contains(string(unit), `ExecStartPre="/usr/local/bin/hauth" remote ensure `+id+"\n") {
 		t.Errorf("unit:\n%s", unit)
 	}
-	for _, gone = range []bool{false, true} {
+	ensure := func(want int, why string) {
+		t.Helper()
 		if err := m.EnsureContainer(ctx, id, io.Discard); err != nil {
 			t.Fatal(err)
 		}
+		if created != want {
+			t.Errorf("%s: created %d times, want %d", why, created, want)
+		}
 	}
-	if created != 2 {
-		t.Errorf("created %d times, want once at first and once after it vanished", created)
+	ensure(1, "nothing changed")
+	label = ""
+	ensure(2, "container gone")
+	// A change cut short before its record was written does not count.
+	s.Access = AccessAsk
+	if _, err := m.Add(ctx, s, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unitPath, unit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ensure(4, "container of another version")
+}
+
+// An update that fails late starts the previous agent again.
+func TestFailedMoveRestartsTheAgent(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	mkdir(t, home, "web")
+	t.Setenv("PATH", filepath.Join(home, ".local", "bin"))
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "podman"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fail := false
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		if fail && args[0] == "create" {
+			return errors.New("disk full")
+		}
+		return nil
+	}
+	s := Spec{Harness: "claude", Dir: "web", Place: PlaceContainer}
+	if _, err := m.Add(ctx, s, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	fail, f.calls = true, nil
+	if _, err := m.Add(ctx, s, io.Discard); err == nil || !f.called("start --no-block") {
+		t.Errorf("%v, %v", err, f.calls)
+	}
+	// Not even stopped when the new place cannot work.
+	f.calls = nil
+	if err := os.Remove(filepath.Join(home, ".local", "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	s.Place = PlaceHost
+	if _, err := m.Add(ctx, s, io.Discard); err == nil || f.called(" stop ") {
+		t.Errorf("%v, %v", err, f.calls)
+	}
+}
+
+func TestLock(t *testing.T) {
+	m, _, home := newTest(t)
+	other := New(m.cfg)
+	unlock, err := m.lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []*Manager{m, other} {
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		if _, err := x.lock(ctx); err == nil {
+			t.Error("locked twice")
+		}
+		cancel()
+	}
+	unlock()
+	if again, err := other.lock(context.Background()); err != nil {
+		t.Error(err, home)
+	} else {
+		again()
 	}
 }
 
@@ -738,7 +823,7 @@ func TestEndTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := am.Argv[slices.Index(am.Argv, "--name")+1]
-	if len(calls) != 1 || !strings.HasSuffix(calls[0], " "+want) || want == containerName(s.ID()) {
+	if len(calls) != 2 || !strings.HasSuffix(calls[1], " "+want) || want == containerName(s.ID()) {
 		t.Errorf("calls = %q, want the removal of %s", calls, want)
 	}
 	// Leaving a terminal of the agent's own container must not stop it, even

@@ -156,7 +156,7 @@ func (s Spec) manifest() ([]byte, error) {
 			"volumeMounts": []any{object{"name": "home", "mountPath": kubeHome}},
 			"resources":    object{"requests": object{"cpu": "100m", "memory": "512Mi"}},
 			"readinessProbe": object{"periodSeconds": 5, "failureThreshold": 1,
-				"exec": object{"command": []string{"test", "-e", servingFile}}},
+				"exec": object{"command": []string{"/usr/bin/test", "-e", servingFile}}},
 		}},
 	}
 	if s.Runtime != "" {
@@ -258,7 +258,7 @@ func WatchPod(ctx context.Context, s Spec, run common.Runner, notify Notify, out
 				notify("STATUS=\nREADY=1")
 			}
 			if !ready && why == "" {
-				if _, err := kubectl("exec", s.pod(), "--", "test", "-s", kubeHome+"/.claude/.credentials.json"); err != nil {
+				if _, err := kubectl("exec", s.pod(), "--", "/usr/bin/test", "-s", kubeHome+"/.claude/.credentials.json"); err != nil {
 					why = "waiting for a sign-in"
 					notify("STATUS=" + statusNeedsLogin)
 				} else {

@@ -142,7 +142,7 @@ func (a *App) RemoveRemote(ctx context.Context, id string) error {
 	defer a.remotesChanged()
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	return a.cfg.Remotes.Remove(ctx, id)
+	return a.cfg.Remotes.Remove(ctx, id, false)
 }
 
 // RemoteSession implements kiosk.Controller.

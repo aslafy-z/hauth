@@ -203,7 +203,14 @@ func (m *Manager) render(s Spec) (string, error) {
 	// killed for memory must not take every session down with it.
 	b.WriteString("KillMode=mixed\nTimeoutStopSec=30\nOOMPolicy=continue\n\n")
 	b.WriteString("[Install]\nWantedBy=default.target\n\n")
-	fmt.Fprintf(&b, "[X-Hauth]\nHarness=%s\nName=%s\nDir=%s\n", s.Harness, s.Name, s.Dir)
+	b.WriteString("[X-Hauth]\n" + s.record())
+	return b.String(), nil
+}
+
+// record is what the unit file remembers of a remote; parseSpec reads it.
+func (s Spec) record() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Harness=%s\nName=%s\nDir=%s\n", s.Harness, s.Name, s.Dir)
 	for _, kv := range [][2]string{{"URL", s.URL}, {"Place", s.Place}, {"Access", s.Access}, {"Image", s.Image}, {"Repo", s.Repo},
 		{"Context", s.Context}, {"Namespace", s.Namespace}, {"Runtime", s.Runtime},
 		{"Kubectl", s.Kubectl}, {"Kubeconfig", s.Kubeconfig}} {
@@ -211,7 +218,7 @@ func (m *Manager) render(s Spec) (string, error) {
 			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // quoteEnv renders an Environment= assignment: % is special, $ is not.
