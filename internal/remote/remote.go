@@ -546,9 +546,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		if err == nil {
 			return "", fmt.Errorf("%s already has an agent", s.Name)
 		}
-		if err := m.roomFor(s.Parent); err != nil {
+		settled, err := m.settleChild(s)
+		if err != nil {
 			return "", err
 		}
+		s = settled
 	}
 	replaces := err == nil && old.sandboxed()
 	if replaces {

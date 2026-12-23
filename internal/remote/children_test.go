@@ -197,3 +197,25 @@ func TestStartTask(t *testing.T) {
 		t.Error("gave a task to an agent on the host")
 	}
 }
+
+// The owner may change the parent while its child is being downloaded.
+func TestChildFollowsItsParentsRights(t *testing.T) {
+	m, _, home := newTest(t)
+	parent := Spec{Harness: "claude", Dir: mkdir(t, home, "projects/boss"), Place: PlaceContainer, Access: AccessFull, StartsAgents: true}
+	boss := record(t, m, parent)
+	mkdir(t, home, "projects/shop")
+	child, err := m.Child(boss, "shop")
+	if err != nil || child.Access != AccessFull {
+		t.Fatalf("%+v, %v", child, err)
+	}
+	parent.Access = AccessAsk
+	record(t, m, parent)
+	if s, err := m.settleChild(child); err != nil || s.Access != AccessAsk {
+		t.Errorf("more rights than its parent: %+v, %v", s, err)
+	}
+	parent.StartsAgents = false
+	record(t, m, parent)
+	if _, err := m.settleChild(child); err == nil {
+		t.Error("its parent may no longer start others")
+	}
+}

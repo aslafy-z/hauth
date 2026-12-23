@@ -8,11 +8,13 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/session"
 )
 
 func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
@@ -56,8 +58,20 @@ func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
 	if got := ask("tools/call", `{"name":"start_agent","arguments":{"project":"shop"}}`); !strings.Contains(got, `"isError":true`) {
 		t.Errorf("started an agent for nobody: %s", got)
 	}
-	if got := ask("tools/call", `{"name":"start_agent","arguments":{"project":"shop","task":"`+strings.Repeat("a", maxTask+1)+`"}}`); !strings.Contains(got, "too long") {
-		t.Errorf("long task: %s", got)
+
+	// Removed and added again, it has a new folder, and gets a new socket.
+	if err := os.RemoveAll(m.DoorDir(boss.ID)); err != nil {
+		t.Fatal(err)
+	}
+	a.openDoors(ctx, []remote.Remote{boss, other})
+	if conn, err = net.Dial("unix", m.Door(boss.ID)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	answers = bufio.NewReader(conn)
+	if got := ask("tools/call", `{"name":"list_projects"}`); !strings.Contains(got, `"isError":true`) {
+		t.Errorf("listed the projects for an agent without the right: %s", got)
 	}
 
 	// A second hauth leaves the first one its socket.
@@ -75,5 +89,39 @@ func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
 	if c, err := net.Dial("unix", m.Door(boss.ID)); err == nil {
 		_ = c.Close()
 		t.Error("still answers an agent that may no longer start others")
+	}
+}
+
+// An agent is on record only once it is prepared: those on their way count.
+func TestAgentsBeingPreparedTakeRoom(t *testing.T) {
+	home := t.TempDir()
+	units := filepath.Join(home, ".config", "systemd", "user")
+	if err := os.MkdirAll(units, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := remote.New(remote.Config{Home: home, Self: "/usr/bin/true"})
+	const boss = "claude-boss-1"
+	unit := "[X-Hauth]\nHarness=claude\nName=boss\nDir=" + home + "/boss\nPlace=container\nAccess=ask\nStartsAgents=yes\n"
+	if err := os.WriteFile(filepath.Join(units, "hauth-remote-"+boss+".service"), []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New(Config{Home: home, StateDir: t.TempDir(), Remotes: m})
+	if _, err := a.startChild(context.Background(), boss, "shop", strings.Repeat("a", maxTask+1)); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Errorf("a task without end: %v", err)
+	}
+	for i := range remote.MaxChildren {
+		if err := a.reserve(boss); err != nil {
+			t.Fatalf("number %d: %v", i+1, err)
+		}
+	}
+	if err := a.reserve(boss); err == nil {
+		t.Error("room for one more")
+	}
+	a.release(boss, "claude-x-1", session.StateFailed)
+	if err := a.reserve(boss); err != nil {
+		t.Errorf("no room after one ended: %v", err)
+	}
+	if err := a.reserve("claude-other-1"); err == nil {
+		t.Error("room for an agent that may not start others")
 	}
 }

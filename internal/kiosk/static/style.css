@@ -770,5 +770,6 @@ body.sheet-open .sheet { transform: translateY(0); }
 .summary .about { display: block; color: var(--muted); font-size: 13px; }
 .summary .change { flex: none; color: var(--brass); font-weight: 600; font-size: 15px; }
 
+.check[hidden] { display: none; }
 .check { display: flex; gap: 12px; align-items: flex-start; margin: 4px 0 14px; font-size: 14px; }
 .check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--brass); }

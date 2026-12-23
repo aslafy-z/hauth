@@ -10,85 +10,94 @@ import (
 	"time"
 )
 
+// link is one connection to the server, with the requests it has not answered.
+type link struct {
+	conn    net.Conn
+	ended   bool
+	pending map[string]json.RawMessage
+	done    chan struct{}
+}
+
 // Bridge carries a client's messages to a server whose connections may drop,
 // as they do when hauth is updated: it connects again for the next message,
 // and tells the client which requests were lost.
 func Bridge(ctx context.Context, in io.Reader, out io.Writer, dial func(context.Context) (net.Conn, error)) error {
-	var (
-		mu      sync.Mutex // guards out and pending
-		pending = map[string]json.RawMessage{}
-		conn    net.Conn
-		ended   chan struct{}
-	)
-	lost := func(why string) {
-		mu.Lock()
-		defer mu.Unlock()
-		for key, id := range pending {
-			data, _ := json.Marshal(reply{JSONRPC: "2.0", ID: id, Error: &failure{-32000, why}})
-			_, _ = out.Write(append(data, '\n'))
-			delete(pending, key)
-		}
+	var mu sync.Mutex // guards out, and every link's ended and pending
+	refuse := func(id json.RawMessage, why string) {
+		data, _ := json.Marshal(reply{JSONRPC: "2.0", ID: id, Error: &failure{-32000, why}})
+		_, _ = out.Write(append(data, '\n'))
 	}
-	receive := func(c net.Conn, ended chan struct{}) {
-		defer close(ended)
-		lines := bufio.NewScanner(c)
+	receive := func(l *link) {
+		defer close(l.done)
+		lines := bufio.NewScanner(l.conn)
 		lines.Buffer(make([]byte, 0, 4096), maxMessage)
 		for lines.Scan() {
 			var m message
 			_ = json.Unmarshal(lines.Bytes(), &m)
 			mu.Lock()
-			delete(pending, string(m.ID))
+			delete(l.pending, string(m.ID))
 			_, _ = out.Write(append(lines.Bytes(), '\n'))
 			mu.Unlock()
 		}
-		_ = c.Close()
-		lost("hauth restarted: check what was done, then try again")
-	}
-	alive := func() bool {
-		if conn == nil {
-			return false
-		}
-		select {
-		case <-ended:
-			return false
-		default:
-			return true
+		_ = l.conn.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		l.ended = true
+		for _, id := range l.pending {
+			refuse(id, "the connection to hauth was lost: check what was done, then try again")
 		}
 	}
+	// expect records a request on a link that can still answer it, or report
+	// that it cannot.
+	expect := func(l *link, m message) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if l == nil || l.ended {
+			return false
+		}
+		if len(m.ID) > 0 && m.Method != "" {
+			l.pending[string(m.ID)] = m.ID
+		}
+		return true
+	}
+	var current *link
 	lines := bufio.NewScanner(in)
 	lines.Buffer(make([]byte, 0, 4096), maxMessage)
 	for lines.Scan() {
 		line := append(append([]byte(nil), lines.Bytes()...), '\n')
 		var m message
 		_ = json.Unmarshal(line, &m)
-		if len(m.ID) > 0 && m.Method != "" {
-			mu.Lock()
-			pending[string(m.ID)] = m.ID
-			mu.Unlock()
-		}
-		if !alive() {
+		for !expect(current, m) {
 			c, err := dial(ctx)
 			if err != nil {
-				lost("hauth does not answer: " + err.Error())
-				continue
+				if len(m.ID) > 0 && m.Method != "" {
+					mu.Lock()
+					refuse(m.ID, "hauth does not answer: "+err.Error())
+					mu.Unlock()
+				}
+				line = nil
+				break
 			}
-			conn, ended = c, make(chan struct{})
-			go receive(conn, ended)
+			current = &link{conn: c, pending: map[string]json.RawMessage{}, done: make(chan struct{})}
+			go receive(current)
 		}
-		if _, err := conn.Write(line); err != nil {
-			_ = conn.Close() // receive reports what is lost
+		if line == nil {
+			continue
+		}
+		if _, err := current.conn.Write(line); err != nil {
+			_ = current.conn.Close() // receive reports what is lost
 		}
 	}
-	if conn != nil {
+	if current != nil {
 		// Let the last answers come.
-		if u, ok := conn.(*net.UnixConn); ok {
+		if u, ok := current.conn.(*net.UnixConn); ok {
 			_ = u.CloseWrite()
 		}
 		select {
-		case <-ended:
+		case <-current.done:
 		case <-time.After(2 * time.Second):
 		}
-		_ = conn.Close()
+		_ = current.conn.Close()
 	}
 	return lines.Err()
 }

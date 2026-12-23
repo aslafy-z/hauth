@@ -51,8 +51,15 @@ func (m *Manager) parentOf(id string) (Spec, error) {
 	return p, nil
 }
 
-// roomFor reports why parent cannot have one more agent, or nil.
-func (m *Manager) roomFor(parent string) error {
+// MayStart reports why an agent may not start others, or nil.
+func (m *Manager) MayStart(id string) error {
+	_, err := m.parentOf(id)
+	return err
+}
+
+// RoomFor reports why parent cannot have one more agent, or nil. coming are
+// those being prepared, which are not on record yet.
+func (m *Manager) RoomFor(parent string, coming int) error {
 	if _, err := m.parentOf(parent); err != nil {
 		return err
 	}
@@ -60,7 +67,7 @@ func (m *Manager) roomFor(parent string) error {
 	if err != nil {
 		return err
 	}
-	children := 0
+	children := coming
 	for _, s := range specs {
 		if s.Parent == parent {
 			children++
@@ -76,7 +83,7 @@ func (m *Manager) roomFor(parent string) error {
 // on the page, or a new one, with the parent's own rights and never the right
 // to start others.
 func (m *Manager) Child(parent, project string) (Spec, error) {
-	if err := m.roomFor(parent); err != nil {
+	if err := m.RoomFor(parent, 0); err != nil {
 		return Spec{}, err
 	}
 	p, err := m.known(parent)
@@ -99,6 +106,25 @@ func (m *Manager) Child(parent, project string) (Spec, error) {
 	}
 	if _, err := m.known(s.ID()); err == nil {
 		return Spec{}, fmt.Errorf("%s already has an agent", s.Name)
+	}
+	return s, nil
+}
+
+// settleChild checks a new child again at the moment it is recorded: its
+// parent may have changed while it was being prepared.
+func (m *Manager) settleChild(s Spec) (Spec, error) {
+	if err := m.RoomFor(s.Parent, 0); err != nil {
+		return s, err
+	}
+	parent, err := m.known(s.Parent)
+	if err != nil {
+		return s, err
+	}
+	if s.Place != parent.Place {
+		return s, errors.New("the agent that asked for this one runs elsewhere")
+	}
+	if parent.Access != AccessFull {
+		s.Access = parent.Access
 	}
 	return s, nil
 }

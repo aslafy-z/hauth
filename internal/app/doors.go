@@ -8,18 +8,39 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/mcp"
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 )
 
 const (
-	maxCallers = 8     // connections per agent
+	maxCallers = 64    // connections per agent: each of its conversations has one
+	maxCalls   = 8     // running at the same time per agent
 	maxTask    = 16000 // bytes
 	maxListed  = 100   // projects told at once
+	keepList   = time.Minute
 )
+
+// projectList is what GitHub and the disk last said, for agents that ask over
+// and over.
+type projectList struct {
+	mu   sync.Mutex
+	view kiosk.ProjectsView
+	at   time.Time
+}
+
+func (l *projectList) get(ctx context.Context, a *App) kiosk.ProjectsView {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if time.Since(l.at) > keepList {
+		l.view, l.at = a.Projects(ctx), time.Now()
+	}
+	return l.view
+}
 
 // openDoors listens for each agent that may start others, and stops listening
 // for those that no longer may.
@@ -35,8 +56,12 @@ func (a *App) openDoors(ctx context.Context, list []remote.Remote) {
 			continue
 		}
 		wanted[r.ID] = true
-		if a.doors[r.ID] != nil {
-			continue
+		if shut := a.doors[r.ID]; shut != nil {
+			if _, err := os.Lstat(a.cfg.Remotes.Door(r.ID)); err == nil {
+				continue
+			}
+			shut() // removed with the agent, which was then added again
+			delete(a.doors, r.ID)
 		}
 		l, err := listenDoor(a.cfg.Remotes, r.ID)
 		if err != nil {
@@ -87,6 +112,23 @@ func listenDoor(m *remote.Manager, id string) (net.Listener, error) {
 
 func (a *App) answerDoor(ctx context.Context, l net.Listener, id string) {
 	slots := make(chan struct{}, maxCallers)
+	tools := a.doorTools(id)
+	calls := make(chan struct{}, maxCalls)
+	for i := range tools {
+		call := tools[i].Call
+		tools[i].Call = func(ctx context.Context, args json.RawMessage) (string, error) {
+			select {
+			case calls <- struct{}{}:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			defer func() { <-calls }()
+			if err := a.cfg.Remotes.MayStart(id); err != nil {
+				return "", err
+			}
+			return call(ctx, args)
+		}
+	}
 	for {
 		conn, err := l.Accept()
 		if err != nil {
@@ -103,7 +145,7 @@ func (a *App) answerDoor(ctx context.Context, l net.Listener, id string) {
 			defer func() { _ = conn.Close() }()
 			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			defer stop()
-			_ = mcp.Serve(ctx, conn, conn, "hauth", "1", a.doorTools(id))
+			_ = mcp.Serve(ctx, conn, conn, "hauth", "1", tools)
 		}()
 	}
 }
@@ -174,12 +216,12 @@ func (a *App) doorTools(parent string) []mcp.Tool {
 				if err := json.Unmarshal(raw, &args); err != nil {
 					return "", errors.New("id must be text")
 				}
-				defer a.remotesChanged()
 				ctx, cancel := detached(ctx)
 				defer cancel()
 				if err := a.cfg.Remotes.StopChild(ctx, parent, args.ID); err != nil {
 					return "", err
 				}
+				a.remotesChanged()
 				return "Stopped. Its project folder is still there.", nil
 			},
 		},
@@ -218,7 +260,7 @@ func (a *App) projectsFor(ctx context.Context, search string) (string, error) {
 			found.Projects = append(found.Projects, p)
 		}
 	}
-	all := a.Projects(ctx)
+	all := a.projects.get(ctx, a)
 	for _, p := range all.Folders {
 		add(p.Name, project{Project: p.Name, On: "server", HasAgent: busy[p.Dir]})
 	}
@@ -272,8 +314,15 @@ func (a *App) startChild(ctx context.Context, parent, project, task string) (str
 		return "", err
 	}
 	id := s.ID()
+	if err := a.reserve(parent); err != nil {
+		return "", err
+	}
 	ended := make(chan session.State, 1)
-	if _, err := a.prepare(ctx, s, func(state session.State) { ended <- state }); err != nil {
+	if _, err := a.prepare(ctx, s, func(state session.State) {
+		a.release(parent, id, state)
+		ended <- state
+	}); err != nil {
+		a.release(parent, "", "")
 		return "", err
 	}
 	a.remotesChanged()
@@ -305,6 +354,45 @@ func (a *App) startChild(ctx context.Context, parent, project, task string) (str
 		return told + " It has its task, and asks the user before sensitive actions.", nil
 	}
 	return told + " It has its task.", nil
+}
+
+// reserve makes room for an agent that parent asked for: it is on record only
+// once it is prepared, which can take minutes.
+func (a *App) reserve(parent string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.cfg.Remotes.RoomFor(parent, a.preparing[parent]); err != nil {
+		return err
+	}
+	if a.preparing == nil {
+		a.preparing, a.failed = map[string]int{}, map[string]string{}
+	}
+	a.preparing[parent]++
+	return nil
+}
+
+// release gives the room back. Of the agents that could not be prepared, the
+// page keeps the last one.
+func (a *App) release(parent, id string, state session.State) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.preparing[parent]--; a.preparing[parent] == 0 {
+		delete(a.preparing, parent)
+	}
+	if id == "" || state == session.StateSucceeded {
+		return
+	}
+	if old := a.failed[parent]; old != "" && old != id {
+		if s := a.sessions[a.byHarness[old]]; s != nil {
+			if state, _ := s.State(); state == session.StateRunning {
+				return
+			}
+			delete(a.sessions, a.byHarness[old])
+			delete(a.byHarness, old)
+			delete(a.artifacts, old)
+		}
+	}
+	a.failed[parent] = id
 }
 
 func notGiven(task string) string {

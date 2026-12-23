@@ -278,6 +278,11 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if s.Parent != "" {
+		// A repository can send the download of its large files to any
+		// address, and an agent chose this one.
+		cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("could not clone %s (if it is private, sign in to GitHub first): %w", s.Repo, err)

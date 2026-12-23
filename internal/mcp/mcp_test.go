@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"path/filepath"
@@ -129,4 +130,42 @@ func TestBridgeSurvivesARestart(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the bridge outlives its client")
 	}
+}
+
+// A server that goes away after each answer: every request still gets one.
+func TestBridgeAnswersEveryRequest(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go func() {
+		_ = Bridge(context.Background(), inR, outW, func(context.Context) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				line, _ := bufio.NewReader(server).ReadString('\n')
+				var m message
+				_ = json.Unmarshal([]byte(line), &m)
+				_, _ = fmt.Fprintf(server, `{"jsonrpc":"2.0","id":%s,"result":{}}`+"\n", m.ID)
+				_ = server.Close()
+			}()
+			return client, nil
+		})
+	}()
+	lines := make(chan string)
+	go func() {
+		s := bufio.NewScanner(outR)
+		for s.Scan() {
+			lines <- s.Text()
+		}
+	}()
+	for i := range 20000 {
+		_, _ = fmt.Fprintf(inW, `{"jsonrpc":"2.0","id":%d,"method":"ping"}`+"\n", i)
+		select {
+		case got := <-lines:
+			if !strings.Contains(got, fmt.Sprintf(`"id":%d,`, i)) {
+				t.Fatalf("request %d: got %s", i, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("request %d has no answer", i)
+		}
+	}
+	_ = inW.Close()
 }
