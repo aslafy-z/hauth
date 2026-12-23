@@ -63,6 +63,7 @@ func (a *App) Projects(ctx context.Context) kiosk.ProjectsView {
 		return v
 	}
 	v.Folders = append(v.Folders, a.cfg.Remotes.Folders()...)
+	v.Clusters = a.cfg.Remotes.Clusters(ctx)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	repos, err := a.cfg.Remotes.GitHub(ctx, v.Folders)
@@ -89,12 +90,18 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if a.cfg.Remotes == nil {
 		return "", "", errNoRemotes
 	}
-	s, err := a.cfg.Remotes.Resolve(remote.Spec{Harness: req.Harness, Dir: req.Dir, Name: req.Name,
-		URL: req.URL, Place: req.Place, Access: req.Access})
+	want := remote.Spec{Harness: req.Harness, Dir: req.Dir, Name: req.Name,
+		URL: req.URL, Place: req.Place, Access: req.Access, Context: req.Context, Namespace: req.Namespace}
+	if want.Place == remote.PlaceKubernetes {
+		if err := want.FindKubectl(a.cfg.Remotes.Home()); err != nil {
+			return "", "", err
+		}
+	}
+	s, err := a.cfg.Remotes.Resolve(want)
 	if err != nil {
 		return "", "", err
 	}
-	if s.Place == remote.PlaceHost && s.Repo == "" {
+	if s.Place == remote.PlaceKubernetes || (s.Place == remote.PlaceHost && s.Repo == "") {
 		defer a.remotesChanged()
 		ctx, cancel := detached(ctx)
 		defer cancel()

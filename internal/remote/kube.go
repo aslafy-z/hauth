@@ -124,8 +124,29 @@ func (s Spec) resolveKube() (Spec, error) {
 	return s, nil
 }
 
-// publishedImage is the sandbox image released along with this hauth.
+// Clusters lists the kubectl contexts an agent could run in: none without
+// kubectl, or without an image for the pods.
+func (m *Manager) Clusters(ctx context.Context) []string {
+	var s Spec
+	if publishedImage() == "" || s.FindKubectl(m.cfg.Home) != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, _, code, err := m.cfg.Runner(ctx, "kubectl", "config", "get-contexts", "--output=name")
+	if err != nil || code != 0 {
+		return nil
+	}
+	return strings.Fields(out)
+}
+
+// publishedImage is the sandbox image released along with this hauth, or the
+// one HAUTH_SANDBOX_IMAGE names, for clusters that only pull from their own
+// registry.
 func publishedImage() string {
+	if image := os.Getenv("HAUTH_SANDBOX_IMAGE"); image != "" {
+		return image
+	}
 	if !releaseVersion.MatchString(version.Version) {
 		return ""
 	}

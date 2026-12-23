@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -129,5 +131,33 @@ func TestWatchPod(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestClusters(t *testing.T) {
+	m, _, home := newTest(t)
+	bin := filepath.Join(home, ".local", "bin")
+	t.Setenv("PATH", bin)
+	t.Setenv("KUBECONFIG", "")
+	m.cfg.Runner = func(_ context.Context, name string, args ...string) (string, string, int, error) {
+		return "home\nwork\n", "", 0, nil
+	}
+	t.Setenv("HAUTH_SANDBOX_IMAGE", "registry.example/sandbox:1")
+	if got := m.Clusters(context.Background()); got != nil {
+		t.Errorf("without kubectl: %v", got)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Clusters(context.Background()); len(got) != 2 {
+		t.Errorf("clusters = %v", got)
+	}
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: "https://example.com/me/shop", Place: PlaceKubernetes, Context: "home"})
+	if err != nil || s.Image != "registry.example/sandbox:1" {
+		t.Errorf("%+v, %v", s, err)
+	}
+	t.Setenv("HAUTH_SANDBOX_IMAGE", "")
+	if got := m.Clusters(context.Background()); got != nil {
+		t.Errorf("without an image: %v", got)
 	}
 }

@@ -298,7 +298,7 @@ function projectPicker(onPick) {
   fetch("/api/projects").then((res) => {
     if (!res.ok) throw new Error(res.statusText);
     return res.json();
-  }).then((v) => { data = v; draw(); }).catch(() => {
+  }).then((v) => { data = v; state.clusters = v.clusters || []; draw(); }).catch(() => {
     data = { folders: [], github: [], error: "Could not list your projects. Paste an address, or type a folder starting with ~/." };
     draw();
   });
@@ -329,6 +329,9 @@ function renderRemoteForm() {
   trust.type = "checkbox";
   trust.id = "remote-trust";
   const trustText = el("span");
+  const cluster = document.createElement("select");
+  cluster.id = "remote-cluster";
+  const namespace = textInput("remote-namespace", "default");
 
   const describeTrust = () => {
     trust.checked = false;
@@ -358,18 +361,26 @@ function renderRemoteForm() {
       fields.append(field("Project", chosen));
       const accessBox = el("div");
       accessBox.append(access());
+      const clusters = state.clusters || [];
+      if (req.place === "kubernetes" && !project.repo) { req.place = noContainer ? "host" : "container"; accessBox.replaceChildren(access()); }
+      cluster.replaceChildren(...clusters.map((c) => new Option(c, c)));
+      const where = el("div", "fields");
+      where.append(field("Cluster", cluster), field("Namespace", namespace));
+      where.hidden = req.place !== "kubernetes";
       fields.append(field("Where it runs", choice("Where it runs", [
         ["container", "In a sandbox", noContainer || "Sees only this folder.", noContainer],
         ["microvm", "In a micro-VM", state.remotes.no_microvm || "Same, with its own kernel. Experimental.", state.remotes.no_microvm],
         ["host", "On this host", "With your tools and logins."],
+        ...(clusters.length ? [["kubernetes", "In a cluster", project.repo ? "Stays up when this host is off. Experimental." : "Needs a repository, not a folder.", !project.repo]] : []),
       ], req.place, (v) => {
         req.place = v;
+        where.hidden = v !== "kubernetes";
         // Each place has its own sensible default.
         req.access = sandboxed(req) ? "full" : "ask";
         accessBox.replaceChildren(access());
         describeTrust();
       })));
-      fields.append(field("What it may do", accessBox));
+      fields.append(where, field("What it may do", accessBox));
       describeTrust();
       const t = el("label", "check");
       t.append(trust, trustText);
@@ -397,6 +408,7 @@ function renderRemoteForm() {
     try {
       const body = { harness: req.harness };
       if (req.harness === "claude") Object.assign(body, { dir: project.repo || project.dir, place: req.place, access: req.access, trust_folder: true });
+      if (req.place === "kubernetes" && req.harness === "claude") Object.assign(body, { context: cluster.value, namespace: namespace.value.trim() });
       if (req.harness === "opencode") body.url = url.value.trim();
       const res = await api("/api/remotes", body);
       state.remote = res.id;

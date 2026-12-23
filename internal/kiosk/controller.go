@@ -125,6 +125,8 @@ type ProjectsView struct {
 	SignIn bool `json:"sign_in,omitempty"`
 	// Error says why the GitHub list is missing.
 	Error string `json:"error,omitempty"`
+	// Clusters are the kubectl contexts an agent could run in.
+	Clusters []string `json:"clusters,omitempty"`
 }
 
 // RemoteRequest asks for a new remote. TrustFolder records that the user
@@ -137,6 +139,8 @@ type RemoteRequest struct {
 	Place       string `json:"place"`
 	Access      string `json:"access"`
 	TrustFolder bool   `json:"trust_folder"`
+	Context     string `json:"context"`   // kubernetes only
+	Namespace   string `json:"namespace"` // kubernetes only
 }
 
 // MethodView describes one login method button.

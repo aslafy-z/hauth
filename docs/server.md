@@ -73,7 +73,7 @@ All sandboxes of a server share one home directory, so you sign in once for all 
 hauth remote add claude https://github.com/you/shop --in kubernetes --context my-cluster --namespace agents --access full
 ```
 
-The context is always explicit; hauth never uses the current one. The agent is a StatefulSet with one volume and keeps running when this host is off. `--runtime-class` selects gVisor or Kata where the cluster has them. Removing the agent deletes its volume, with the clone and any work not pushed.
+The page offers this too when `kubectl` on the host knows a cluster and the project is a repository. The context is always explicit; hauth never uses the current one. The pod runs the image released with hauth; `--image`, or `HAUTH_SANDBOX_IMAGE` in the environment, names another, built from `hauth remote containerfile` with the hauth binary next to it. The agent is a StatefulSet with one volume and keeps running when this host is off. `--runtime-class` selects gVisor or Kata where the cluster has them. Removing the agent deletes its volume, with the clone and any work not pushed.
 
 ## Day to day
 
