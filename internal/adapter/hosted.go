@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Hosted is implemented by adapters whose CLI signs in to the vendor's own
@@ -33,6 +35,20 @@ type HostStatus struct {
 	Host    string
 	Account string
 	Valid   Validity
+}
+
+// RenewOthers gives the logins to other servers than host a fresh token before
+// a sign-in to host. The CLI reads its file when the sign-in starts and writes
+// it back at the end: a token that works once and was renewed in between would
+// be lost.
+func RenewOthers(ctx context.Context, a Adapter, host string) {
+	h, ok := a.(Hosted)
+	if !ok || a.Refresh() != RefreshRotating || !slices.ContainsFunc(h.Hosts(), func(x string) bool { return x != host }) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _ = a.Probe(ctx, false)
 }
 
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)

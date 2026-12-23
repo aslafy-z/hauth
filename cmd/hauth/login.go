@@ -92,6 +92,9 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		},
 		OnOutput: func(p []byte) { _, _ = out.Write(p) },
 	}
+	if a, ok := adapter.Get(harness); ok {
+		adapter.RenewOthers(ctx, a, m.Site)
+	}
 	s, err := session.Start(ctx, harness, m, opts)
 	if err != nil {
 		return err
@@ -120,7 +123,7 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		}
 		said := "credentials pushed to the store"
 		if a, ok := adapter.Get(harness); ok {
-			if src, _ := source.Resolve(a, e.home, e.stateDir); src != adapter.SourceStore {
+			if src, _ := source.Resolve(a, e.home, e.stateDir); src == adapter.SourceFileExternal {
 				said = "this login stays on this machine: its file has no token to share"
 			}
 		}

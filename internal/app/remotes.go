@@ -71,7 +71,7 @@ func (a *App) Projects(ctx context.Context, online bool) kiosk.ProjectsView {
 	if !online {
 		return v
 	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	repos, err := a.cfg.Remotes.Online(ctx, v.Folders)
 	v.Online = append(v.Online, repos...)

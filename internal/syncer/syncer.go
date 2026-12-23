@@ -191,10 +191,11 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	return nil
 }
 
-// keepSettings copies a file that has settings and no login before the stored
-// one takes its place.
+// keepSettings copies a file that has settings and no login, as the CLIs that
+// know several servers leave, before the stored one takes its place. The first
+// copy stays: later files are hauth's own.
 func (s *Syncer) keepSettings(a adapter.Adapter) error {
-	if _, ok := a.(adapter.IdentityReader); !ok {
+	if _, ok := a.(adapter.Hosted); !ok {
 		return nil
 	}
 	if _, ok := source.LoadRestored(s.cfg.StateDir, a.Name()); ok {
@@ -210,7 +211,15 @@ func (s *Syncer) keepSettings(a adapter.Adapter) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(path+".before-hauth", content, 0o600); err != nil {
+		f, err := os.OpenFile(path+".before-hauth", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(content)
+		if err := errors.Join(err, f.Close()); err != nil {
 			return err
 		}
 	}

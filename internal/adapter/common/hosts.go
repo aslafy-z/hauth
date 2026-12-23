@@ -142,7 +142,8 @@ func LockFile(ctx context.Context, home, name string) (unlock func(), err error)
 	}
 }
 
-// answers reports whether a server can be reached at all, whatever it says.
+// answers reports whether a server works, whatever it says of a page asked
+// without a login. A proxy may answer in the place of one that is down.
 func answers(ctx context.Context, host string) bool {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, "https://"+host+"/", nil)
 	if err != nil {
@@ -153,7 +154,7 @@ func answers(ctx context.Context, host string) bool {
 		return false
 	}
 	_ = res.Body.Close()
-	return true
+	return res.StatusCode < 500
 }
 
 // CheckHosts asks each server whether its login still works, and as whom:

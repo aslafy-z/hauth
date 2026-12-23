@@ -384,6 +384,10 @@ func TestSites(t *testing.T) {
 	if got := m.Sites(); !slices.Equal(got, append(want[:2:2], Site{CLI: "glab", Host: "gitlab.com"})) {
 		t.Errorf("with the environment: %+v", got)
 	}
+	writeUnder(t, strings.Replace(glabFile, "\nhost: gitlab.com", "\nhost: gitlab.example.com:8443", 1), home, ".config", "glab-cli", "config.yml")
+	if got := m.Sites(); !slices.Equal(got, append(want[:2:2], Site{CLI: "glab", Host: "gitlab.example.com:8443"})) {
+		t.Errorf("with a default server in the file: %+v", got)
+	}
 	t.Setenv("GITLAB_HOST", "https://gitlab.example.com:8443")
 	if got := m.Sites(); !slices.Equal(got, append(want[:2:2], Site{CLI: "glab", Host: "gitlab.example.com:8443"})) {
 		t.Errorf("with a server in the environment: %+v", got)

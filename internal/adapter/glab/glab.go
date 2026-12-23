@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"time"
@@ -98,11 +99,21 @@ func Logins(data []byte) []common.HostEntry {
 	return out
 }
 
-// EnvHost is the server a token in the environment is for.
-func EnvHost() string {
-	host, err := adapter.CleanHost(cmp.Or(os.Getenv("GITLAB_HOST"), os.Getenv("GL_HOST"), DefaultHost))
+var defaultHostRe = regexp.MustCompile(`(?m)^host:[ \t]*["']?([^\s"'#]+)`)
+
+// EnvHost is the server glab gives a token of the environment to: the one the
+// environment names, or the default one in the file below home. It is empty when hauth cannot use
+// that server.
+func EnvHost(home string) string {
+	inFile := ""
+	if data, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(configPath))); err == nil {
+		if m := defaultHostRe.FindSubmatch(data); m != nil {
+			inFile = string(m[1])
+		}
+	}
+	host, err := adapter.CleanHost(cmp.Or(os.Getenv("GITLAB_HOST"), os.Getenv("GL_HOST"), inFile, DefaultHost))
 	if err != nil {
-		return DefaultHost
+		return ""
 	}
 	return host
 }
@@ -138,7 +149,10 @@ func (g *glabAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, er
 		st.Hosts = append(st.Hosts, adapter.HostStatus{Host: e.Host, Account: e.Fields["user"]})
 	}
 	if src == adapter.SourceEnv {
-		st.Hosts = []adapter.HostStatus{{Host: EnvHost()}}
+		st.Hosts = nil
+		if host := EnvHost(g.cfg.Home); host != "" {
+			st.Hosts = []adapter.HostStatus{{Host: host}}
+		}
 	}
 	if !cheap {
 		g.cfg.CheckHosts(ctx, g.Name(), st.Hosts, statusAcctRe)

@@ -61,7 +61,7 @@ function seedRemoteSessions() {
     // One that could not be prepared stays listed until it is read: nothing
     // else says why it is missing.
     const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
-    if (replaced.has(v.id)) continue;
+    if (past.has(v.id)) continue;
     if (!s && failed || (!s || s.id !== v.id) && v.state === "running") {
       putSession(id, {
         id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
@@ -83,7 +83,7 @@ function seedRemoteSessions() {
   // agent, and a failure at that, or is on screen.
   for (const [id, s] of Object.entries(state.sessions)) {
     const v = state.remotes.sessions?.[id];
-    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) delete state.sessions[id];
+    if (s.tool === "create" && s.state !== "running" && state.remote !== id && (!v || v.id !== s.id || v.state === "succeeded")) dropSession(id);
   }
 }
 

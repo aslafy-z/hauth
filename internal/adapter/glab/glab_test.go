@@ -172,3 +172,23 @@ esac
 		}
 	}
 }
+
+func TestEnvHost(t *testing.T) {
+	cfg := testCfg(t)
+	check := func(want string) {
+		t.Helper()
+		if got := EnvHost(cfg.Home); got != want {
+			t.Errorf("EnvHost = %q, want %q", got, want)
+		}
+	}
+	check("gitlab.com")
+	write(t, filepath.Join(cfg.Home, configPath), "# host: no.example.com\nhost: gitlab.example.com:8443\nhosts:\n    other.example.com:\n        host: x\n")
+	check("gitlab.example.com:8443")
+	t.Setenv("GL_HOST", "gl.example.com")
+	check("gl.example.com")
+	t.Setenv("GITLAB_HOST", "https://git.example.com/")
+	check("git.example.com")
+	// Not gitlab.com, which this token is not for.
+	t.Setenv("GITLAB_HOST", "http://git.example.com")
+	check("")
+}

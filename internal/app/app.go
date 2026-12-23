@@ -303,6 +303,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err := a.ownCredentials(ctx, ad); err != nil {
 		return "", err
 	}
+	adapter.RenewOthers(ctx, ad, m.Site)
 
 	a.mu.Lock()
 	if oldID, ok := a.byHarness[harness]; ok {
@@ -459,9 +460,6 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	if !ok || !slices.Contains(h.Hosts(), host) {
 		return fmt.Errorf("%s is not signed in to %s", harness, host)
 	}
-	if len(h.Hosts()) == 1 {
-		return a.Logout(ctx, harness)
-	}
 	src, _ := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
@@ -470,6 +468,9 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		if err := a.ownCredentials(ctx, ad); err != nil {
 			return err
 		}
+	}
+	if len(h.Hosts()) == 1 {
+		return a.Logout(ctx, harness)
 	}
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err

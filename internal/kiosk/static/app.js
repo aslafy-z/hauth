@@ -520,8 +520,7 @@ function renderFlow(h, s) {
   s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
     // Back to where the sign-in started.
-    replaced.add(s.id);
-    delete state.sessions[h.name];
+    dropSession(h.name);
     closeTerm();
     renderOpen();
     return;
@@ -532,7 +531,7 @@ function renderFlow(h, s) {
       s.leaving = true;
       (async () => {
         await (state.remote ? refreshRemotes() : refreshStatus());
-        if (state.sessions[h.name] === s) delete state.sessions[h.name];
+        if (state.sessions[h.name] === s) dropSession(h.name);
         closeTerm();
         if (state.remote || state.selected) renderOpen();
       })();
@@ -633,7 +632,7 @@ function renderFlow(h, s) {
     if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
     done.append(actionBtn("Back", canToken ? "wide" : "primary wide", async () => {
       if (s.tool === "create") markRead(s.id);
-      delete state.sessions[h.name];
+      dropSession(h.name);
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
       renderOpen();
@@ -788,27 +787,35 @@ function closeTerm() {
 
 /* ---------- events ---------- */
 
-// Sessions that another one took the place of: what still arrives from them
-// must not touch it.
-const replaced = new Set();
+// Sessions that this page is done with, or that another one took the place of:
+// what still arrives from them must not touch the current one.
+const past = new Set();
+
+function dropSession(slot) {
+  const s = state.sessions[slot];
+  if (s && s.id) past.add(s.id);
+  delete state.sessions[slot];
+}
 
 // putSession makes s the session of a slot, a command or an agent. What events
 // already said about it stays.
 function putSession(slot, s) {
   const old = state.sessions[slot];
   if (old && old.id === s.id) return Object.assign(old, s, { state: old.state });
-  if (old && old.id) replaced.add(old.id);
+  if (old && old.id) past.add(old.id);
   return (state.sessions[slot] = s);
 }
 
-// session is the one an event is about, or nothing when it was replaced. One
+// session is the one an event is about, or nothing when that one is past. One
 // started on another page is new here: the next refresh says what it is.
 function session(ev) {
-  if (replaced.has(ev.session_id)) return undefined;
+  if (past.has(ev.session_id)) return undefined;
   const s = state.sessions[ev.harness];
   if (s && s.id === ev.session_id) return s;
   refreshSoon();
   refreshRemotes();
+  // The end of a session never seen here is older news than one that runs.
+  if (s && s.state === "running" && ev.state && ev.state !== "running") return undefined;
   return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
@@ -861,7 +868,7 @@ function connect() {
         // The sign-in it was for goes on, unless the person went elsewhere.
         if (ev.state === "succeeded" && s.then && h && state.selected === ev.harness) {
           startLogin(h, s.then.method || "", s.then.host).catch(async (err) => {
-            delete state.sessions[ev.harness];
+            dropSession(ev.harness);
             closeTerm();
             await refreshStatus();
             toastError(err);
@@ -885,7 +892,7 @@ function seedSessions() {
   for (const h of state.statuses) {
     if (!h.session_id) continue;
     const s = state.sessions[h.name];
-    if (replaced.has(h.session_id)) continue;
+    if (past.has(h.session_id)) continue;
     if ((!s || s.id !== h.session_id) && h.session_state === "running") {
       putSession(h.name, {
         id: h.session_id,
