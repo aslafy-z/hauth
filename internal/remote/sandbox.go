@@ -489,7 +489,7 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 			return err
 		}
 	}
-	if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
+	if err := claude.PrepareRemote(m.cfg.Home, s.Dir); err != nil {
 		return err
 	}
 	if err := m.noteLogin(ctx); err != nil {

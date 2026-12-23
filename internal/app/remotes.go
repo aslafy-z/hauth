@@ -32,6 +32,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	if err != nil {
 		a.cfg.Logf("list remotes: %v", err)
 	}
+	a.answerClaude(list)
 	v.Remotes = append(v.Remotes, list...)
 	v.Host, _ = os.Hostname()
 	v.Shared = a.cfg.Remotes.SharedLogins()
@@ -154,6 +155,52 @@ func (a *App) RemoveRemote(ctx context.Context, id string) error {
 	return a.cfg.Remotes.Remove(ctx, id, false)
 }
 
+// answerAgain is how long an agent whose question was answered may ask it
+// again before hauth answers once more; meanwhile the page asks the user.
+const answerAgain = 10 * time.Minute
+
+// answerClaude says yes to Claude's question about Remote Control, which
+// adding an agent already means, and shows the agents concerned as starting.
+// One answer runs at a time: it often serves all of them.
+func (a *App) answerClaude(list []remote.Remote) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range list {
+		r := &list[i]
+		if !r.AsksConsent || r.NeedsLogin {
+			continue
+		}
+		if a.answering {
+			r.AsksConsent, r.Starting = false, true
+			continue
+		}
+		if time.Since(a.answered[r.ID]) < answerAgain {
+			continue
+		}
+		if s := a.sessions[a.byHarness[r.ID]]; s != nil {
+			if state, _ := s.State(); state == session.StateRunning {
+				continue // the user is in its terminal
+			}
+		}
+		if a.answered == nil {
+			a.answered = map[string]time.Time{}
+		}
+		a.answered[r.ID] = time.Now()
+		a.answering = true
+		r.AsksConsent, r.Starting = false, true
+		go func(id string) {
+			err := a.AllowRemote(context.Background(), id)
+			a.mu.Lock()
+			a.answering = false
+			a.mu.Unlock()
+			if err != nil {
+				a.cfg.Logf("allow remote control for %s: %v", id, err)
+			}
+			a.remotesChanged()
+		}(r.ID)
+	}
+}
+
 // AllowRemote implements kiosk.Controller.
 func (a *App) AllowRemote(ctx context.Context, id string) error {
 	if a.cfg.Remotes == nil {
@@ -260,6 +307,7 @@ func (a *App) pollRemotes(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			a.answerClaude(list)
 			now := make([]string, 0, len(list))
 			for _, r := range list {
 				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))

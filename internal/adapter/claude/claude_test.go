@@ -65,13 +65,13 @@ func TestSettingsFilter(t *testing.T) {
 	}
 }
 
-func TestTrustProjectDirSeedsSettings(t *testing.T) {
+func TestPrepareRemoteSeedsSettings(t *testing.T) {
 	home := t.TempDir()
 	existing := `{"hasCompletedOnboarding":true,"projects":{"/other":{"history":["x"]}}}`
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := TrustProject(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -80,6 +80,7 @@ func TestTrustProjectDirSeedsSettings(t *testing.T) {
 	}
 	var got struct {
 		HasCompletedOnboarding bool                      `json:"hasCompletedOnboarding"`
+		RemoteDialogSeen       bool                      `json:"remoteDialogSeen"`
 		Projects               map[string]map[string]any `json:"projects"`
 	}
 	if err := json.Unmarshal(data, &got); err != nil {
@@ -87,6 +88,9 @@ func TestTrustProjectDirSeedsSettings(t *testing.T) {
 	}
 	if !got.HasCompletedOnboarding {
 		t.Error("existing top-level key lost")
+	}
+	if !got.RemoteDialogSeen {
+		t.Error("Remote Control not allowed")
 	}
 	if got.Projects["/other"] == nil {
 		t.Error("existing project entry lost")
@@ -96,9 +100,9 @@ func TestTrustProjectDirSeedsSettings(t *testing.T) {
 	}
 }
 
-func TestTrustProjectDirCreatesSettings(t *testing.T) {
+func TestPrepareRemoteCreatesSettings(t *testing.T) {
 	home := t.TempDir()
-	if err := TrustProject(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".claude.json"))
@@ -110,12 +114,12 @@ func TestTrustProjectDirCreatesSettings(t *testing.T) {
 	}
 }
 
-func TestTrustProjectDirLeavesCorruptFileAlone(t *testing.T) {
+func TestPrepareRemoteLeavesCorruptFileAlone(t *testing.T) {
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{oops"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := TrustProject(home, "/work/dir"); err != nil {
+	if err := PrepareRemote(home, "/work/dir"); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(filepath.Join(home, ".claude.json"))

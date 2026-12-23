@@ -45,6 +45,8 @@ type App struct {
 	byHarness map[string]string           // harness -> active session id
 	artifacts map[string]*sessionArtifacts
 	status    map[string]cachedStatus
+	answered  map[string]time.Time // remote -> when Claude's question was last answered
+	answering bool
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event

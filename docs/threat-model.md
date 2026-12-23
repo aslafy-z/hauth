@@ -58,7 +58,7 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 
 Agents' output is stripped of terminal control sequences before hauth prints it.
 
-Accepting a project's own hooks and settings, Claude's consent to skip permissions, and its question about Remote Control are always left to the person: the page answers that last one only when you tap "Allow".
+Starting an agent is what accepts a project's own hooks and settings and allows Claude's Remote Control for its login; the page and the command say so first. Signing in, and Claude's consent to skip permissions, are always left to the person.
 
 ## Externally managed credentials
 

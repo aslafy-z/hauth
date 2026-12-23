@@ -564,7 +564,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 			return "", err
 		}
 	case s.Harness == "claude":
-		if err := claude.TrustProject(m.cfg.Home, s.Dir); err != nil {
+		if err := claude.PrepareRemote(m.cfg.Home, s.Dir); err != nil {
 			return "", fmt.Errorf("trust %s: %w", s.Dir, err)
 		}
 	case s.Harness == "opencode":

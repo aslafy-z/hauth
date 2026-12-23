@@ -652,7 +652,7 @@ function renderRemoteForm() {
     go.disabled = !n || !!local.length;
     foot.append(go);
     if (local.length) foot.append(el("p", "help", `A cluster can only work on GitHub projects: ${local.map((p) => p.name).join(", ")} is on this server.`));
-    else if (n) foot.append(el("p", "help", `By starting, you trust ${n === 1 ? "this project" : "these projects"}: Claude runs the scripts ${n === 1 ? "it contains" : "they contain"}.`));
+    else if (n) foot.append(el("p", "help", `By starting, you allow Claude's Remote Control and trust ${n === 1 ? "this project: Claude runs the scripts it contains" : "these projects: Claude runs the scripts they contain"}.`));
   }
 
   function show() {

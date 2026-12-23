@@ -69,13 +69,14 @@ func codeDetector() adapter.Detector {
 	)
 }
 
-// TrustProject marks cwd as trusted in ~/.claude.json so the
-// folder-trust dialog, which needs a terminal, never stops an unattended
-// `claude remote-control`. Call it only for a folder the user chose: trust
-// lets that folder's hooks and settings run. An unreadable or corrupt
+// PrepareRemote marks cwd as trusted and Remote Control as allowed in
+// ~/.claude.json, so that neither question, which need a terminal, stops an
+// unattended `claude remote-control`. Call it only for an agent the user
+// asked for: trust lets that folder's hooks and settings run, and Remote
+// Control opens it to their claude.ai account. An unreadable or corrupt
 // settings file is left alone. The projects key stays local; FilterFile
 // excludes it from the synced copy.
-func TrustProject(home, cwd string) error {
+func PrepareRemote(home, cwd string) error {
 	if cwd == "" {
 		return nil
 	}
@@ -101,6 +102,7 @@ func TrustProject(home, cwd string) error {
 		return err
 	}
 	m["projects"] = raw
+	m["remoteDialogSeen"] = json.RawMessage("true")
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err

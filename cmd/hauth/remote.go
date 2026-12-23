@@ -134,7 +134,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 				if _, err := os.Stat(s.Dir); errors.Is(err, os.ErrNotExist) && s.Place != remote.PlaceKubernetes {
 					fmt.Fprintf(out, "%s does not exist: it will be created.\n", s.Dir)
 				}
-				fmt.Fprintf(out, "Claude will trust %s: the hooks and settings in that folder will run without asking.\n", s.Dir)
+				fmt.Fprintf(out, "Claude will trust %s: the hooks and settings in that folder will run without asking.\nYou will be able to use it from your claude.ai account (Remote Control).\n", s.Dir)
 				if s.Access == remote.AccessFull && s.Place == remote.PlaceHost {
 					fmt.Fprintln(out, "With full access on this host, it can do everything your user can, without asking.")
 				}

@@ -43,7 +43,7 @@ hauth remote add claude https://github.com/you/shop --in container --access full
 hauth remote list
 ```
 
-The first start in a sandbox builds its image, which takes a few minutes. Then sign in from the page, allow Remote Control when Claude asks (once per login), and tap "Open in Claude" on the agent. It is also in the Claude app, under Code. Claude needs a claude.ai subscription for this; API keys do not work.
+The first start in a sandbox builds its image, which takes a few minutes. Then sign in from the page, and tap "Open in Claude" on the agent, or find it in the Claude app, under Code. Starting an agent also allows Claude's Remote Control, which is how your phone reaches it. Claude needs a claude.ai subscription for this; API keys do not work.
 
 | | Claude Code | Codex | opencode |
 |---|---|---|---|
