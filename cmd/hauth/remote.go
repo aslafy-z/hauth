@@ -166,7 +166,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	add.Flags().StringVar(&spec.Context, "context", "", "kubernetes only: kubectl context of the cluster")
 	add.Flags().StringVar(&spec.Namespace, "namespace", "", "kubernetes only: existing namespace (default \"default\")")
 	add.Flags().StringVar(&spec.Runtime, "runtime-class", "", "kubernetes only: runtime class, e.g. gvisor or kata")
-	add.Flags().BoolVarP(&yes, "yes", "y", false, "trust the folder without asking")
+	add.Flags().BoolVarP(&yes, "yes", "y", false, "trust the folder and allow Remote Control without asking")
 
 	byID := func(use, short string, run func(ctx context.Context, m *remote.Manager, id string) error) *cobra.Command {
 		return &cobra.Command{

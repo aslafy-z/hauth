@@ -183,6 +183,9 @@ func TestHostAndOriginChecks(t *testing.T) {
 		{"localhost:43117", "http://localhost:3000", http.StatusForbidden},
 		{"127.0.0.1:43117", "http://[::1]:9999", http.StatusForbidden},
 		{"box.tail.ts.net", "https://box.tail.ts.net:8443", http.StatusForbidden},
+		// A proxy on an unusual port that leaves it out of Host.
+		{"kiosk.example.org", "https://kiosk.example.org:8443", http.StatusOK},
+		{"kiosk.example.org:9000", "https://kiosk.example.org:8443", http.StatusForbidden},
 		// A sandboxed frame of any site.
 		{"localhost:43117", "null", http.StatusForbidden},
 	}

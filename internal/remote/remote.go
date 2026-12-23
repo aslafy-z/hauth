@@ -204,8 +204,9 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		}
 		if r.State != StateRunning {
 			r.Log = m.Log(ctx, id, 6)
-			r.AsksConsent = r.Harness == "claude" && slices.ContainsFunc(r.Log, asksConsent)
-		} else if r.Harness == "claude" {
+			// One that was stopped is not to be woken for an answer.
+			r.AsksConsent = r.Harness == "claude" && r.State != StateStopped && slices.ContainsFunc(r.Log, asksConsent)
+		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
 			r.Link = m.link(ctx, r)
 			r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
 		}

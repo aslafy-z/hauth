@@ -402,11 +402,18 @@ const TOOL_HINTS = {
   shell: "This terminal is where the agent works. What you install here stays.",
 };
 
-// over tells a session that ended as it should. Leaving a terminal is not a
-// failure, whatever its exit code.
-const over = (s) => s.state === "succeeded" || (s.state !== "running" && (s.tool === "connect" || s.tool === "shell"));
+// over tells a session that ended with nothing left to read. A pairing code
+// or an error may be the last thing "connect" printed, and a terminal that
+// closes at once says why.
+function over(s) {
+  if (s.state === "running") return false;
+  if (s.tool === "connect") return s.state === "canceled";
+  if (s.tool === "shell") return s.state !== "failed" || Date.now() - s.shownAt > 5000;
+  return s.state === "succeeded";
+}
 
 function renderFlow(h, s) {
+  s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
     // Back to where the sign-in started.
     delete state.sessions[h.name];
@@ -505,8 +512,10 @@ function renderFlow(h, s) {
   }
 
   if (finished) {
-    const what = s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
-    sheetBody.append(el("div", "outcome bad", `${what} Show details to see why.`));
+    const terminal = s.tool === "connect" || s.tool === "shell";
+    const what = terminal ? "It stopped with an error." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
+    if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
+    else sheetBody.append(el("div", "outcome bad", state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");
     done.append(actionBtn("Back", "primary wide", async () => {
       delete state.sessions[h.name];

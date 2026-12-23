@@ -330,7 +330,7 @@ func (s *Server) checkOriginHost(next http.Handler) http.Handler {
 			// under the same name as the kiosk.
 			proto := r.Header.Get("X-Forwarded-Proto")
 			downgraded := s.owner != "" && proto != "" && !strings.HasPrefix(origin, proto+"://")
-			if (downgraded || !sameHost(origin, r.Host)) && !s.allowedHosts[hostnameOf(origin)] {
+			if (downgraded || !s.sameHost(origin, r.Host)) && !s.allowedHosts[hostnameOf(origin)] {
 				writeErr(w, http.StatusForbidden, fmt.Errorf("origin %q does not match host %q", origin, r.Host))
 				return
 			}
@@ -346,11 +346,16 @@ func (s *Server) hostAllowed(host string) bool {
 	return isLoopbackHost(host) || s.allowedHosts[host]
 }
 
-// sameHost compares an origin with a Host header, port included.
-func sameHost(origin, host string) bool {
+// sameHost compares an origin with a Host header, port included. Some proxies
+// drop the port from Host; that passes, except where none stands in front or
+// it is Tailscale, which keeps the port.
+func (s *Server) sameHost(origin, host string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
 		return false
+	}
+	if _, _, err := net.SplitHostPort(host); err != nil && s.owner == "" && !s.localOnly && !isLoopbackHost(host) && !strings.HasSuffix(strings.ToLower(host), ".ts.net") {
+		return strings.EqualFold(u.Hostname(), hostnameOf(host))
 	}
 	port := map[string]string{"http": ":80", "https": ":443"}[u.Scheme]
 	return strings.EqualFold(strings.TrimSuffix(u.Host, port), strings.TrimSuffix(host, port))

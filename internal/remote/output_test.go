@@ -88,6 +88,9 @@ func TestListLinksAndQuestion(t *testing.T) {
 	if r := list("activating", "auto-restart", question, time.Now()); !r.AsksConsent {
 		t.Errorf("question: %+v", r)
 	}
+	if r := list("inactive", "dead", question, time.Now()); r.AsksConsent {
+		t.Errorf("stopped by its user: %+v", r)
+	}
 	if r := list("activating", "auto-restart", "error: other\n", time.Now()); r.AsksConsent {
 		t.Errorf("other failure: %+v", r)
 	}
