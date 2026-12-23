@@ -564,7 +564,8 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		}
 		s = settled
 	}
-	replaces, stopped := err == nil && old.sandboxed(), err == nil && m.Stopped(ctx, id)
+	recorded := err == nil
+	replaces, stopped := recorded && old.sandboxed(), recorded && m.Stopped(ctx, id)
 	if replaces {
 		_, _ = m.systemctl(ctx, "stop", unitName(id))
 		defer func() {
@@ -623,6 +624,9 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		return id, nil // new settings are no reason to start it
 	}
 	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+		if !recorded { // or the next try would take it for one that was stopped
+			_ = os.Remove(filepath.Join(m.unitDir(), unitName(id)))
+		}
 		return "", err
 	}
 	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
@@ -697,7 +701,13 @@ func (m *Manager) install(ctx context.Context, harness string, out io.Writer) er
 		return nil // another agent's setup just did it
 	}
 	fmt.Fprintf(out, "Installing %s, once.\n", harness)
-	return run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) })
+	if err := run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }); err != nil {
+		return err
+	}
+	if path, err := m.lookPath(harness); err == nil && installer.CutShort(path) {
+		return fmt.Errorf("%s is damaged and its installer left it so: delete it and try again", path)
+	}
+	return nil
 }
 
 // ResolveChange is Resolve for the page, whose form does not show everything:
@@ -799,11 +809,19 @@ func (m *Manager) turn(ctx context.Context, id string, pods int, verb ...string)
 
 // Restart restarts one remote, or starts one that was stopped.
 func (m *Manager) Restart(ctx context.Context, id string) error {
+	return m.restart(ctx, id, true)
+}
+
+// restart leaves a remote that was stopped as it is, unless told otherwise.
+func (m *Manager) restart(ctx context.Context, id string, evenStopped bool) error {
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if !evenStopped && m.Stopped(ctx, id) {
+		return nil
+	}
 	s, err := m.known(id)
 	if err != nil {
 		return err
@@ -874,7 +892,7 @@ func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
 	var errs []error
 	for _, r := range remotes {
 		if r.State != StateRunning && r.State != StateStopped && match(r) {
-			errs = append(errs, m.Restart(ctx, r.ID))
+			errs = append(errs, m.restart(ctx, r.ID, false))
 		}
 	}
 	return errors.Join(errs...)
