@@ -65,7 +65,7 @@ func TestManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := s.manifest()
+	raw, err := s.manifest(1)
 	if err != nil {
 		t.Fatal(err)
 	}

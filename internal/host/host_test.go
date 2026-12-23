@@ -142,9 +142,15 @@ func TestDoctorUserRanges(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(h.cfg.Root, "etc/subuid"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := h.mapsUsers(); got != want {
+		if _, got := h.mapsUsers(); got != want {
 			t.Errorf("%q: %v", content, got)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(h.cfg.Root, "etc/subuid"), []byte("you:100000:65536\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if free, ok := h.mapsUsers(); ok || free != 165536 {
+		t.Errorf("next to someone else's: %d, %v", free, ok)
 	}
 }
 

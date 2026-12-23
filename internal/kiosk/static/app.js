@@ -578,7 +578,7 @@ function renderFlow(h, s) {
     } else {
       const w = el("div", "waiting");
       w.append(el("span", "spinner"), el("span", null, "Getting the link…"));
-      st1.append(w);
+      st1.append(w, el("p", "hint", "Nothing comes? \"Show details\" says why."));
     }
     steps.append(st1);
 

@@ -259,7 +259,7 @@ func (s *Server) checkOwner(next http.Handler) http.Handler {
 		case s.owner == "":
 			direct := isLoopbackHost(host) && !proxied(r)
 			if (s.localOnly || s.reachesAgents(r)) && !direct && !s.allowedHosts[host] {
-				refusal = fmt.Sprintf("open the kiosk through localhost, or run `hauth setup --owner <Tailscale login>` to use it as %q", host)
+				refusal = fmt.Sprintf("open the kiosk through localhost, over SSH for example. Through Tailscale, first run `hauth setup --owner <Tailscale login>`. For another proxy, add %q to HAUTH_ALLOWED_ORIGINS", host)
 			}
 		case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
 			// The host itself, or an SSH tunnel.

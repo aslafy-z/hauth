@@ -47,7 +47,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	a.mu.Lock()
 	for slot, id := range a.byHarness {
 		s := a.sessions[id]
-		if _, isHarness := adapter.Get(slot); isHarness || s == nil {
+		if _, isHarness := adapter.Get(slot); s == nil || (isHarness && s.Method().ID != "create") {
 			continue
 		}
 		state, _ := s.State()

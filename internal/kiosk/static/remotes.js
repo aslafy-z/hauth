@@ -181,8 +181,8 @@ async function allow(agents) {
 // pendingAgents are being set up, and not on record yet.
 function pendingAgents() {
   return Object.entries(state.sessions)
-    .filter(([id, s]) => s.tool === "create" && s.state !== "canceled" && !view(id) && !state.remotes.remotes.some((r) => r.id === id))
-    .map(([id, s]) => ({ id, name: s.title || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", ready: s.state === "succeeded" }));
+    .filter(([id, s]) => s.tool === "create" && s.state !== "canceled" && !state.remotes.remotes.some((r) => r.id === id))
+    .map(([id, s]) => ({ id, name: s.title || NAMES[id] || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", ready: s.state === "succeeded" }));
 }
 
 // parentName is the agent that started this one, if one did.
@@ -754,9 +754,10 @@ function renderChangeForm(r) {
   name.value = r.name;
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
-  const go = el("button", "btn primary wide", "Save and restart");
+  const stopped = r.state === "stopped";
+  const go = el("button", "btn primary wide", stopped ? "Save" : "Save and restart");
   go.type = "submit";
-  const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", "It stops what it is doing."));
+  const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", [stopped ? "It stays stopped." : "It stops what it is doing.", isolated(r) && "What it installed with apt goes; its project and home stay."].filter(Boolean).join(" ")));
   form.append(field("Name", name), settingsFields(req, [], draw, !r.parent), foot);
   draw();
   form.addEventListener("submit", async (e) => {

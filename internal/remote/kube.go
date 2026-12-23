@@ -160,7 +160,7 @@ type object = map[string]any
 // manifest describes the pod: the agent's user, its own volume as home, no
 // access to the cluster's API, and a readiness that says whether the vendor's
 // server is up.
-func (s Spec) manifest() ([]byte, error) {
+func (s Spec) manifest(pods int) ([]byte, error) {
 	labels := object{"app.kubernetes.io/name": "hauth", "app.kubernetes.io/instance": s.ID(), "app.kubernetes.io/managed-by": "hauth"}
 	pod := object{
 		"automountServiceAccountToken":  false,
@@ -190,7 +190,7 @@ func (s Spec) manifest() ([]byte, error) {
 		"kind":       "StatefulSet",
 		"metadata":   object{"name": containerName(s.ID()), "labels": labels},
 		"spec": object{
-			"replicas":    1,
+			"replicas":    pods,
 			"serviceName": containerName(s.ID()),
 			"selector":    object{"matchLabels": object{"app.kubernetes.io/instance": s.ID()}},
 			// Removing the agent removes its login and clone with it.
@@ -205,8 +205,12 @@ func (s Spec) manifest() ([]byte, error) {
 	})
 }
 
-func (m *Manager) deploy(ctx context.Context, s Spec, out io.Writer) error {
-	doc, err := s.manifest()
+func (m *Manager) deploy(ctx context.Context, s Spec, runs bool, out io.Writer) error {
+	pods := 0
+	if runs {
+		pods = 1
+	}
+	doc, err := s.manifest(pods)
 	if err != nil {
 		return err
 	}
