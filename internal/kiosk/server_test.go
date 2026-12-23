@@ -86,6 +86,14 @@ func (c *stubController) RestartRemote(_ context.Context, id string) error {
 	c.remoteCalls = append(c.remoteCalls, "restart "+id)
 	return nil
 }
+func (c *stubController) StopRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "stop "+id)
+	return nil
+}
+func (c *stubController) StartRemote(_ context.Context, id string) error {
+	c.remoteCalls = append(c.remoteCalls, "start "+id)
+	return nil
+}
 func (c *stubController) AllowRemote(_ context.Context, id string) error {
 	c.remoteCalls = append(c.remoteCalls, "allow "+id)
 	return nil

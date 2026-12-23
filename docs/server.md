@@ -111,6 +111,7 @@ The page offers this too when `kubectl` on the host knows a cluster and the proj
 hauth remote list              # state and last output
 hauth remote logs <id>
 hauth remote shell <id>        # a terminal in the sandbox
+hauth remote stop <id>         # until `hauth remote start <id>`, also across reboots
 hauth remote restart <id>
 hauth remote remove <id>       # the project folder stays; --force if its container or cluster is gone
 ```

@@ -39,7 +39,7 @@ function needsLogin(r) {
 
 // Without its login, an isolated agent runs only for the moment it takes to
 // give up.
-const waitsForLogin = (r) => needsLogin(r) && (isolated(r) || r.state !== "running");
+const waitsForLogin = (r) => r.state !== "stopped" && needsLogin(r) && (isolated(r) || r.state !== "running");
 
 // Sessions of agents: which kind each server-side method is.
 const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
@@ -65,7 +65,7 @@ function seedRemoteSessions() {
     if ((!s || s.id !== v.id) && (v.state === "running" || failed)) {
       putSession(id, {
         id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
-        url: v.url, code: v.code, prompt: v.prompt,
+        url: v.url, code: v.code, prompt: v.prompt, error: v.error,
       });
     } else if (s && s.id === v.id) {
       s.tool = tool; // started elsewhere: its first event does not say what it is
@@ -76,6 +76,7 @@ function seedRemoteSessions() {
       s.url ||= v.url;
       s.code ||= v.code;
       s.prompt ||= v.prompt;
+      s.error = v.error;
       if (s.state === "running") s.state = v.state;
     } else {
       endedElsewhere(id, v.id);
@@ -108,11 +109,12 @@ function remoteStatus(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
+  if (r.state === "stopped") return ["Stopped", "off"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
   if (r.starting) return ["Starting…", "busy"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
-  return ["Stopped", r.state === "stopped" ? "off" : "bad"];
+  return ["Failing", "bad"];
 }
 
 /* ---------- home ---------- */
@@ -212,17 +214,24 @@ function renderRemotes() {
   renderNextStep();
 
   remoteListEl.textContent = "";
-  for (const r of state.remotes.remotes) {
-    const status = remoteStatus(r);
+  // What needs its owner comes first, what was stopped last.
+  const rank = { wait: 0, bad: 0, off: 2 };
+  const agents = state.remotes.remotes.map((r) => ({ r, status: remoteStatus(r) }))
+    .sort((a, b) => (rank[a.status[1]] ?? 1) - (rank[b.status[1]] ?? 1) || a.r.name.localeCompare(b.r.name));
+  const setups = pendingAgents();
+  for (const p of setups) {
+    remoteListEl.append(agentRow(p.id, p.name, "", p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
+  }
+  const waiting = agents.filter(({ status }) => rank[status[1]] === 0).length + setups.filter((p) => p.failed).length;
+  const total = agents.length + setups.length;
+  $("#remotes-count").textContent = total > 1 ? `${total}${waiting ? ` · ${waiting} need${waiting > 1 ? "" : "s"} you` : ""}` : "";
+  for (const { r, status } of agents) {
     // What limits it goes without saying; what does not is worth a word. A
     // broken agent says why.
     let about = r.harness === "claude" ? capital(`${isolated(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
     if (r.parent) about += `, started by ${parentName(r)}`;
     if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
     remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, status));
-  }
-  for (const p of pendingAgents()) {
-    remoteListEl.append(agentRow(p.id, p.name, "", p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
   }
   const none = !remoteListEl.childElementCount;
   remoteListEl.hidden = none;
@@ -325,15 +334,12 @@ function renderRemoteSheet() {
         actionBtn("Sign in again", "primary wide", () => remoteSession(r, "login")));
     }
     talk(r);
+  } else if (r.state === "stopped") {
+    sheetBody.append(actionBtn("Start", "primary wide", () => turn(r, "start")));
   } else {
-    sheetBody.append(el("p", "hint", r.state === "retrying"
-      ? "It keeps stopping. hauth tries again every two minutes."
-      : "It is not running."));
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
-    if (r.harness === "claude") {
-      sheetBody.append(el("p", "hint", "Claude may be asking something it only asks in a terminal."),
-        actionBtn("Start it in a terminal", "primary wide", () => remoteSession(r, "connect")));
-    }
+    sheetBody.append(el("p", "hint", "It starts again by itself every two minutes."),
+      actionBtn("Try now", "primary wide", () => turn(r, "restart")));
   }
 
   if (r.harness === "claude") {
@@ -349,7 +355,7 @@ function renderRemoteSheet() {
 
   const menu = el("div", "menu");
   if (r.harness === "claude" && r.place !== "kubernetes") {
-    menu.append(menuItem("Change what it can do", "What it sees, and whether it asks you first", async () => renderChangeForm(r)));
+    menu.append(menuItem("Change its settings", "Name, what it sees, whether it asks you first", async () => renderChangeForm(r)));
   }
   if (isolated(r)) {
     menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
@@ -361,10 +367,12 @@ function renderRemoteSheet() {
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
-  menu.append(menuItem("Restart", "Stops what it is doing", async () => {
-    await api(`/api/remotes/${r.id}/restart`);
-    await refreshRemotes();
-  }));
+  if (r.state === "retrying" || r.state === "failed") {
+    if (r.harness === "claude" && !waiting) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
+  } else if (r.state !== "stopped") {
+    menu.append(menuItem("Restart", "Stops what it is doing", () => turn(r, "restart")));
+  }
+  if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => turn(r, "stop")));
   menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : "Your project stays", async () => {
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
       : isolated(r) ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
@@ -374,6 +382,12 @@ function renderRemoteSheet() {
     await refreshRemotes();
   }, "danger"));
   sheetBody.append(menu);
+}
+
+// turn starts, stops or restarts an agent.
+async function turn(r, verb) {
+  await api(`/api/remotes/${r.id}/${verb}`);
+  await refreshRemotes();
 }
 
 // talk says how to reach an agent that runs.
@@ -672,19 +686,21 @@ function renderChangeForm(r) {
   sheetBody.textContent = "";
   const req = { place: r.place || "host", access: r.access || "ask", starts_agents: !!r.starts_agents };
   const form = el("form", "remote-form");
+  const name = textInput("remote-name", r.name);
+  name.value = r.name;
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
   const go = el("button", "btn primary wide", "Save and restart");
   go.type = "submit";
   const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", "It stops what it is doing."));
-  form.append(settingsFields(req, [], draw, !r.parent), foot);
+  form.append(field("Name", name), settingsFields(req, [], draw, !r.parent), foot);
   draw();
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     go.disabled = true;
     try {
-      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
+      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, name: name.value.trim(), place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
       if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name });
       state.remote = res.id;
       await refreshRemotes();

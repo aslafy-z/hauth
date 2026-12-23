@@ -42,6 +42,22 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("POST /api/remotes/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.StopRemote(r.Context(), r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/remotes/{id}/start", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.ctrl.StartRemote(r.Context(), r.PathValue("id")); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/remotes/{id}/allow", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.ctrl.AllowRemote(r.Context(), r.PathValue("id")); err != nil {
 			writeErr(w, http.StatusConflict, err)

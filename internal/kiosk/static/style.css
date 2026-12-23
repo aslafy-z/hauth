@@ -650,6 +650,7 @@ body.sheet-open .sheet { transform: translateY(0); }
   background: color-mix(in srgb, var(--brass) 8%, var(--surface));
 }
 
+.count { margin-left: 6px; font-weight: 400; color: var(--muted); }
 .callout h2 { margin: 0; font-size: 17px; font-weight: 650; }
 .callout p { margin: 2px 0 0; color: var(--muted); font-size: 14px; }
 .callout .btn { flex: none; }
@@ -679,7 +680,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 .hint { margin: 0 0 16px; color: var(--muted); font-size: 15px; }
 
 .log {
-  margin: 0 0 16px;
+  margin: 10px 0 16px;
   padding: 10px 12px;
   max-height: 180px;
   overflow: auto;

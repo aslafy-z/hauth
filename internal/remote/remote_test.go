@@ -67,7 +67,9 @@ func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 		}
 	}
 	f := &fakeSystemd{}
-	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run}), f, home
+	// Nothing may reach the podman of the machine that runs the tests.
+	stream := func(context.Context, io.Writer, string, string, ...string) error { return nil }
+	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run, Stream: stream}), f, home
 }
 
 func mkdir(t *testing.T, parts ...string) string {
@@ -260,6 +262,37 @@ func TestListMapsStates(t *testing.T) {
 	}
 	if f.called("restart") {
 		t.Errorf("Wake restarted a running remote: %v", f.calls)
+	}
+}
+
+func TestStoppedStaysStopped(t *testing.T) {
+	m, f, home := newTest(t)
+	ctx := context.Background()
+	dir := mkdir(t, home, "web")
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: dir, Place: PlaceContainer}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, id); err != nil || !f.called("disable --now "+unitName(id)) {
+		t.Errorf("Stop: %v, %v", err, f.calls)
+	}
+	f.show = "Id=" + unitName(id) + "\nActiveState=inactive\nSubState=dead\n"
+	list, err := m.List(ctx)
+	if err != nil || list[0].State != StateStopped || list[0].NeedsLogin {
+		t.Errorf("a stopped agent waits for nothing: %+v, %v", list, err)
+	}
+	f.calls = nil
+	if err := m.Wake(ctx, func(Remote) bool { return true }); err != nil || f.called("restart") {
+		t.Errorf("a sign-in started it: %v, %v", err, f.calls)
+	}
+	if err := m.Start(ctx, id); err != nil || !f.called("enable --now --no-block "+unitName(id)) {
+		t.Errorf("Start: %v, %v", err, f.calls)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = m.List(ctx); len(list[0].Log) != 1 || !strings.Contains(list[0].Log[0], "folder is gone") {
+		t.Errorf("log %q", list[0].Log)
 	}
 }
 

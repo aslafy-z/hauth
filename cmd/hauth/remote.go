@@ -200,12 +200,18 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		if err := runMethod(ctx, am, err); err != nil || to.CLI != "" {
 			return err
 		}
-		return m.Restart(ctx, id)
+		return m.Wake(ctx, func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
 	})
 	login.Flags().StringVar(&to.CLI, "with", "", "gh for GitHub, glab for GitLab")
 	signInFlags(login, &to)
 
 	cmd.AddCommand(list, add,
+		byID("stop", "Stop a remote until you start it again", func(ctx context.Context, m *remote.Manager, id string) error {
+			return m.Stop(ctx, id)
+		}),
+		byID("start", "Start a stopped remote", func(ctx context.Context, m *remote.Manager, id string) error {
+			return m.Start(ctx, id)
+		}),
 		byID("restart", "Restart a remote", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Restart(ctx, id)
 		}),
