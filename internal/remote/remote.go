@@ -53,6 +53,10 @@ type Remote struct {
 	Cluster string    `json:"cluster,omitempty"` // context and namespace
 	State   State     `json:"state"`
 	Since   time.Time `json:"since,omitzero"`
+	// StartsAgents is set for an agent that may start others, and Parent
+	// names the one that started this one.
+	StartsAgents bool   `json:"starts_agents,omitempty"`
+	Parent       string `json:"parent,omitempty"`
 	// NeedsLogin is set for a container whose own login is missing.
 	NeedsLogin bool `json:"needs_login,omitempty"`
 	// LoginEndsAt is when the sandboxes' login ends, when known.
@@ -183,7 +187,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		s := specs[id]
 		p := props[unitName(id)]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, NeedsLogin: s.sandboxed() && !signedIn || p["StatusText"] == statusNeedsLogin,
+			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.sandboxed() && !signedIn || p["StatusText"] == statusNeedsLogin,
 			State: stateOf(p["ActiveState"], p["SubState"])}
 		if s.sandboxed() && signedIn {
 			r.LoginEndsAt = loginEndsAt
@@ -333,6 +337,12 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	if s.Image != "" && ((!s.sandboxed() && s.Place != PlaceKubernetes) || strings.HasPrefix(s.Image, "-")) {
 		return s, errors.New("an image only applies to a sandbox")
 	}
+	if s.StartsAgents && s.Place != PlaceContainer {
+		return s, errors.New("only an agent in a container can be allowed to start others")
+	}
+	if s.StartsAgents && s.Parent != "" {
+		return s, errors.New("an agent started by another one cannot start more")
+	}
 	if s.Name = strings.TrimSpace(s.Name); s.Name == "" {
 		s.Name = s.Harness
 		if s.perProject() {
@@ -357,7 +367,7 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 	if err := m.checkNesting(s); err != nil {
 		return s, err
 	}
-	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo, "context": s.Context, "runtime class": s.Runtime} {
+	for what, v := range map[string]string{"name": s.Name, "folder": s.Dir, "URL": s.URL, "image": s.Image, "repository": s.Repo, "parent": s.Parent, "context": s.Context, "runtime class": s.Runtime} {
 		if err := checkText(what, v); err != nil {
 			return s, err
 		}
@@ -532,6 +542,14 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	}
 	id := s.ID()
 	old, err := m.known(id)
+	if s.Parent != "" && (err != nil || old.Parent != s.Parent) {
+		if err == nil {
+			return "", fmt.Errorf("%s already has an agent", s.Name)
+		}
+		if err := m.roomFor(s.Parent); err != nil {
+			return "", err
+		}
+	}
 	replaces := err == nil && old.sandboxed()
 	if replaces {
 		_, _ = m.systemctl(ctx, "stop", unitName(id))
@@ -565,7 +583,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 			return "", err
 		}
 	case s.Harness == "claude":
-		if err := claude.PrepareRemote(m.cfg.Home, s.Dir); err != nil {
+		if err := claude.PrepareRemote(m.cfg.Home, s.Dir, nil); err != nil {
 			return "", fmt.Errorf("trust %s: %w", s.Dir, err)
 		}
 	case s.Harness == "opencode":
@@ -605,6 +623,12 @@ func (m *Manager) ResolveChange(want Spec) (Spec, error) {
 	old, err := m.known(s.ID())
 	if err != nil {
 		return s, nil
+	}
+	if s.Parent == "" && old.Parent != "" {
+		want.Parent = old.Parent
+		if s, err = m.Resolve(want); err != nil {
+			return s, err
+		}
 	}
 	if want.Name == "" {
 		s.Name = old.Name
@@ -729,6 +753,7 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 	if len(left) > 0 && !force {
 		return fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", errors.Join(left...), id)
 	}
+	_ = os.RemoveAll(m.DoorDir(id))
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

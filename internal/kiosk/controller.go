@@ -146,8 +146,10 @@ type RemoteRequest struct {
 	Place       string `json:"place"`
 	Access      string `json:"access"`
 	TrustFolder bool   `json:"trust_folder"`
-	Context     string `json:"context"`   // kubernetes only
-	Namespace   string `json:"namespace"` // kubernetes only
+	// StartsAgents lets it start other agents.
+	StartsAgents bool   `json:"starts_agents"`
+	Context      string `json:"context"`   // kubernetes only
+	Namespace    string `json:"namespace"` // kubernetes only
 }
 
 // MethodView describes one login method button.

@@ -47,6 +47,7 @@ type App struct {
 	status    map[string]cachedStatus
 	answered  map[string]time.Time // remote -> when Claude's question was last answered
 	answering bool
+	doors     map[string]context.CancelFunc // agent that may start others -> closes its socket
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event

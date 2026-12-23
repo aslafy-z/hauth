@@ -52,6 +52,9 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 - A kernel flaw ends the isolation. SELinux confinement is off for these containers, since the project keeps its own label.
 - A sandboxed agent's folder may not contain another agent's folder or be inside one: the outer agent could swap the inner folder for a link to any place of the host.
 
+- The Claude login comes with the connectors of the claude.ai account (mail, calendar, files): an agent can use those too. Disconnect the ones it should not reach, or sign the sandboxes in with another account.
+- With "Can start other agents", off by default, it can open an agent on any of your projects, on the server or on your GitHub. hauth checks each request on the host: the right belongs to the socket that only this container has, what it starts has no more rights than it, cannot start others, and five at most exist at a time. Since sandboxes share a home, count on it, and on every other sandbox while it exists, reaching what those agents see.
+
 **In a micro-VM**: the same, with its own kernel between the agent and the host's. Experimental.
 
 **In a cluster**: a non-root pod without a service account token, with its own volume and login. Network access is what the namespace's policies allow; hauth adds none. Its image runs `sudo`, so clusters that forbid privilege escalation need another one.

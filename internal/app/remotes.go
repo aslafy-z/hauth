@@ -94,7 +94,8 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 		return "", "", errNoRemotes
 	}
 	want := remote.Spec{Harness: req.Harness, Dir: req.Dir, Name: req.Name,
-		URL: req.URL, Place: req.Place, Access: req.Access, Context: req.Context, Namespace: req.Namespace}
+		URL: req.URL, Place: req.Place, Access: req.Access, Context: req.Context, Namespace: req.Namespace,
+		StartsAgents: req.StartsAgents}
 	if want.Place == remote.PlaceKubernetes {
 		if err := want.FindKubectl(a.cfg.Remotes.Home()); err != nil {
 			return "", "", err
@@ -121,16 +122,29 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err := usable(); err != nil {
 		return "", "", err
 	}
-	// Cloning or building the sandbox can take minutes: run our own command in a
-	// session so the page shows its progress.
+	sessionID, err := a.prepare(ctx, s, nil)
+	return s.ID(), sessionID, err
+}
+
+// prepare adds an agent with our own command, in a session: cloning or
+// building the sandbox can take minutes, and the page shows the progress.
+func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.State)) (string, error) {
 	self, err := os.Executable()
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute, Grace: 20 * time.Second,
-		Argv: []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access, "--repo", s.Repo, "--image", s.Image, "--yes"}}
-	sessionID, err := a.startTool(ctx, s.ID(), m, func(session.State) { a.remotesChanged() })
-	return s.ID(), sessionID, err
+	argv := []string{self, "remote", "add", s.Harness, s.Dir, "--name", s.Name, "--in", s.Place, "--access", s.Access,
+		"--repo", s.Repo, "--image", s.Image, "--parent", s.Parent, "--yes"}
+	if s.StartsAgents {
+		argv = append(argv, "--can-start-agents")
+	}
+	m := adapter.Method{ID: "create", Title: "Prepare the sandbox", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	return a.startTool(ctx, s.ID(), m, func(state session.State) {
+		a.remotesChanged()
+		if done != nil {
+			done(state)
+		}
+	})
 }
 
 // RestartRemote implements kiosk.Controller.
@@ -297,17 +311,29 @@ func (a *App) pollRemotes(ctx context.Context) {
 	}
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
+	changed, cancel := a.Subscribe()
+	defer cancel()
+	if list, err := a.cfg.Remotes.List(ctx); err == nil {
+		a.openDoors(ctx, list)
+	}
 	var last []string
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case ev := <-changed:
+			if ev.Type == "remotes_changed" {
+				if list, err := a.cfg.Remotes.List(ctx); err == nil {
+					a.openDoors(ctx, list)
+				}
+			}
 		case <-tick.C:
 			list, err := a.cfg.Remotes.List(ctx)
 			if err != nil {
 				continue
 			}
 			a.answerClaude(list)
+			a.openDoors(ctx, list)
 			now := make([]string, 0, len(list))
 			for _, r := range list {
 				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))

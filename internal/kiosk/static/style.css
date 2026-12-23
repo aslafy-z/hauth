@@ -720,8 +720,8 @@ body.sheet-open .sheet { transform: translateY(0); }
   border-radius: 10px;
 }
 
-.choice .title { display: block; font-weight: 600; }
-.choice .about { display: block; color: var(--muted); font-size: 14px; }
+.choice .title, .check .title { display: block; font-weight: 600; }
+.choice .about, .check .about { display: block; color: var(--muted); font-size: 14px; }
 .choice .radio { width: 18px; height: 18px; margin-top: 2px; border: 1.5px solid var(--muted); border-radius: 50%; }
 .choice[aria-checked="true"] { border-color: var(--brass); }
 .choice[aria-checked="true"] .radio { border: 5.5px solid var(--brass); }

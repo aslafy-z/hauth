@@ -73,10 +73,11 @@ func codeDetector() adapter.Detector {
 // ~/.claude.json, so that neither question, which need a terminal, stops an
 // unattended `claude remote-control`. Call it only for an agent the user
 // asked for: trust lets that folder's hooks and settings run, and Remote
-// Control opens it to their claude.ai account. An unreadable or corrupt
-// settings file is left alone. The projects key stays local; FilterFile
-// excludes it from the synced copy.
-func PrepareRemote(home, cwd string) error {
+// Control opens it to their claude.ai account. tools is the command of hauth's
+// own MCP server for the agent of this folder; without one, an earlier one is
+// taken away. An unreadable or corrupt settings file is left alone. The
+// projects key stays local; FilterFile excludes it from the synced copy.
+func PrepareRemote(home, cwd string, tools []string) error {
 	if cwd == "" {
 		return nil
 	}
@@ -97,6 +98,16 @@ func PrepareRemote(home, cwd string) error {
 		projects[cwd] = map[string]any{}
 	}
 	projects[cwd]["hasTrustDialogAccepted"] = true
+	servers, _ := projects[cwd]["mcpServers"].(map[string]any)
+	if len(tools) > 0 {
+		if servers == nil {
+			servers = map[string]any{}
+		}
+		servers["hauth"] = map[string]any{"type": "stdio", "command": tools[0], "args": tools[1:]}
+		projects[cwd]["mcpServers"] = servers
+	} else if servers != nil {
+		delete(servers, "hauth")
+	}
 	raw, err := json.Marshal(projects)
 	if err != nil {
 		return err
