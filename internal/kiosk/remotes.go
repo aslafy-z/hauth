@@ -15,6 +15,21 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.ctrl.Projects(r.Context(), r.URL.Query().Get("only") != "folders"))
 	})
+	mux.HandleFunc("GET /api/alerts", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, s.ctrl.Alerts())
+	})
+	mux.HandleFunc("POST /api/alerts", func(w http.ResponseWriter, r *http.Request) {
+		var to AlertsView
+		if err := decodeBody(r, &to); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.ctrl.SetAlerts(r.Context(), to.Address); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
 	mux.HandleFunc("POST /api/remotes", func(w http.ResponseWriter, r *http.Request) {
 		var req RemoteRequest
 		if err := decodeBody(r, &req); err != nil {

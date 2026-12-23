@@ -25,7 +25,7 @@ Underneath are the **official** remote control servers of Claude Code, Codex and
 
 - **One binary.** No database, no web server, no account. Agents are systemd user services that you can read.
 - **Sandboxed by default on the page.** Each agent gets a rootless container that sees its project and nothing else of your server.
-- **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you.
+- **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you, and can [write to your phone](docs/server.md#day-to-day).
 - **Agents can start agents**, if you allow it: at most five, with no more rights than the one that asks.
 - **Sign in from your phone.** No browser on the server, no port forwarding for a login.
 - **Your projects are already there.** Folders of the server, your GitHub and GitLab repositories, self-hosted ones included, any `https://` repository, or a name for a new one.
@@ -59,7 +59,7 @@ Any login you already have on the server works. Then open <http://localhost:4311
 > [!WARNING]
 > This project is highly vibe coded. Review it before trusting it with anything you care about.
 >
-> The page has no password of its own: whoever opens it can run commands on the server. Reach it through SSH or Tailscale with `--owner`, never through a public address.
+> The page has no password of its own: whoever opens it can run commands on the server, and every account of the server can. Use a server where you are alone, and reach it through SSH or Tailscale with `--owner`, never through a public address.
 >
 > Early v0: commands and flags may change between minor versions.
 

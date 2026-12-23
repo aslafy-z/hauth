@@ -777,3 +777,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 .check[hidden] { display: none; }
 .check { display: flex; gap: 12px; align-items: flex-start; margin: 4px 0 14px; font-size: 14px; }
 .check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--brass); }
+
+.alerts { margin-top: 12px; }
+.how-to { margin: 0 0 18px; padding-left: 20px; color: var(--muted); }
+.how-to li { margin: 6px 0; }
+.remote-form > .btn + .btn { margin-top: 8px; }

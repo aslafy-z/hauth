@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/alert"
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
@@ -53,6 +54,7 @@ type App struct {
 	doors     map[string]context.CancelFunc // agent that may start others -> closes its socket
 
 	projects projectList
+	alerts   *alert.Sender
 
 	subMu sync.Mutex
 	subs  map[int]chan kiosk.Event
@@ -89,6 +91,7 @@ func New(cfg Config) *App {
 		artifacts: map[string]*sessionArtifacts{},
 		status:    map[string]cachedStatus{},
 		subs:      map[int]chan kiosk.Event{},
+		alerts:    alert.New(cfg.Home),
 	}
 }
 

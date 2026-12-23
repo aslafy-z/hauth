@@ -35,6 +35,10 @@ type Controller interface {
 	Install(ctx context.Context, harness string) (sessionID string, err error)
 	// Remotes returns the supervised remote control servers of this host.
 	Remotes(ctx context.Context) RemotesView
+	// Alerts tells where messages for the owner's phone go. SetAlerts tries
+	// an address and keeps it; an empty one turns them off.
+	Alerts() AlertsView
+	SetAlerts(ctx context.Context, address string) error
 	// Projects lists what a new agent could work on.
 	// Without online, only what is known at once: folders and sites.
 	Projects(ctx context.Context, online bool) ProjectsView
@@ -125,8 +129,15 @@ type RemotesView struct {
 	Host string `json:"host,omitempty"`
 	// Shared are the logins sandboxed agents have in common.
 	Shared remote.SharedLogins `json:"shared"`
+	// Alerts is set when messages go to the owner's phone.
+	Alerts bool `json:"alerts,omitempty"`
 	// Sessions are the current sessions of remotes, by remote id.
 	Sessions map[string]SessionView `json:"sessions"`
+}
+
+// AlertsView is where messages for the owner's phone go.
+type AlertsView struct {
+	Address string `json:"address"`
 }
 
 // SessionView lets a page that connects late rebuild a session.

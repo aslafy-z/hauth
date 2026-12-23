@@ -176,6 +176,7 @@ func TestRemoteRoutes(t *testing.T) {
 		{"/api/remotes", `{"harness":"claude","dir":"web","trust_folder":true}`},
 		{"/api/remotes/claude-x/restart", ""},
 		{"/api/remotes/claude-x/stop", ""},
+		{"/api/alerts", `{"address":"https://ntfy.example.com/x"}`},
 		{"/api/remotes/claude-x/start", ""},
 		{"/api/remotes/claude-x/session/connect", ""},
 		{"/api/remotes/claude-x/allow", ""},
@@ -185,7 +186,7 @@ func TestRemoteRoutes(t *testing.T) {
 			t.Errorf("POST %s: %d", r[0], c)
 		}
 	}
-	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,stop claude-x,start claude-x,connect claude-x,allow claude-x,remove claude-x" {
+	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,stop claude-x,alerts https://ntfy.example.com/x,start claude-x,connect claude-x,allow claude-x,remove claude-x" {
 		t.Errorf("calls = %q", got)
 	}
 }

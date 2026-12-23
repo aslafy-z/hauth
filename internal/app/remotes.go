@@ -37,6 +37,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	v.Remotes = append(v.Remotes, list...)
 	v.Host, _ = os.Hostname()
 	v.Shared = a.cfg.Remotes.SharedLogins()
+	v.Alerts = a.alerts.Address() != ""
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}
@@ -147,9 +148,15 @@ func (a *App) prepare(ctx context.Context, s remote.Spec, done func(session.Stat
 	if s.StartsAgents {
 		argv = append(argv, "--can-start-agents")
 	}
-	m := adapter.Method{ID: "create", Title: "Prepare the agent", Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
-	return a.startTool(ctx, s.ID(), m, func(state session.State) {
+	m := adapter.Method{ID: "create", Title: s.Name, Timeout: 30 * time.Minute, Grace: 20 * time.Second, Argv: argv}
+	return a.startSetup(ctx, s.ID(), m, done)
+}
+
+func (a *App) startSetup(ctx context.Context, id string, m adapter.Method, done func(session.State)) (string, error) {
+	started := time.Now()
+	return a.startTool(ctx, id, m, func(state session.State) {
 		a.remotesChanged()
+		a.tellSetup(m.Title, started, state)
 		if done != nil {
 			done(state)
 		}
@@ -164,7 +171,7 @@ func (a *App) prepareAgain(ctx context.Context, id string) (string, error) {
 	if s == nil || s.Method().ID != "create" {
 		return "", errors.New("start this agent from its project again")
 	}
-	return a.startTool(ctx, id, s.Method(), func(session.State) { a.remotesChanged() })
+	return a.startSetup(ctx, id, s.Method(), nil)
 }
 
 // lastWords is what a command said last, without the marks of an error.
@@ -374,7 +381,10 @@ func (a *App) pollRemotes(ctx context.Context) {
 	if list, err := a.cfg.Remotes.List(ctx); err == nil {
 		a.openDoors(ctx, list)
 	}
-	var last []string
+	var (
+		last  []string
+		needs watch
+	)
 	for {
 		select {
 		case <-ctx.Done():
@@ -392,6 +402,11 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			a.answerClaude(list)
 			a.openDoors(ctx, list)
+			if a.alerts.Address() != "" {
+				for key, n := range needs.due(list, time.Now()) {
+					a.tell(n, func(arrived bool) { needs.settle(key, arrived) })
+				}
+			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
 				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))

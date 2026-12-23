@@ -238,6 +238,17 @@ function renderRemotes() {
   $("#remotes-title").hidden = none;
   $("#new-agent").classList.toggle("primary", none);
 
+  const alerts = $("#alerts");
+  alerts.hidden = !state.remotes.remotes.length;
+  alerts.textContent = "";
+  const phone = el("button", "row");
+  phone.type = "button";
+  const label = el("span", "name", "Alerts on your phone");
+  label.append(el("span", "account", "When an agent needs you"));
+  phone.append(label, el("span", `status ${state.remotes.alerts ? "ok" : "off"}`, state.remotes.alerts ? "On" : "Off"), icon("chevron"));
+  phone.addEventListener("click", () => openAlerts(phone));
+  alerts.append(phone);
+
   const first = state.remotes.remotes.find(sharesLogin);
   if (!first) return;
   sharedEl.hidden = false;
@@ -250,7 +261,7 @@ function renderRemotes() {
     label.append(el("span", "account", about));
     row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : "Not signed in")), icon("chevron"));
     row.addEventListener("click", async () => {
-      if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it.`)) return;
+      if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it. Those at work move to it once you restart them.`)) return;
       openRemote(first.id, row);
       try { await start(); } catch (err) { toastError(err); }
     });
@@ -287,16 +298,69 @@ function ownSite(r, focusOrigin) {
   addressForm(["glab", "gh"], (to) => signInToSite(r, to));
 }
 
+// openAlerts sets where hauth writes when an agent needs its owner. Saving
+// sends a first alert, which proves the address.
+async function openAlerts(focusOrigin) {
+  showSheet("new", focusOrigin); // "new" keeps background refreshes from redrawing the form
+  sheetName.textContent = "Alerts on your phone";
+  sheetBody.textContent = "";
+  let now = "";
+  try {
+    const res = await fetch("/api/alerts");
+    if (res.ok) now = (await res.json()).address;
+  } catch { /* the form still works */ }
+  if (sheetName.textContent !== "Alerts on your phone") return;
+  const form = el("form", "remote-form");
+  form.append(el("p", "hint", "When an agent needs you, keeps failing, or ends a long setup. Alerts name the agent, never what it does."));
+  const steps = el("ol", "how-to");
+  steps.append(el("li", null, "Install the ntfy app on your phone."), el("li", null, "In the app, subscribe to the topic below."), el("li", null, "Turn alerts on here: a first one arrives."));
+  const address = textInput("alerts-address", "https://ntfy.sh/my-topic");
+  address.inputMode = "url";
+  address.required = true;
+  // Installing the app takes a while: the topic subscribed to there must still
+  // be the one proposed here after a reload.
+  const kept = "hauth.topic";
+  let topic;
+  try { topic = localStorage.getItem(kept); } catch { /* private mode */ }
+  if (!topic) {
+    topic = `https://ntfy.sh/hauth-${[...crypto.getRandomValues(new Uint8Array(12))].map((b) => (b % 36).toString(36)).join("")}`;
+    try { localStorage.setItem(kept, topic); } catch { /* private mode */ }
+  }
+  address.value = now || topic;
+  const go = el("button", "btn primary wide", now ? "Save and send a test" : "Turn on");
+  go.type = "submit";
+  form.append(steps, field("Topic", address, "Anyone who knows it can read your alerts. Your own ntfy server works too."), go);
+  const set = async (to) => {
+    try {
+      await api("/api/alerts", { address: to });
+      await refreshRemotes();
+      closeSheet();
+    } catch (err) { toastError(err); }
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    await set(address.value.trim());
+    go.disabled = false;
+  });
+  if (now) form.append(actionBtn("Turn off", "wide", () => set("")));
+  sheetBody.append(form);
+}
+
 $("#new-agent").addEventListener("click", (e) => openRemote("new", e.currentTarget));
 
-function openRemote(id, focusOrigin) {
+function showSheet(id, focusOrigin) {
   closeTerm();
   state.selected = null;
   state.remote = id;
   if (focusOrigin) state.returnFocus = focusOrigin;
   document.body.classList.add("sheet-open");
-  if (id === "new") renderRemoteForm(); else renderRemoteSheet();
   $("#sheet-close").focus({ preventScroll: true });
+}
+
+function openRemote(id, focusOrigin) {
+  showSheet(id, focusOrigin);
+  if (id === "new") renderRemoteForm(); else renderRemoteSheet();
 }
 
 /* ---------- one agent ---------- */
