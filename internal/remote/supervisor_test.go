@@ -159,8 +159,10 @@ sleep 600 & wait
 }
 
 func TestSupervisorTriesAgain(t *testing.T) {
-	m, home := newContainer(t, `[ -e "$HOME_OF_TEST/ok" ] && exec sleep 600
-echo "no login"; exit 3
+	m, home := newContainer(t, `[ -e "$HOME_OF_TEST/ok" ] || { echo "no login"; exit 3; }
+trap 'echo bye; exit' TERM
+touch "$HOME_OF_TEST/up"
+while :; do sleep .05; done
 `)
 	t.Setenv("HOME_OF_TEST", home)
 	ctx := context.Background()
@@ -178,9 +180,12 @@ echo "no login"; exit 3
 	if err := m.Wake(ctx, func(Remote) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "it runs at once", func() bool { return only(t, m).State == StateRunning })
+	eventually(t, "it runs at once", func() bool {
+		_, err := os.Stat(filepath.Join(home, "up"))
+		return err == nil && only(t, m).State == StateRunning
+	})
 
-	// Its CLI disappears: the page says so.
+	// Its CLI disappears: the page says so, whatever the old server said last.
 	if err := os.Remove(filepath.Join(home, ".local", "bin", "claude")); err != nil {
 		t.Fatal(err)
 	}

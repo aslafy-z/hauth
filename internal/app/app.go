@@ -554,9 +554,11 @@ func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done
 	a.mu.Lock()
 	if oldID, ok := a.byHarness[slot]; ok {
 		if old := a.sessions[oldID]; old != nil {
-			if state, _ := old.State(); state == session.StateRunning && old.Method().ID == "create" {
-				a.mu.Unlock()
-				return "", errors.New("this agent is still being prepared")
+			if state, _ := old.State(); state == session.StateRunning {
+				if why := map[string]string{"create": "this agent is still being prepared", "update": "Claude is being updated: try again in a minute"}[old.Method().ID]; why != "" {
+					a.mu.Unlock()
+					return "", errors.New(why)
+				}
 			}
 			old.Cancel()
 		}

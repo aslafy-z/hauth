@@ -215,9 +215,8 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 			r.NeedsLogin = false // it asks for nothing until it is started
 		}
 		if r.Harness == "claude" && s.Place != PlaceKubernetes {
-			var since time.Time
-			r.Version, since = m.claudeVersion(s)
-			r.Behind = r.State == StateRunning && since.After(r.Since)
+			r.Version, r.Behind = m.claudeOf(s, r.Since)
+			r.Behind = r.Behind && r.State == StateRunning
 		}
 		if r.State != StateRunning {
 			r.Log = m.Log(ctx, id, 6)
@@ -244,28 +243,30 @@ const startingFor = 30 * time.Second
 var (
 	// serverEnd is what hauth adds after a server's own words.
 	serverEnd = regexp.MustCompile(`^error: \S+ (exited with \d+|ended by .+)$`)
+	ownError  = regexp.MustCompile(`(?i)^\W*(\w*error|fatal|panic): `)
 	complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure)?|fatal|denied|refused|invalid|unknown|cannot|can't|could not|unable|not|no|already|must|required|gone)\b`)
 )
 
-// why picks what explains the end of a server: its own complaint if it printed
-// one, which "exited with 1" does not repeat.
+// why picks what explains the end of a server: its own error if it printed
+// one, or its last words when they complain, which "exited with 1" does not
+// repeat. One that was killed had no say.
 func why(log []string) string {
 	if len(log) == 0 {
 		return ""
 	}
-	last := log[len(log)-1]
-	if serverEnd.MatchString(last) {
-		for _, line := range slices.Backward(log[:len(log)-1]) {
+	said, end := log[:len(log)-1], log[len(log)-1]
+	if serverEnd.MatchString(end) && !strings.Contains(end, " ended by ") {
+		for i, line := range slices.Backward(said) {
 			if serverEnd.MatchString(line) {
 				break // the run before
 			}
-			if complaint.MatchString(line) {
-				last = line
+			if ownError.MatchString(line) || i == len(said)-1 && complaint.MatchString(line) {
+				end = line
 				break
 			}
 		}
 	}
-	return strings.TrimPrefix(strings.TrimPrefix(last, "Error: "), "error: ")
+	return strings.TrimPrefix(strings.TrimPrefix(end, "Error: "), "error: ")
 }
 
 func asksConsent(line string) bool {
@@ -918,6 +919,10 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 		return fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", errors.Join(left...), id)
 	}
 	_ = os.RemoveAll(m.DoorDir(id))
+	if home, err := os.OpenRoot(m.sandboxHome()); err == nil {
+		_ = home.RemoveAll(claudeInUse("", id)) // not through a link that leads out
+		_ = home.Close()
+	}
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

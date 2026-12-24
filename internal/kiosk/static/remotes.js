@@ -63,8 +63,9 @@ function seedRemoteSessions() {
     const s = state.sessions[id];
     const tool = TOOL_OF_METHOD[v.method];
     // One that could not be prepared stays listed until it is read: nothing
-    // else says why it is missing.
-    const failed = tool === "create" && v.state === "failed" && !state.remotes.remotes.some((r) => r.id === id) && !readFailures().includes(v.id);
+    // else says why it is missing. Nor what became of an update.
+    const failed = v.state === "failed" && !readFailures().includes(v.id)
+      && (tool === "update" || tool === "create" && !state.remotes.remotes.some((r) => r.id === id));
     if (past.has(v.id)) continue;
     if ((!s || s.id !== v.id) && (v.state === "running" || failed)) {
       putSession(id, {
@@ -116,6 +117,7 @@ function remoteStatus(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
+  if (s && s.state === "running" && s.tool === "update") return ["Updating Claude…", "busy"];
   if (r.state === "stopped") return ["Stopped", "off"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
@@ -261,7 +263,10 @@ function renderRemotes() {
   phone.addEventListener("click", () => openAlerts(phone));
   alerts.append(phone);
 
-  const first = state.remotes.remotes.find(sharesLogin);
+  // Any of them can sign in for all: the one that already does, or else one
+  // that nobody is busy with.
+  const taken = ({ id }) => { const s = state.sessions[id]; return !s || s.state !== "running" ? 1 : s.tool ? 2 : 0; };
+  const first = state.remotes.remotes.filter(sharesLogin).sort((a, b) => taken(a) - taken(b))[0];
   if (!first) return;
   sharedEl.hidden = false;
   sharedListEl.textContent = "";
@@ -446,7 +451,7 @@ function renderRemoteSheet() {
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
   if (r.version) {
-    menu.append(menuItem("Update Claude", r.state === "stopped" ? "For its next start" : r.behind ? "The new version is there: restarts this agent" : "Restarts this agent if there is a newer one", () => remoteSession(r, "update")));
+    menu.append(menuItem("Update Claude", r.state === "stopped" ? "For its next start" : r.behind ? "The new version is there: restarts this agent" : r.state === "running" ? "Restarts this agent if there is a newer one" : "Then tries this agent again", () => remoteSession(r, "update")));
   }
   if (r.state === "retrying" || r.state === "failed") {
     if (r.harness === "claude" && !waiting) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));

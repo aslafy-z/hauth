@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"syscall"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -17,9 +16,10 @@ import (
 // An agent can write the name that it is read from.
 var versionPattern = regexp.MustCompile(`^\d{1,6}(\.\d{1,6}){1,3}$`)
 
-// claudeVersion is the Claude that an agent gets at its next start, and since
-// when, or nothing where another installer than Claude's own put it there.
-func (m *Manager) claudeVersion(s Spec) (version string, since time.Time) {
+// claudeOf is the Claude that an agent gets at its next start, and whether it
+// still runs another one. Without a version, another installer than Claude's
+// own put it there.
+func (m *Manager) claudeOf(s Spec, started time.Time) (version string, behind bool) {
 	home := m.cfg.Home
 	if s.apart() {
 		home = m.sandboxHome()
@@ -27,16 +27,21 @@ func (m *Manager) claudeVersion(s Spec) (version string, since time.Time) {
 	link := filepath.Join(home, ".local", "bin", "claude")
 	file, err := os.Readlink(link)
 	if err != nil || !versionPattern.MatchString(filepath.Base(file)) {
-		return "", time.Time{}
+		return "", false
 	}
 	version = filepath.Base(file)
-	// The first agent installs Claude after its own start. That is no update:
-	// an update leaves the version before it in place.
-	others, _ := os.ReadDir(filepath.Join(home, ".local", "share", "claude", "versions"))
-	if info, err := os.Lstat(link); err == nil && len(others) > 1 {
-		since = info.ModTime().Truncate(time.Second) // as systemd tells time
+	if s.apart() {
+		if held, _ := os.ReadDir(claudeInUse(home, s.ID())); len(held) == 1 {
+			return version, held[0].Name() != version
+		}
+		// The first agent installs Claude after its own start. That is no
+		// update: an update leaves the version before it in place.
+		if all, _ := os.ReadDir(filepath.Join(home, ".local", "share", "claude", "versions")); len(all) < 2 {
+			return version, false
+		}
 	}
-	return version, since
+	info, err := os.Lstat(link)
+	return version, err == nil && info.ModTime().Truncate(time.Second).After(started) // systemd counts in seconds
 }
 
 // Update returns Claude's own update, run where an agent finds its Claude. All
@@ -64,54 +69,58 @@ func (m *Manager) Update(id string) (adapter.Method, error) {
 	return am, err
 }
 
-// CatchUp restarts an agent that runs an older Claude than the installed one.
-func (m *Manager) CatchUp(ctx context.Context, id string) error {
+// CatchUp restarts an agent that runs an older Claude than the installed one,
+// or that could not run. It reports false when nothing tells the versions.
+func (m *Manager) CatchUp(ctx context.Context, id string) (known bool, err error) {
 	remotes, err := m.List(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, r := range remotes {
-		if r.ID == id && r.Behind {
-			return m.restart(ctx, id, false)
+		if r.ID == id {
+			if r.Behind || r.State == StateRetrying || r.State == StateFailed {
+				err = m.restart(ctx, id, false)
+			}
+			return r.Version != "", err
 		}
 	}
-	return nil
+	return false, nil
 }
 
-// holdVersion keeps the file of the Claude that runs in place, until release.
+// claudeInUse is where an agent that sees only its project keeps the file of
+// the Claude it runs, under its version, in the home that these agents share.
+func claudeInUse(home, id string) string {
+	return filepath.Join(home, ".cache", "hauth", "claude-in-use", id)
+}
+
+// holdVersion keeps the file of the Claude that agent id runs in place, until
+// release.
 //
 // Claude starts each conversation from the file of its server, and an update
 // deletes the old versions that no process uses. It only finds the processes of
 // its own container, while all sandboxes share the folder.
-func holdVersion(home, bin string, every time.Duration) (release func(), err error) {
+func holdVersion(home, id, bin string, every time.Duration) (release func(), err error) {
+	release = func() {}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		return release, err
+	}
 	file, err := filepath.EvalSymlinks(bin)
 	if err != nil || filepath.Dir(file) != filepath.Join(home, ".local", "share", "claude", "versions") {
-		return func() {}, err // not one that Claude deletes
+		return release, err // not one that Claude deletes
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		return func() {}, err
-	}
-	// The lock is on what the links lead to, so it covers the one kept here
-	// for all who run this version, and goes away with the last of them.
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
-		return func() {}, errors.Join(err, f.Close())
-	}
-	dir := filepath.Join(home, ".cache", "hauth", "claude-in-use")
-	done := make(chan struct{})
-	release = func() {
-		close(done)
-		_ = f.Close()
-		dropUnused(dir)
-	}
+	dir := claudeInUse(home, id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return release, err
 	}
-	dropUnused(dir)
-	kept := filepath.Join(dir, filepath.Base(file))
-	if err := os.Link(file, kept); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := letGo(dir); err != nil { // of a server that was killed
 		return release, err
 	}
+	kept := filepath.Join(dir, filepath.Base(file))
+	if err := os.Link(file, kept); err != nil {
+		return release, err
+	}
+	done := make(chan struct{})
 	go func() {
 		tick := time.NewTicker(every)
 		defer tick.Stop()
@@ -126,21 +135,23 @@ func holdVersion(home, bin string, every time.Duration) (release func(), err err
 			}
 		}
 	}()
-	return release, nil
+	return func() {
+		close(done)
+		_ = letGo(dir)
+	}, nil
 }
 
-// dropUnused removes the versions that nobody runs any more, also those of
-// servers that were killed.
-func dropUnused(dir string) {
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		f, err := os.Open(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-			_ = os.Remove(f.Name())
-		}
-		_ = f.Close()
+// letGo empties a folder of claudeInUse. Another agent can have put a link in
+// its way, to where only this one may delete.
+func letGo(dir string) error {
+	if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
+		return errors.Join(fmt.Errorf("%s is not the folder it was", dir), err)
 	}
+	entries, err := os.ReadDir(dir)
+	for _, e := range entries {
+		if versionPattern.MatchString(e.Name()) {
+			err = errors.Join(err, os.Remove(filepath.Join(dir, e.Name())))
+		}
+	}
+	return err
 }

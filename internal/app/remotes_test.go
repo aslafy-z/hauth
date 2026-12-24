@@ -113,6 +113,22 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 	}
 }
 
+func TestNothingEndsAnUpdate(t *testing.T) {
+	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	id, err := a.startTool(t.Context(), "claude-x", adapter.Method{ID: "update", Argv: []string{"sleep", "60"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.startTool(t.Context(), "claude-x", adapter.Method{ID: "shell", Argv: []string{"true"}}, nil); err == nil {
+		t.Error("a terminal took its place")
+	}
+	a.sessions[id].Cancel() // by its owner
+	<-a.sessions[id].Done()
+	if _, err := a.startTool(t.Context(), "claude-x", adapter.Method{ID: "shell", Argv: []string{"true"}}, nil); err != nil {
+		t.Errorf("after it: %v", err)
+	}
+}
+
 func TestSetupsEndCleanly(t *testing.T) {
 	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir()})
 	done := filepath.Join(t.TempDir(), "done")

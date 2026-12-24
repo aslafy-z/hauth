@@ -253,7 +253,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			if err := runMethod(ctx, am, err); err != nil {
 				return err
 			}
-			return m.CatchUp(ctx, id)
+			known, err := m.CatchUp(ctx, id)
+			if err == nil && !known {
+				fmt.Printf("To move this agent to a new version: hauth remote restart %s\n", id)
+			}
+			return err
 		}),
 		byID("shell", "Open a terminal in a sandbox", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Shell(ctx, id)

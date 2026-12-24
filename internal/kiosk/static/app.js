@@ -542,6 +542,7 @@ const TOOL_HINTS = {
 function over(s) {
   if (s.state === "running") return false;
   if (s.tool === "connect") return s.state === "canceled";
+  if (s.tool === "update") return s.state !== "failed";
   if (s.tool === "shell") return s.state !== "failed" || (s.endedAt ||= Date.now()) - s.shownAt > 5000;
   return s.state === "succeeded";
 }
@@ -679,7 +680,7 @@ function renderFlow(h, s) {
     }
     if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
     done.append(actionBtn("Back", canToken || again ? "wide" : "primary wide", async () => {
-      if (s.tool === "create") markRead(s.id);
+      if (s.tool === "create" || s.tool === "update") markRead(s.id);
       dropSession(h.name);
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
