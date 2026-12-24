@@ -56,25 +56,25 @@ ensure_hapi() {
 selected_harnesses() {
   case "${AGENT_HARNESS}" in
     hapi-only)
-      echo "gh"
+      echo "gh glab"
       ;;
     code)
-      echo "gh claude"
+      echo "gh glab claude"
       ;;
     agy)
-      echo "gh agy"
+      echo "gh glab agy"
       ;;
     codex)
-      echo "gh codex"
+      echo "gh glab codex"
       ;;
     copilot)
-      echo "gh copilot"
+      echo "gh glab copilot"
       ;;
     opencode)
-      echo "gh opencode"
+      echo "gh glab opencode"
       ;;
     all)
-      echo "gh claude agy codex copilot opencode"
+      echo "gh glab claude agy codex copilot opencode"
       ;;
     *)
       echo "Unsupported AGENT_HARNESS: ${AGENT_HARNESS}" >&2
@@ -114,45 +114,19 @@ verify_binary() {
 
 verify_selected_binaries() {
   verify_binary hapi
-  verify_binary gh
 
-  case "${AGENT_HARNESS}" in
-    hapi-only)
-      ;;
-    code)
-      verify_binary claude
-      ;;
-    agy)
-      verify_binary agy
-      ;;
-    codex)
-      verify_binary codex
-      ;;
-    copilot)
-      verify_binary copilot
-      ;;
-    opencode)
-      verify_binary opencode
-      ;;
-    all)
-      verify_binary claude
-      verify_binary agy
-      verify_binary codex
-      verify_binary copilot
-      verify_binary opencode
-      ;;
-    *)
-      echo "Unsupported AGENT_HARNESS: ${AGENT_HARNESS}" >&2
-      exit 1
-      ;;
-  esac
+  local bin
+  for bin in $(selected_harnesses); do
+    verify_binary "${bin}" || true
+  done
 }
 
 install_hapi_and_selected_harnesses() {
   ensure_dirs
   setup_path
   ensure_hapi
-  install_harness_clis
+  # The page can install what is missing.
+  install_harness_clis || true
   verify_selected_binaries
 }
 
@@ -196,6 +170,7 @@ start_hauth_agent() {
   # other HAUTH_* settings pass through from the environment when set.
   nohup "${HAUTH_BIN}" agent >"${HAPI_HOME}/hauth.log" 2>&1 &
   local hauth_pid="$!"
+  echo "${hauth_pid}" >/tmp/hauth-agent.pid # for the stop script of the template
 
   for _ in $(seq 1 30); do
     if curl -fsS "http://${HAUTH_HOST}:${HAUTH_PORT}/healthz" >/dev/null 2>&1; then

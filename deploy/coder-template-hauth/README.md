@@ -25,13 +25,15 @@ You need an existing Kubernetes cluster and namespace for workspace resources. T
 
 The Coder provisioner must be able to authenticate to the target cluster. If Coder runs inside the same cluster, use in-cluster ServiceAccount credentials (`use_kubeconfig = false`). If Coder runs outside the cluster, set `use_kubeconfig = true` and provide a valid `~/.kube/config` on the Coder host.
 
-No purpose-built workspace image is required: the default is `codercom/enterprise-base:ubuntu`, and the startup script downloads the hauth binary from the latest GitHub release into `~/.local/bin` when it is missing. Any image with `curl` and a shell works.
+No purpose-built workspace image is required: the default is `codercom/enterprise-base:ubuntu`, and the startup script installs hauth from its latest GitHub release into `~/.local/bin`. Any image with `bash`, `curl` and `tar` works. An image that has hauth elsewhere in its `PATH` keeps its own.
 
 ## Architecture
 
 Workspace creation creates a persistent volume claim for `/home/coder` and a Kubernetes Deployment for the running workspace pod. The persistent volume keeps the user's home directory, the hauth binary, installed CLIs, restored credentials, and the credential store across workspace restarts.
 
-At startup the template's `coder_script` installs hauth if needed, installs the selected CLIs natively with `hauth install` (`gh` always, plus the **Agent harness** selection), and starts `hauth agent` on `127.0.0.1:43117`. The agent restores stored credentials, watches for changes, pushes them back to the store, and serves the page.
+Each start of the workspace installs hauth or updates it, then starts `hauth agent` on `127.0.0.1:43117`. Without network, the version that is there starts. The agent restores stored credentials, watches for changes, pushes them back to the store, serves the page, and installs the selected CLIs that are missing: `gh` and `glab`, plus the **Agent harness** selection.
+
+When the workspace stops, a second script tells hauth to end. It stops its agents, stores the last sign-ins and gives its leases back, so that the next workspace does not wait for them.
 
 ## The Agent Auth app
 
@@ -47,11 +49,11 @@ hauth keeps credential bundles under `/home/coder/.local/share/hauth/store` on t
 
 | Parameter | Default | Notes |
 |---|---|---|
-| Workspace image | `codercom/enterprise-base:ubuntu` | any image with curl and a shell |
+| Workspace image | `codercom/enterprise-base:ubuntu` | any image with bash, curl and tar |
 | CPU / Memory / Home disk size | 2 cores / 2 GB / 10 GB | pod limits and PVC size |
-| Agent harness | `all` | which CLIs `hauth install` sets up at startup; `gh` is always installed; `none` skips installs |
+| Agent harness | `all` | which CLIs hauth installs at startup, beside `gh` and `glab`; `none` installs none at all |
 
-Template variables: `namespace` (default `coder-workspaces`), `use_kubeconfig`, `enable_github_external_auth`, `github_external_auth_id`.
+Template variables: `namespace` (default `coder-workspaces`), `use_kubeconfig`, `enable_github_external_auth`, `github_external_auth_id`, `hauth_version` (empty for the latest release; a version such as `0.2.0` keeps all workspaces on it).
 
 ## GitHub external auth
 

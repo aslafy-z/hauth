@@ -50,6 +50,22 @@ jobs:
           go-version-file: go.mod
       - name: Run hauth and an agent in one container
         run: deploy/docker/test-server.sh
+      - name: Start and stop hauth as the Coder templates do
+        run: deploy/docker/test-coder.sh
+
+  coder-templates:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        template: [hauth, hapi-hauth]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate
+        run: |
+          tofu() { docker run --rm -v "$PWD:/w" -w "/w/deploy/coder-template-${{ matrix.template }}" ghcr.io/opentofu/opentofu:1.13.9 "$@"; }
+          tofu fmt -check -diff
+          tofu init -backend=false
+          tofu validate
 
   release-config:
     runs-on: ubuntu-latest
