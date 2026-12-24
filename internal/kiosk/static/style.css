@@ -782,3 +782,9 @@ body.sheet-open .sheet { transform: translateY(0); }
 .how-to { margin: 0 0 18px; padding-left: 20px; color: var(--muted); }
 .how-to li { margin: 6px 0; }
 .remote-form > .btn + .btn { margin-top: 8px; }
+
+/* ---------- access key ---------- */
+
+.open-form { max-width: 420px; margin: 24px auto 0; padding: 0 8px; }
+.key-error { color: var(--bad, #ff6b6b); }
+.key-error:empty { display: none; }

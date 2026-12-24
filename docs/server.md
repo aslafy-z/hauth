@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 
 Plan for 4 GB of memory, swap included, and 10 GB of free disk.
 
-hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay.
+hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out then.
 
 ### Without systemd
 
@@ -41,12 +41,18 @@ HAUTH_STORE=none hauth agent
 
 ## Open the page
 
-It only listens on `127.0.0.1:43117`, and has no password: every account and program of the server can open it and run commands as `agent`. Use a server where you are the only one.
+It only listens on `127.0.0.1:43117`, and has no password there: every account and program of the server can open it and run commands as `agent`. Use a server where you are the only one.
 
 - **SSH**: `ssh -L 43117:127.0.0.1:43117 you@server` with any login of the server, then <http://localhost:43117>.
 - **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
+- **Your home network**: `sudo -iu agent hauth setup --listen 0.0.0.0:43117`, or `HAUTH_LISTEN=0.0.0.0:43117 hauth agent` [without systemd](#without-systemd). The page then asks for an access key.
+- **A domain of yours, over https**: `sudo -iu agent hauth link --new --at https://hauth.example.com` makes a key and prints the link, then point your reverse proxy at `127.0.0.1:43117`. If hauth was set up with an owner, first run `sudo -iu agent hauth setup --owner none`. With Caddy, `reverse_proxy 127.0.0.1:43117` is all it takes. Any other has to pass the `Host` header and WebSockets on.
 
-Do not put it behind a public reverse proxy: whoever opens the page can run commands on the server.
+`hauth link` prints the link that carries the key: open it once in each browser, it stays in for a year. In a container, put the address of the machine instead of `localhost`. `hauth link --new` makes another key: the old link stops working, and pages and terminals it opened close within half a minute.
+
+Once there is a key, the page asks for it wherever it listens, `127.0.0.1` included. `hauth setup --owner` has it check your Tailscale login instead.
+
+Whoever opens the page can run commands on the server. Never put a page without a key behind a public proxy, and never open its port to the internet: it is plain http, so the key could be read on the way. On a home network that is your choice to make.
 
 ## Start an agent
 

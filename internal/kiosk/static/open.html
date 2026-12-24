@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>hauth</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header><h1 class="wordmark">hauth</h1></header>
+  <main>
+    <form id="open" class="open-form" hidden>
+      <div class="field">
+        <label class="k" for="key">Access key</label>
+        <input id="key" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" required aria-describedby="key-help">
+        <span id="key-help" class="help">Run <code>hauth link</code> where hauth runs: it prints the key, and a link that needs no typing.</span>
+        <span id="key-error" class="help key-error" role="alert"></span>
+      </div>
+      <button class="btn primary wide">Open</button>
+    </form>
+  </main>
+  <script src="open.js"></script>
+</body>
+</html>

@@ -48,7 +48,7 @@ It creates the user `agent`, installs Podman for the sandboxes, and starts the p
 ssh -L 43117:127.0.0.1:43117 you@server
 ```
 
-Any login you already have on the server works. Then open <http://localhost:43117>. For your phone, use [Tailscale](docs/server.md#open-the-page).
+Any login you already have on the server works. Then open <http://localhost:43117>. For your phone, use [Tailscale, or an access key on your home network](docs/server.md#open-the-page).
 
 **3. Start an agent.** Tap "New agent", pick a project, sign in to Claude, then "Open in Claude".
 
@@ -59,7 +59,7 @@ Any login you already have on the server works. Then open <http://localhost:4311
 > [!WARNING]
 > This project is highly vibe coded. Review it before trusting it with anything you care about.
 >
-> The page has no password of its own: whoever opens it can run commands on the server, and every account of the server can. Use a server where you are alone, and reach it through SSH or Tailscale with `--owner`, never through a public address.
+> Whoever opens the page can run commands on the server, and on `127.0.0.1` it has no password: every account of the server can. Use a server where you are alone, and reach it through SSH, Tailscale with `--owner`, or an [access key](docs/server.md#open-the-page) on a network you trust.
 >
 > Early v0: commands and flags may change between minor versions.
 

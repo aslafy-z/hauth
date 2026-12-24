@@ -53,7 +53,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	events, cancel := s.ctrl.Subscribe()
 	defer cancel()
 
-	heartbeat := time.NewTicker(25 * time.Second)
+	heartbeat := time.NewTicker(s.recheck)
 	defer heartbeat.Stop()
 
 	for {
@@ -61,6 +61,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !s.stillIn(r) {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

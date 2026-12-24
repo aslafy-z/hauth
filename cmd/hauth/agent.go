@@ -52,6 +52,25 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				Remotes:  remotes,
 				Logf:     logf,
 			})
+			keyFile := ""
+			if owner == "" && !noUI {
+				keyFile = kiosk.KeyFile(e.home)
+				loopback, err := kiosk.IsLoopback(listen)
+				if err != nil {
+					return err
+				}
+				if !loopback {
+					key, created, err := kiosk.EnsureKey(keyFile)
+					if err != nil {
+						logf("the page stays closed: %v", err) // the agents still run
+					} else if created {
+						logf("open the page: %s (from another device, put the address of this machine for localhost)", kiosk.Link(listen, "localhost", key))
+					}
+				}
+				if _, err := os.Stat(keyFile); err == nil {
+					logf("the page asks for its access key: `hauth link` prints the link that opens it")
+				}
+			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			if install != "" {
@@ -66,6 +85,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			agentsDone := remotes.Supervise(work, logf)
 			err = a.RunAgent(work, kiosk.Options{
 				Listen:         listen,
+				KeyFile:        keyFile,
 				AllowedOrigins: splitOrigins(origins),
 				Owner:          owner,
 				LocalOnly:      local,
@@ -75,7 +95,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "kiosk listen address (loopback only)")
+	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "kiosk listen address; outside loopback, the page takes the access key of `hauth link`")
 	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run the sync loop without the kiosk")
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "harness CLIs to install at start, comma separated, or \"all\"")

@@ -52,7 +52,7 @@ func newRootCmd() *cobra.Command {
 	pf.StringVar(&f.stateDir, "state-dir", os.Getenv("HAUTH_STATE_DIR"), "restored-state directory (default ~/.local/state/hauth)")
 
 	cmd.AddCommand(newAgentCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f), newInstallCmd(f),
-		newSetupCmd(f), newDoctorCmd(f), newRemoteCmd(f), newAlertsCmd(f), newVersionCmd())
+		newSetupCmd(f), newDoctorCmd(f), newRemoteCmd(f), newAlertsCmd(f), newLinkCmd(f), newVersionCmd())
 	return cmd
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -61,12 +62,20 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	recheck := time.NewTicker(s.recheck)
+	defer recheck.Stop()
+
 	// pty -> client: ring replay first (Subscribe guarantees it), then live.
 	for {
 		select {
 		case <-ctx.Done():
 			conn.Close(websocket.StatusNormalClosure, "")
 			return
+		case <-recheck.C:
+			if !s.stillIn(r) {
+				conn.Close(websocket.StatusPolicyViolation, "the access key changed")
+				return
+			}
 		case <-sess.Done():
 			// Drain whatever the subscription still buffers, then close.
 			for {

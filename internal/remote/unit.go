@@ -313,17 +313,15 @@ func parseSpec(unit string) (Spec, bool) {
 
 // AgentUnit renders the service that runs the kiosk on a plain host. The
 // store is off: with a single host there is nothing to sync, and each CLI's
-// credentials stay in the files it wrote.
-func AgentUnit(home, self, owner string) string {
+// credentials stay in the files it wrote. env says who may open the page.
+func AgentUnit(home, self string, env ...string) string {
 	var b strings.Builder
 	b.WriteString("# Written by `hauth setup`. Run it again to change it.\n")
 	b.WriteString("[Unit]\nDescription=hauth kiosk\nStartLimitIntervalSec=0\n\n")
 	fmt.Fprintf(&b, "[Service]\nType=exec\nWorkingDirectory=%s\n", escapeValue(home))
 	fmt.Fprintf(&b, "Environment=%s\nEnvironment=HAUTH_STORE=none\n", quoteEnv("PATH="+servicePath(home)))
-	if owner != "" {
-		fmt.Fprintf(&b, "Environment=%s\n", quoteEnv("HAUTH_OWNER="+owner))
-	} else {
-		b.WriteString("Environment=HAUTH_LOCAL_ONLY=true\n")
+	for _, e := range env {
+		fmt.Fprintf(&b, "Environment=%s\n", quoteEnv(e))
 	}
 	fmt.Fprintf(&b, "ExecStart=%s agent\nRestart=always\nRestartSec=5\nUMask=0022\n", quoteArg(self))
 	// An open terminal ignores the stop signal and would hold up a restart.

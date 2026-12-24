@@ -1,9 +1,10 @@
 // Package kiosk serves the loopback UI: status per harness, login flows,
 // and a terminal panel over WebSocket.
 //
-// The kiosk has no authentication of its own. It binds to loopback only and
-// relies on whatever fronts it (a Coder app with owner-only sharing, an SSH
-// tunnel, Tailscale serve) to control who can reach it. A same-origin check
+// On loopback, the kiosk has no authentication of its own: it relies on
+// whatever fronts it (a Coder app with owner-only sharing, an SSH tunnel,
+// Tailscale serve) to control who can reach it. Listening anywhere else takes
+// an access key, which every browser has to show once. A same-origin check
 // on the Origin header stops a hostile web page in the user's browser from
 // driving it cross-origin, without requiring the fronting hostname to be
 // configured.
@@ -30,9 +31,12 @@ var staticFS embed.FS
 
 // Options configures the kiosk server.
 type Options struct {
-	// Listen is the address to bind. The host part must resolve to a
-	// loopback address; anything else is refused.
+	// Listen is the address to bind. One that is not loopback takes a key.
 	Listen string
+	// KeyFile holds the access key that browsers must show. On loopback the
+	// page does without as long as the file does not exist. The key stands for
+	// the checks of Owner, which cannot be used with it, and of LocalOnly.
+	KeyFile string
 	// AllowedOrigins lists extra origins (or bare hosts) accepted even
 	// when they differ from the request's Host. Same-origin requests are
 	// always accepted, so proxied apps and SSH tunnels work without
@@ -57,6 +61,10 @@ type Server struct {
 	allowedHosts map[string]bool
 	owner        string
 	localOnly    bool
+	keyFile      string
+	loopback     bool
+	// recheck is how often a connection that stays open is checked again.
+	recheck time.Duration
 	// frameAncestors is the policy that keeps other sites from framing the
 	// page and borrowing its owner's clicks.
 	frameAncestors string
@@ -66,14 +74,22 @@ type Server struct {
 }
 
 // New validates options and builds the server. It returns an error if the
-// listen address is not loopback.
+// listen address is not loopback and there is no access key.
 func New(ctrl Controller, opts Options) (*Server, error) {
 	listen := opts.Listen
 	if listen == "" {
 		listen = DefaultListen
 	}
-	if err := ensureLoopbackAddr(listen); err != nil {
+	loopback, err := IsLoopback(listen)
+	switch {
+	case err != nil:
 		return nil, err
+	case !loopback && (opts.Owner != "" || opts.LocalOnly):
+		return nil, fmt.Errorf("listen address %q takes an access key, which does not go with an owner or local-only", listen)
+	case !loopback && opts.KeyFile == "":
+		return nil, fmt.Errorf("listen address %q is not loopback: it takes an access key", listen)
+	case opts.KeyFile != "" && opts.Owner != "":
+		return nil, errors.New("the page checks an access key or its owner's Tailscale login, not both")
 	}
 	allowed := map[string]bool{}
 	frames := "frame-ancestors 'self'"
@@ -83,10 +99,10 @@ func New(ctrl Controller, opts Options) (*Server, error) {
 			frames += " " + h + ":*"
 		}
 	}
-	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner, localOnly: opts.LocalOnly,
-		frameAncestors: frames, localAddrs: net.InterfaceAddrs}
+	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner, localOnly: opts.LocalOnly, keyFile: opts.KeyFile,
+		loopback: loopback, recheck: 25 * time.Second, frameAncestors: frames, localAddrs: net.InterfaceAddrs}
 	s.httpSrv = &http.Server{
-		Handler:           s.checkOwner(s.checkOriginHost(s.routes())),
+		Handler:           s.checkOriginHost(s.checkAccess(s.routes())),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s, nil
@@ -238,8 +254,10 @@ func (s *Server) routes() http.Handler {
 	return mux
 }
 
-// checkOwner admits only the configured owner when requests come through a
-// proxy. `tailscale serve` adds X-Forwarded-For to everything it forwards and
+// checkAccess asks for the access key where there is one. Elsewhere it admits
+// only the configured owner when requests come through a proxy.
+//
+// `tailscale serve` adds X-Forwarded-For to everything it forwards and
 // replaces any Tailscale-User-Login sent by the client. That holds for the
 // names Tailscale serves only: through DNS rebinding, a page of another site
 // can reach the port itself and send any header, but under its own Host.
@@ -251,8 +269,22 @@ func (s *Server) routes() http.Handler {
 // allowed Host: these requests run commands on the host. A client can write
 // any Host through a proxy that passes it on, as `tailscale serve` does, so
 // loopback only counts for requests that no proxy marked as its own.
-func (s *Server) checkOwner(next http.Handler) http.Handler {
+func (s *Server) checkAccess(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key, err := s.key()
+		if err != nil || key != "" {
+			switch r.URL.Path {
+			case "/healthz", "/open.html", "/open.js", "/style.css": // nothing to hide
+				next.ServeHTTP(w, r)
+				return
+			}
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, errors.New("the access key is lost: `hauth link --new` makes one"))
+				return
+			}
+			s.checkKey(w, r, key, next)
+			return
+		}
 		if refusal := s.refusal(r, s.reachesAgents(r)); refusal != "" {
 			writeErr(w, http.StatusForbidden, errors.New(refusal))
 			return
@@ -266,6 +298,8 @@ func (s *Server) checkOwner(next http.Handler) http.Handler {
 func (s *Server) refusal(r *http.Request, agents bool) string {
 	host, login, forwarded := hostnameOf(r.Host), r.Header.Get("Tailscale-User-Login"), r.Header.Values("X-Forwarded-For")
 	switch {
+	case r.Context().Value(letIn{}) != nil:
+		// The key was checked. Rebinding a name brings no cookie along.
 	case s.owner == "":
 		direct := isLoopbackHost(host) && !proxied(r)
 		if (s.localOnly || agents) && !direct && !s.allowedHosts[host] {
@@ -407,32 +441,28 @@ func isLoopbackHost(host string) bool {
 	return false
 }
 
-// ensureLoopbackAddr refuses to bind anything that is not loopback. The
-// kiosk must never be directly reachable from off-host.
-func ensureLoopbackAddr(listen string) error {
+// IsLoopback reports whether only this host can reach a listen address.
+func IsLoopback(listen string) (bool, error) {
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil {
-		return fmt.Errorf("invalid listen address %q: %w", listen, err)
+		return false, fmt.Errorf("invalid listen address %q: %w", listen, err)
 	}
 	if host == "" {
-		return fmt.Errorf("listen address %q binds all interfaces; the kiosk only serves loopback", listen)
+		return false, nil // all interfaces
 	}
-	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
-		if !ip.IsLoopback() {
-			return fmt.Errorf("listen address %q is not loopback; the kiosk only serves loopback", listen)
-		}
-		return nil
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback(), nil
 	}
 	ips, err := net.LookupIP(host)
 	if err != nil {
-		return fmt.Errorf("cannot resolve listen host %q: %w", host, err)
+		return false, fmt.Errorf("cannot resolve listen host %q: %w", host, err)
 	}
 	for _, ip := range ips {
 		if !ip.IsLoopback() {
-			return fmt.Errorf("listen host %q resolves to non-loopback %s; the kiosk only serves loopback", host, ip)
+			return false, nil
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func decodeBody(r *http.Request, v any) error {
