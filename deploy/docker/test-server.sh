@@ -50,7 +50,7 @@ start
 
 link="$(docker exec "$name" hauth link)"
 curl -fsS -o /dev/null -c "$work/cookies" -H 'Content-Type: application/json' -d "{\"key\":\"${link#*#}\"}" "$url/api/open" || fail "the key does not open the page"
-curl -fsS -b "$work/cookies" "$url/api/remotes" | grep -q '"one_place":true' || fail "agents are not offered"
+curl -fsS -b "$work/cookies" "$url/api/remotes" | grep -qE '"(one_place|fence)":true' || fail "agents are not offered"
 
 cat >"$work/claude" <<'S'
 #!/bin/sh
@@ -66,6 +66,25 @@ docker exec "$name" claude --version | grep -q 'Claude Code' || fail "docker exe
 docker exec "$name" hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts"
 until_ok running || fail "the agent does not run"
 until_ok healthy || until_ok healthy || fail "the image's health check does not pass"
+
+# doctor fails here for other reasons, such as a missing sign-in.
+if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$name" hauth doctor 2>&1)"; then
+  docker exec "$name" sh -c 'mkdir -p projects/blog .local/share/hauth/sandbox/.local/bin && cp .local/bin/claude .local/share/hauth/sandbox/.local/bin/'
+  docker exec "$name" hauth remote add claude projects/blog --in fence --yes >/dev/null || fail "no agent starts in a fence"
+  id="$(docker exec "$name" hauth remote list | grep -o '^claude-blog-[0-9a-f]*')"
+  serves() { docker exec "$name" hauth remote logs "$id" | grep -q environment=env_test; }
+  until_ok serves || fail "the agent in a fence does not serve"
+  inside() { docker exec "$name" hauth remote fenced "$id" -- sh -c "$1"; }
+  inside 'touch here && ls ~/.local/bin/claude' >/dev/null || fail "an agent in a fence cannot work"
+  for try in 'ls projects/shop' 'ls .config/systemd/user' 'cat .local/share/hauth/page.key' 'cat .local/share/hauth/agents.sock.key'; do
+    if inside "${try/ / /home/agent/}" >/dev/null 2>&1; then fail "allowed in a fence: $try"; fi
+    docker exec "$name" sh -c "$try" >/dev/null || fail "nothing to refuse in a fence: $try"
+  done
+  docker exec "$name" hauth remote remove "$id" >/dev/null || fail "an agent in a fence stays"
+  echo "tested: an agent in a fence"
+else
+  echo "not tested: agents in a fence, which take Linux 6.12"
+fi
 
 docker restart "$name" >/dev/null
 until_ok running || fail "the agent does not come back after a restart"

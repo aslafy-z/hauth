@@ -18,6 +18,12 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if home := os.Getenv("HAUTH_TEST_FENCE"); home != "" { // hauth remote fenced <id> -- <command>...
+		systemdDir, daemonSockets = "/absent", nil
+		err := New(Config{Home: home, Self: os.Args[0], PageLocked: func() error { return nil }}).EnterFence(os.Args[3], os.Args[5:])
+		os.Stdout.WriteString(err.Error())
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 

@@ -409,7 +409,11 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		add(Fail, "remotes", err.Error(), "")
 	}
 	if alone {
-		add(OK, "sandboxes", "none here: agents see all that this user can", "")
+		if err := h.cfg.Remotes.Fence(); err != nil {
+			add(OK, "sandboxes", "none here, agents see all that this user can: "+err.Error(), "")
+		} else {
+			add(OK, "sandboxes", "the kernel can keep agents to their project", "")
+		}
 	} else if err := h.cfg.Remotes.Podman(); err != nil {
 		add(Warn, "sandboxes", err.Error(), "")
 	} else if free, ok := h.mapsUsers(); !ok {

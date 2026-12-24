@@ -124,6 +124,9 @@ type RemotesView struct {
 	// OnePlace is set where agents can only run beside hauth, with all that
 	// its user can see: there is no place to choose.
 	OnePlace bool `json:"one_place,omitempty"`
+	// Fence is set where the kernel can keep an agent to its project, and
+	// containers cannot run.
+	Fence bool `json:"fence,omitempty"`
 	// NoContainer says why containers cannot be used, empty when they can.
 	NoContainer string `json:"no_container,omitempty"`
 	// NoMicroVM is the same for micro-VMs.

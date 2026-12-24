@@ -28,7 +28,7 @@ type Spec struct {
 	Name    string
 	Dir     string // project folder; the home directory for per-host remotes
 	URL     string // opencode only: address the phone uses to reach it
-	Place   string // PlaceHost, PlaceContainer, PlaceMicroVM or PlaceKubernetes
+	Place   string // PlaceHost, PlaceContainer, PlaceMicroVM, PlaceFence or PlaceKubernetes
 	Access  string // AccessAsk or AccessFull
 	Image   string // container image; empty for hauth's own
 	Repo    string // cloned into Dir when the folder has no repository yet
@@ -138,6 +138,9 @@ func (m *Manager) command(s Spec) ([]string, error) {
 	if s.sandboxed() {
 		return []string{bin, "start", "--attach", containerName(s.ID())}, nil
 	}
+	if s.Place == PlaceFence {
+		return m.fenced(s.ID(), s.serveArgs()...), nil
+	}
 	argv, err := m.server(s)
 	if err == nil && s.Harness == "claude" {
 		argv = append([]string{m.cfg.Self, "remote", "quietly", "--"}, argv...)
@@ -165,7 +168,7 @@ func (m *Manager) server(s Spec) ([]string, error) {
 // program finds what a unit runs, without looking into the project.
 func (m *Manager) program(s Spec) (string, error) {
 	switch {
-	case s.Place == PlaceKubernetes:
+	case s.Place == PlaceKubernetes || s.Place == PlaceFence:
 		return m.cfg.Self, nil
 	case s.sandboxed():
 		bin, err := exec.LookPath("podman")

@@ -50,7 +50,13 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 
 **On the host**: everything the user can, including reading every credential and starting other agents. `ask` relies on the vendor's prompts and on the person reading them.
 
-**Without systemd**, as in a container or a cloud workspace, the host is the only place: what holds hauth is the wall, and its agents reach each other, their logins and hauth itself. `hauth agent` then takes commands on a socket in `~/.local/share/hauth` that only its own user can open, which adds nothing to what that user can already do. Give the container only what its agents may reach, and never the socket of the Docker daemon, which is root on the machine.
+**Without systemd**, as in a container or a cloud workspace, an agent on the host has what holds hauth for only wall: it reaches the other agents, their logins and hauth itself. Give the container only what its agents may reach, and never the socket of the Docker daemon, which is root on the machine.
+
+**In a fence** (Landlock, Linux 6.12 or later, only without systemd; experimental): the agent runs beside hauth as the same user, and the kernel refuses it, and all that it starts, every file but its project folder, the sandboxes' shared home, a temporary folder of its own, and the system's programs and settings, read-only. It cannot send signals to other programs, look into them or become root, `sudo` included, and gets none of hauth's environment variables. What is said below of the project folder, the shared home, the network and the claude.ai connectors holds here too. It is a thinner wall than a container:
+
+- It shares the machine's loopback: it reaches what listens there. hauth's page asks for its access key, which the agent cannot read, and no agent runs in a fence while the page has none. `hauth agent` takes commands on a socket of the same user, for which it wants a key from a file beside it.
+- Before Linux 7.1, it can connect to other sockets of the same user when it knows their path. hauth refuses a fence beside Codex, which sees all projects, or a Docker, Podman or containerd socket that its user can write to. It does not know about others that you add.
+- It can see that a file exists, change its permissions and dates, and read the command lines of other programs. It can also slow them down.
 
 **In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach, unless `containers.conf` gives containers the host's network. A page that listens on other addresses is within reach, behind its key.
 

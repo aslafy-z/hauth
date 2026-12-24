@@ -33,7 +33,7 @@ const nameOfAgent = (r) => (r.harness === "claude" ? r.name : NAMES[r.harness]);
 
 const isolated = (r) => r.place !== "host" && !!r.place;
 // Isolated agents of this server have one login in common.
-const sharesLogin = (r) => r.place === "container" || r.place === "microvm";
+const sharesLogin = (r) => ["container", "microvm", "fence"].includes(r.place);
 
 function needsLogin(r) {
   if (isolated(r)) return !!r.needs_login;
@@ -101,6 +101,7 @@ const SEES = {
   host: "the whole server",
   container: "only its project",
   microvm: "only its project",
+  fence: "only its project",
   kubernetes: "only its project",
 };
 
@@ -451,7 +452,7 @@ function renderRemoteSheet() {
   if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => turn(r, "stop")));
   menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : "Your project stays", async () => {
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
-      : isolated(r) ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
+      : isolated(r) && r.place !== "fence" ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
     if (!confirm(`Remove ${name}?\n\n${lost}`)) return;
     await api(`/api/remotes/${r.id}/remove`);
     closeSheet();
@@ -688,9 +689,11 @@ function projectPicker(picked, onChange) {
 // settingsFields edits what an agent sees and may do, in req.
 function settingsFields(req, clusters, onChange, canParent = true) {
   const box = el("div");
-  const { no_container: noContainer, no_microvm: noMicroVM } = state.remotes;
+  const { no_container: noContainer, no_microvm: noMicroVM, fence } = state.remotes;
   const places = [
-    ["container", "Only its project", noContainer ? `Not available: ${noContainer}` : "Recommended. The rest of the server is out of reach.", noContainer],
+    fence || req.place === "fence"
+      ? ["fence", "Only its project", fence ? "Recommended. The rest of the server is out of reach, and so is sudo." : "Not available any more: `hauth doctor` says why.", !fence]
+      : ["container", "Only its project", noContainer ? `Not available: ${noContainer}` : "Recommended. The rest of the server is out of reach.", noContainer],
     ["host", "The whole server", "All your files, tools and accounts."],
   ];
   if (!noMicroVM || req.place === "microvm") places.push(["microvm", "Only its project, better protected", "Inside its own small virtual machine. Experimental.", false]);
@@ -773,7 +776,7 @@ function renderChangeForm(r) {
   const stopped = r.state === "stopped";
   const go = el("button", "btn primary wide", stopped ? "Save" : "Save and restart");
   go.type = "submit";
-  const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", [stopped ? "It stays stopped." : "It stops what it is doing.", isolated(r) && "What it installed with apt goes; its project and home stay."].filter(Boolean).join(" ")));
+  const draw = () => foot.replaceChildren(...(risky(req) ? [risk.row] : []), go, el("p", "help", [stopped ? "It stays stopped." : "It stops what it is doing.", isolated(r) && r.place !== "fence" && "What it installed with apt goes; its project and home stay."].filter(Boolean).join(" ")));
   form.append(field("Name", name), settingsFields(req, [], draw, !r.parent), foot);
   draw();
   form.addEventListener("submit", async (e) => {
@@ -827,9 +830,11 @@ function renderAddress(r) {
 function lastSettings() {
   const last = state.remotes.remotes.filter((r) => r.harness === "claude" && r.place !== "kubernetes")
     .sort((a, b) => new Date(b.changed_at || 0) - new Date(a.changed_at || 0))[0];
-  const off = { container: state.remotes.no_container, microvm: state.remotes.no_microvm };
+  const { fence, no_container: noContainer, no_microvm: noMicroVM } = state.remotes;
+  const off = { container: noContainer, microvm: noMicroVM, fence: !fence };
   if (last && !off[last.place]) return { place: last.place || "host", access: last.access || "ask" };
-  return off.container ? { place: "host", access: "ask" } : { place: "container", access: "full" };
+  if (off.container && off.fence) return { place: "host", access: "ask" };
+  return { place: off.container ? "fence" : "container", access: "full" };
 }
 
 function renderRemoteForm() {

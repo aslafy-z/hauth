@@ -71,6 +71,7 @@ Any login you already have on the server works. Then open <http://localhost:4311
 |---|---|---|
 | **Container** | its project and the internet | everyday work, without being asked at each step |
 | **Micro-VM** (experimental) | the same, behind its own kernel | a stronger wall, on servers with KVM |
+| **Fence** (experimental) | the same, kept there by the kernel alone | hauth itself in one container, or without systemd |
 | **Kubernetes** (experimental) | its own clone, in a pod | work that goes on when the server is off |
 | **The server** | everything your user can | looking after the server itself |
 

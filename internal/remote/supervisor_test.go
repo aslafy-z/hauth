@@ -297,9 +297,12 @@ func TestSocketOutlivesAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(path+keyBeside, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	over := make(chan struct{})
 	go func() {
-		(&supervisor{}).accept(context.Background(), &flakyListener{Listener: ln})
+		(&supervisor{key: "k"}).accept(context.Background(), &flakyListener{Listener: ln})
 		close(over)
 	}()
 	if !(client{path}).answers(context.Background()) {
