@@ -387,3 +387,32 @@ func noPodman(t *testing.T) string {
 	}
 	return dir
 }
+
+// A full disk refuses the key at the start; the socket works once there is room.
+func TestSocketComesLater(t *testing.T) {
+	old := socketRetry
+	socketRetry = 10 * time.Millisecond
+	t.Cleanup(func() { socketRetry = old })
+	m, _ := newContainer(t, "exec sleep 60")
+	inTheWay := m.socketPath() + keyBeside
+	mkdir(t, inTheWay, "x")
+	stop := supervise(t, m)
+	c := client{m.socketPath()}
+	if c.answers(context.Background()) {
+		t.Fatal("nothing was in the way")
+	}
+	if err := os.RemoveAll(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "a shell gets an answer", func() bool { return c.answers(context.Background()) })
+
+	key, err := os.ReadFile(inTheWay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	supervise(t, m)
+	if again, _ := os.ReadFile(inTheWay); string(again) != string(key) || !c.answers(context.Background()) {
+		t.Errorf("the next start wants to write a key: %q, then %q", key, again)
+	}
+}
