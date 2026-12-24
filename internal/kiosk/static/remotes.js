@@ -242,7 +242,7 @@ function renderRemotes() {
     // broken agent says why.
     let about = r.harness === "claude" ? capital(`${isolated(r) || onlyPlace(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
     if (r.parent) about += `, started by ${parentName(r)}`;
-    if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
+    if (status[1] === "bad" && r.why) about = r.why;
     remoteListEl.append(agentRow(r.id, nameOfAgent(r), about, status));
   }
   const none = !remoteListEl.childElementCount;

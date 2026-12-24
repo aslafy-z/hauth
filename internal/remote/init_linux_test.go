@@ -57,7 +57,14 @@ func TestRunAsInit(t *testing.T) {
 		t.Errorf("failure: %v %s", err, out)
 	}
 
-	cmd := helper("trap 'exit 0' TERM; echo ready; while :; do sleep 0.05; done")
+	for _, script := range []string{"trap 'exit 0' TERM; echo ready; while :; do sleep 0.05; done", "echo ready; exec sleep 60"} {
+		stopsWell(t, helper(script))
+	}
+}
+
+// stopsWell stops a command that prints when it is ready.
+func stopsWell(t *testing.T, cmd *exec.Cmd) {
+	t.Helper()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

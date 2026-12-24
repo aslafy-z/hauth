@@ -90,16 +90,15 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSTATE\tNAME\tFOLDER\tLAST OUTPUT")
 			for _, r := range remotes {
-				last := ""
-				if n := len(r.Log); n > 0 {
-					last = r.Log[n-1]
-				}
+				last := r.Why
 				state := string(r.State)
 				switch {
 				case r.NeedsLogin:
 					state, last = "needs sign-in", "hauth remote login "+r.ID
 				case r.AsksConsent:
 					state, last = "needs your yes", "hauth remote connect "+r.ID
+				case r.State == remote.StateStopped:
+					last = "hauth remote start " + r.ID
 				case r.Link != "":
 					last = r.Link
 				}

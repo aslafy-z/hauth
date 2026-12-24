@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -74,8 +75,10 @@ func runAsInit(bin string, argv []string, quiet bool) error {
 		case <-time.After(time.Second):
 		}
 	}()
+	var stopped atomic.Bool
 	go func() {
 		for range stop {
+			stopped.Store(true)
 			_ = syscall.Kill(pid, syscall.SIGTERM)
 		}
 	}()
@@ -89,6 +92,8 @@ func runAsInit(bin string, argv []string, quiet bool) error {
 			return fmt.Errorf("wait for %s: %w", bin, err)
 		case got != pid:
 			continue
+		case quiet && stopped.Load() && status.Signaled() && status.Signal() == syscall.SIGTERM:
+			return nil // a server that was told to stop
 		case status.Signaled():
 			return fmt.Errorf("%s ended by %s", argv[0], status.Signal())
 		case status.ExitStatus() != 0:

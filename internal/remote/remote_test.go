@@ -1253,3 +1253,18 @@ func TestImageIsBuiltOnce(t *testing.T) {
 		t.Errorf("%d builds", builds)
 	}
 }
+
+func TestWhy(t *testing.T) {
+	const end = "error: /home/agent/.local/bin/claude exited with 1"
+	for want, log := range map[string][]string{
+		"": nil,
+		"This folder is already served by another machine": {"Error: This folder is already served by another machine", end},
+		"/home/agent/.local/bin/claude exited with 1":      {"Error: of the run before", end, "https://claude.ai/code?environment=env_a", end},
+		"claude ended by killed":                           {"Ready", "error: claude ended by killed"},
+		"Its folder is gone: /srv/shop":                    {"Its folder is gone: /srv/shop"},
+	} {
+		if got := why(log); got != want {
+			t.Errorf("why(%q) = %q, want %q", log, got, want)
+		}
+	}
+}
