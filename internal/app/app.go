@@ -367,7 +367,7 @@ func (a *App) begin(ctx context.Context, slot string, m adapter.Method, success 
 	oldID := a.byHarness[slot]
 	if old := a.sessions[oldID]; old != nil {
 		if state, _ := old.State(); state == session.StateRunning {
-			if why := map[string]string{"create": "this agent is still being prepared", "update": "Claude is being updated: try again in a minute"}[old.Method().ID]; why != "" {
+			if why := map[string]string{"create": "this agent is still being prepared", "update": "an update is running: try again in a minute"}[old.Method().ID]; why != "" {
 				a.mu.Unlock()
 				return "", nil, errors.New(why)
 			}

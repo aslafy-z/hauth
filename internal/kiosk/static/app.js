@@ -533,7 +533,7 @@ const TOOL_HINTS = {
   create: "Setting up your agent. The very first one takes a few minutes. You can close this page.",
   connect: "Follow what the terminal says, then close it.",
   shell: "This terminal is where the agent works. What you install here stays.",
-  update: "Updating Claude. It takes a minute.",
+  update: "Getting the latest version. It takes a minute.",
 };
 
 // over tells a session that ended with nothing left to read. A pairing code

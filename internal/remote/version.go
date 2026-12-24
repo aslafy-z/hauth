@@ -45,16 +45,21 @@ func (m *Manager) claudeOf(s Spec, started time.Time) (version string, behind bo
 }
 
 // Update returns Claude's own update, run where an agent finds its Claude. All
-// agents that see only their project share one.
+// agents that see only their project share one. A CLI that is missing or
+// damaged is installed.
 func (m *Manager) Update(id string) (adapter.Method, error) {
 	s, err := m.known(id)
 	if err != nil {
 		return adapter.Method{}, err
 	}
+	am := adapter.Method{ID: "update", Title: "Update " + s.Harness, Timeout: 10 * time.Minute}
+	if !s.apart() && m.missing(s.Harness) {
+		am.Argv = []string{m.cfg.Self, "install", s.Harness}
+		return am, nil
+	}
 	if s.Harness != "claude" {
 		return adapter.Method{}, fmt.Errorf("hauth cannot update %s", s.Harness)
 	}
-	am := adapter.Method{ID: "update", Title: "Update Claude", Timeout: 10 * time.Minute}
 	switch {
 	case s.Place == PlaceKubernetes:
 		return adapter.Method{}, errors.New("run `claude update` in a terminal of this agent, then restart it")

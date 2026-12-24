@@ -78,6 +78,9 @@ type Remote struct {
 	// Why is the line of the log that says best why it does not run, for one
 	// that should.
 	Why string `json:"why,omitempty"`
+	// NeedsCLI is set when it cannot run because the CLI of the server is
+	// missing or damaged. In a sandbox, hauth installs it again by itself.
+	NeedsCLI bool `json:"needs_cli,omitempty"`
 	// Version is the installed Claude, where its own installer keeps it, and
 	// Behind is set while the agent still runs an older one.
 	Version string `json:"version,omitempty"`
@@ -230,6 +233,10 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 			if r.State != StateStopped { // that one is not to be woken for an answer
 				r.AsksConsent = r.Harness == "claude" && slices.ContainsFunc(r.Log, asksConsent)
 				r.Why = why(r.Log)
+				if !s.apart() && m.missing(s.Harness) {
+					r.NeedsCLI = true
+					r.Why = fmt.Sprintf("%[1]s is missing or damaged: run `hauth install %[1]s`", s.Harness)
+				}
 			}
 		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
 			r.Link, r.Offline = m.reach(ctx, r)
