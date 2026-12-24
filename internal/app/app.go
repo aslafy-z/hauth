@@ -34,6 +34,8 @@ type Config struct {
 	StateDir string
 	// Syncer is nil when no store is configured; logins then stay local.
 	Syncer *syncer.Syncer
+	// Shared is set when other machines may use the store too.
+	Shared bool
 	// Remotes supervises remote control servers; nil turns the feature off.
 	Remotes *remote.Manager
 	Logf    func(format string, args ...any)
@@ -183,7 +185,7 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		CheckedAt: st.CheckedAt,
 
 		LoginEndsAt: st.LoginEndsAt,
-		Synced:      a.cfg.Syncer != nil,
+		Shared:      a.cfg.Shared,
 
 		Refresh: ad.Refresh().String(),
 	}

@@ -181,3 +181,22 @@ func TestUnreadable(t *testing.T) {
 		}
 	}
 }
+
+func TestShared(t *testing.T) {
+	home := t.TempDir()
+	if Shared(filepath.Join(home, ".local", "share", "hauth", "store"), home) {
+		t.Error("a store in the home, not there yet, is not shared")
+	}
+	other, err := os.MkdirTemp("/dev/shm", "hauth")
+	if err != nil {
+		t.Skip("no second disk here")
+	}
+	defer os.RemoveAll(other)
+	a, _ := disk(home)
+	if b, _ := disk(other); a == b {
+		t.Skip("no second disk here")
+	}
+	if !Shared(filepath.Join(other, "store"), home) {
+		t.Error("a store on another disk is shared")
+	}
+}

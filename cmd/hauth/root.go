@@ -83,6 +83,7 @@ type env struct {
 	stateDir string
 	store    store.Store    // nil when --store none
 	syncer   *syncer.Syncer // nil when store is nil
+	shared   bool           // other machines may use the store
 }
 
 // setup resolves identity and paths, registers adapters, and builds the
@@ -124,6 +125,7 @@ func setup(f *rootFlags, logf func(string, ...any)) (*env, error) {
 			root = filepath.Join(home, ".local", "share", "hauth", "store")
 		}
 		e.store = filestore.New(root)
+		e.shared = filestore.Shared(root, home)
 	default:
 		return nil, fmt.Errorf("unknown store backend %q", f.storeKind)
 	}

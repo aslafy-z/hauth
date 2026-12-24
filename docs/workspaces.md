@@ -100,12 +100,12 @@ Rules that follow from the source:
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. The page speaks of your other machines when the store is on another disk than the home. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
 
 What workspaces that run at the same time do with a shared store:
 
 - A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page. Any of them can sign in and out, at the same time too.
-- Each login goes its own way: the one to each server for gh and glab, to each provider for OpenCode. Two workspaces that renew different ones both get both.
+- Each login goes its own way: the one to each server for gh and glab, to each provider for opencode. Two workspaces that renew different ones both get both.
 - When two change the same login before they saw each other, an old login does not replace a newer one, and a sign-in that hauth ran, on the page or with `hauth login`, wins over what others renew of the login before it, from the moment it is stored. For gh and Antigravity, whose logins do not change by themselves, the last one to reach the store wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
 - Signing out on the page, or with `hauth logout`, signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in. What is stored but was not here stays in the store, and does not come here. If the store does not answer, this workspace is signed out at once, and the others as soon as the store is back.
 - An empty store, a new one or one that got lost, gets the logins of the workspaces again, without those that someone signed out of.

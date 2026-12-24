@@ -100,8 +100,8 @@ type HarnessView struct {
 	// Installed reports whether the harness's CLI is on PATH; CanInstall
 	// is set when hauth knows how to install it.
 	Installed bool `json:"installed"`
-	// Synced reports whether a store is configured, for wording only.
-	Synced     bool `json:"synced"`
+	// Shared reports whether the store is one that other machines may use.
+	Shared     bool `json:"shared"`
 	CanInstall bool `json:"can_install"`
 
 	CanLogout    bool   `json:"can_logout"`

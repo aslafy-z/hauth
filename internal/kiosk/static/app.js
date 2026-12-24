@@ -124,8 +124,8 @@ function view(name) {
 function sourceWording(h) {
   switch (h.source) {
     case "env": return `Signed in through the environment (${h.detail})`;
-    case "file-external": return h.synced ? "Signed in here, not shared with your other machines" : "Signed in";
-    case "store": return "Signed in, shared with your other machines";
+    case "file-external": return h.shared ? "Signed in here, not shared with your other machines" : "Signed in";
+    case "store": return h.shared ? "Signed in, shared with your other machines" : "Signed in";
     default: return h.installed === false ? "Not installed" : "Not signed in";
   }
 }
@@ -468,18 +468,19 @@ function renderDetail(h) {
       await refreshStatus();
     }));
   }
-  if (h.can_adopt) {
-    menu.append(menuItem("Share with my other machines", "Copies this sign-in to your store", async () => {
-      if (!confirm(`Copy the ${nameOf(h.name)} sign-in of this server to your store? Your other machines will use it.`)) return;
+  if (h.can_adopt && h.shared) {
+    menu.append(menuItem("Share with my other machines", "They will use this sign-in", async () => {
+      if (!confirm(`Share the ${nameOf(h.name)} sign-in of this server? Your other machines will use it.`)) return;
       await api(`/api/harness/${h.name}/adopt`);
       delete autoChecked[h.name];
       await refreshStatus();
     }));
   }
+  const everywhere = h.shared && h.source === "store";
   if (h.can_logout && hosts.length > 1) {
     for (const x of hosts) {
       menu.append(menuItem(`Sign out of ${siteName(x.host)}`, x.account || "Removes the account from here", async () => {
-        if (!confirm(`Sign out of ${siteName(x.host)} here?`)) return;
+        if (!confirm(`Sign out of ${siteName(x.host)}${everywhere ? " on all your machines" : ""}?`)) return;
         await api(`/api/harness/${h.name}/hosts/${encodeURIComponent(x.host)}/logout`);
         await refreshStatus();
       }, "danger"));
@@ -487,7 +488,7 @@ function renderDetail(h) {
   } else if (h.can_logout) {
     menu.append(menuItem("Sign out", "Removes the account from here", async () => {
       const extra = h.source === "file-external" ? " You did not sign in through hauth." : "";
-      if (!confirm(`Sign out of ${nameOf(h.name)} here?${extra}`)) return;
+      if (!confirm(`Sign out of ${nameOf(h.name)}${everywhere ? " here, and stop sharing it with your other machines" : ""}?${extra}`)) return;
       await api(`/api/harness/${h.name}/logout`);
       await refreshStatus();
     }, "danger"));
