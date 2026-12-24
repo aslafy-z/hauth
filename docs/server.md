@@ -25,9 +25,34 @@ Plan for 4 GB of memory, swap included, and 10 GB of free disk.
 
 hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out then.
 
+### In one container
+
+From 0.3.0, one image holds hauth and the usual tools (git, a compiler, Python), and installs Claude Code at its first start.
+
+At home, on a NAS or a server that the internet does not reach:
+
+```sh
+docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-timeout 30 \
+  -p 43117:43117 -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server
+docker exec hauth hauth link --at <address of this machine>   # opens the page
+```
+
+On a server with a public address, keep the page off it: Docker publishes ports past most firewalls, and the page is plain http. Then come through SSH, or a [proxy of yours](#open-the-page).
+
+```sh
+docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-timeout 30 \
+  -p 127.0.0.1:43117:43117 -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server
+docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
+```
+
+- The volume holds everything: projects, logins, agents and the access key. To update, `docker pull` the image, `docker rm -f hauth`, and run the same command. A folder mounted there instead has to belong to user 1000.
+- `--hostname` is the name that the page and the Claude app show for this machine.
+- For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
+- What an agent installs with `apt` lasts until the container is made again. To keep it, build your own image from this one.
+
 ### Without systemd
 
-In a container, a cloud workspace or on a system that has no systemd, there is nothing to set up: `hauth agent` serves the page and keeps the agents running itself.
+In any other container, a cloud workspace or on a system that has no systemd, there is nothing to set up: `hauth agent` serves the page and keeps the agents running itself.
 
 ```sh
 HAUTH_STORE=none hauth agent

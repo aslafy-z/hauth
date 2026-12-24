@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Builds the image that runs hauth and its agents in one container, and checks
+# what it promises, with a stand-in for Claude. Needs Docker and Go.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+name="hauth-server-test-$$"
+work="$(mktemp -d)"
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker volume rm "$name" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+  echo "FAIL: $*" >&2
+  docker logs "$name" >&2 || true
+  exit 1
+}
+
+# until_ok tries a command for 20 seconds.
+until_ok() {
+  for _ in $(seq 1 40); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+CGO_ENABLED=0 go build -trimpath -o "$work/hauth" ./cmd/hauth
+go run ./cmd/hauth remote containerfile >"$work/Containerfile"
+docker build -q -t hauth-sandbox:test -f "$work/Containerfile" "$work" >/dev/null
+docker build -q -t hauth-server:test --build-arg BASE=hauth-sandbox:test -f deploy/docker/Dockerfile.server "$work" >/dev/null
+
+start() {
+  docker run -d --name "$name" -p 127.0.0.1::43117 -e HAUTH_INSTALL= -v "$name:/home/agent" hauth-server:test >/dev/null
+  url="http://$(docker port "$name" 43117/tcp)"
+  until_ok curl -fsS "$url/healthz" || fail "the page does not answer"
+}
+status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+running() { docker exec "$name" hauth remote list | grep -q ' running '; }
+
+healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy ]; }
+
+docker inspect -f '{{.Config.Env}}' hauth-server:test | grep -q 'HAUTH_INSTALL=claude' || fail "the image does not install Claude Code"
+start
+[ "$(status "$url/")" = 401 ] || fail "the page opens without its key"
+[ "$(status -H 'Host: localhost' "$url/api/remotes")" = 401 ] || fail "a loopback Host stands for the key"
+
+link="$(docker exec "$name" hauth link)"
+curl -fsS -o /dev/null -c "$work/cookies" -H 'Content-Type: application/json' -d "{\"key\":\"${link#*#}\"}" "$url/api/open" || fail "the key does not open the page"
+curl -fsS -b "$work/cookies" "$url/api/remotes" | grep -q '"one_place":true' || fail "agents are not offered"
+
+cat >"$work/claude" <<'S'
+#!/bin/sh
+case "$1 $2" in
+"auth status") echo '{"loggedIn":true,"email":"demo@example.com"}'; exit 0 ;;
+"--version ") echo "99.0.0 (Claude Code)"; exit 0 ;;
+esac
+echo 'https://claude.ai/code?environment=env_test'
+exec sleep 100000
+S
+docker exec -i "$name" sh -c 'mkdir -p ~/.local/bin ~/projects/shop && cat >~/.local/bin/claude && chmod +x ~/.local/bin/claude' <"$work/claude"
+docker exec "$name" claude --version | grep -q 'Claude Code' || fail "docker exec does not find the CLIs"
+docker exec "$name" hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts"
+until_ok running || fail "the agent does not run"
+until_ok healthy || until_ok healthy || fail "the image's health check does not pass"
+
+docker restart "$name" >/dev/null
+until_ok running || fail "the agent does not come back after a restart"
+
+docker stop --time 30 "$name" >/dev/null
+[ "$(docker inspect -f '{{.State.ExitCode}}' "$name")" = 0 ] || fail "hauth does not stop cleanly"
+
+docker rm "$name" >/dev/null
+start
+until_ok running || fail "the agent does not come back in a new container with the same volume"
+[ "$(docker exec "$name" hauth link)" = "$link" ] || fail "the access key changed"
+
+echo "ok"

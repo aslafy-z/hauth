@@ -41,6 +41,16 @@ jobs:
         with:
           version: v2.12.2
 
+  server-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run hauth and an agent in one container
+        run: deploy/docker/test-server.sh
+
   release-config:
     runs-on: ubuntu-latest
     steps:

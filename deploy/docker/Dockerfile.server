@@ -1,0 +1,14 @@
+# hauth and its agents in one container. BASE is the sandbox image: the tools
+# an agent needs, and hauth.
+ARG BASE
+FROM ${BASE}
+
+ENV HAUTH_STORE=none \
+    HAUTH_LISTEN=0.0.0.0:43117 \
+    HAUTH_INSTALL=claude \
+    PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+EXPOSE 43117
+HEALTHCHECK --interval=30s --start-period=10s CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:43117/healthz"]
+
+CMD ["hauth", "agent"]

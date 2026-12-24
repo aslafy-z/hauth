@@ -110,3 +110,14 @@ jobs:
               --file Containerfile.sandbox --tag "${image}-${arch}" "sandbox/${arch}"
           done
           docker buildx imagetools create --tag "${image}" "${image}-amd64" "${image}-arm64"
+      - name: Build and push the one-container image
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          image="ghcr.io/aslafy-z/hauth-server"
+          tags=(--tag "${image}:${TAG#v}")
+          case "$TAG" in *-*) ;; *) tags+=(--tag "${image}:latest") ;; esac # not for a pre-release
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --push \
+            --build-arg "BASE=ghcr.io/aslafy-z/hauth-sandbox:${TAG#v}" \
+            --label org.opencontainers.image.source=https://github.com/aslafy-z/hauth \
+            --file deploy/docker/Dockerfile.server "${tags[@]}" deploy/docker
