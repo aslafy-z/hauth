@@ -150,14 +150,31 @@ function signInTo(r) {
   return state.sessions[r.id] && state.sessions[r.id].state === "running" ? undefined : remoteSession(r, "login");
 }
 
+// forWhom names the agents that wait for a sign-in.
+function forWhom(group) {
+  if (group[0].harness !== "claude") return "Your agent is waiting for it.";
+  const names = group.map((r) => r.name);
+  return `For ${names.length > 3 ? `${names.slice(0, 2).join(", ")} and ${names.length - 2} more` : names.join(", ")}`;
+}
+
+// whichLogin tells two sign-ins to the same vendor apart.
+function whichLogin(group) {
+  if (group[0].place === "kubernetes") return "In a cluster";
+  if (!isolated(group[0])) return group.length > 1 ? "See the whole server" : "Sees the whole server";
+  return group.length > 1 ? "See only their project" : "Sees only its project";
+}
+
 function renderNextStep() {
   nextStepEl.textContent = "";
-  for (const group of waitingGroups()) {
+  const groups = waitingGroups();
+  for (const group of groups) {
     const who = NAMES[group[0].harness];
+    const twice = groups.filter((g) => g[0].harness === group[0].harness).length > 1;
     const box = el("div", "callout");
     const text = el("div");
     text.append(el("h2", null, `Sign in to ${who}`),
-      el("p", null, group.length > 1 ? `${group.length} agents are waiting for it.` : group[0].harness === "claude" ? `${group[0].name} is waiting for it.` : "Your agent is waiting for it."));
+      el("p", null, forWhom(group)));
+    if (twice) text.append(el("p", null, whichLogin(group)));
     const started = group.find((r) => state.sessions[r.id] && state.sessions[r.id].state === "running" && !state.sessions[r.id].tool);
     box.append(text, actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl));
     nextStepEl.append(box);
@@ -318,6 +335,15 @@ function ownSite(r, focusOrigin) {
   addressForm(["glab", "gh"], (to) => signInToSite(r, to));
 }
 
+// topicOf reads the address of an ntfy topic, null for anything else.
+function topicOf(address) {
+  let u;
+  try { u = new URL(address); } catch { return null; }
+  const name = u.pathname.slice(1);
+  if (!/^https?:$/.test(u.protocol) || !/^[-_A-Za-z0-9]{1,64}$/.test(name)) return null;
+  return { host: u.host, name, secure: u.protocol === "https:" };
+}
+
 // openAlerts sets where hauth writes when an agent needs its owner. Saving
 // sends a first alert, which proves the address.
 async function openAlerts(focusOrigin) {
@@ -333,7 +359,8 @@ async function openAlerts(focusOrigin) {
   const form = el("form", "remote-form");
   form.append(el("p", "hint", "When an agent needs you, keeps failing, or ends a long setup. Alerts name the agent, never what it does."));
   const steps = el("ol", "how-to");
-  steps.append(el("li", null, "Install the ntfy app on your phone."), el("li", null, "In the app, subscribe to the topic below."), el("li", null, "Turn alerts on here: a first one arrives."));
+  const subscribe = el("li");
+  steps.append(el("li", null, "Install the ntfy app on your phone."), subscribe, el("li", null, now ? "Save here: a test alert arrives." : "Turn alerts on here: a first one arrives."));
   const address = textInput("alerts-address", "https://ntfy.sh/my-topic");
   address.inputMode = "url";
   address.required = true;
@@ -347,9 +374,23 @@ async function openAlerts(focusOrigin) {
     try { localStorage.setItem(kept, topic); } catch { /* private mode */ }
   }
   address.value = now || topic;
+  // The app takes the name of a topic, not its address.
+  const drawTopic = () => {
+    const at = topicOf(address.value.trim());
+    subscribe.textContent = at ? `In the app, subscribe to this topic${at.host === "ntfy.sh" ? "" : ` on ${at.host}`}:` : "In the app, subscribe to the topic below.";
+    if (!at) return;
+    if (/Android/.test(navigator.userAgent)) {
+      const open = el("a", "btn wide", "Open in the ntfy app");
+      open.href = `ntfy://${at.host}/${at.name}${at.secure ? "" : "?secure=false"}`;
+      subscribe.append(open);
+    }
+    subscribe.append(copyButton(at.name));
+  };
+  address.addEventListener("input", drawTopic);
+  drawTopic();
   const go = el("button", "btn primary wide", now ? "Save and send a test" : "Turn on");
   go.type = "submit";
-  form.append(steps, field("Topic", address, "Anyone who knows it can read your alerts. Your own ntfy server works too."), go);
+  form.append(steps, field("Address of the topic", address, "Anyone who knows it can read your alerts. Your own ntfy server works too."), go);
   const set = async (to) => {
     try {
       await api("/api/alerts", { address: to });
