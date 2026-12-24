@@ -58,8 +58,8 @@ if [ "$1" != update ]; then exec sleep 60; fi
 	if r := only(t, m); r.Version != "2.1.2" || !r.Behind {
 		t.Fatalf("updated: %q, behind %v", r.Version, r.Behind)
 	}
-	if err := m.CatchUp(ctx, id); err != nil {
-		t.Fatal(err)
+	if known, err := m.CatchUp(ctx, id); err != nil || !known {
+		t.Fatal(known, err)
 	}
 	eventually(t, "it runs the new one", func() bool {
 		r := only(t, m)
@@ -68,8 +68,8 @@ if [ "$1" != update ]; then exec sleep 60; fi
 
 	now := only(t, m).Since
 	update()
-	if err := m.CatchUp(ctx, id); err != nil {
-		t.Fatal(err)
+	if known, err := m.CatchUp(ctx, id); err != nil || !known {
+		t.Fatal(known, err)
 	}
 	if r := only(t, m); !r.Since.Equal(now) {
 		t.Error("restarted for nothing")

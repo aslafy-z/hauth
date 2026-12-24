@@ -1262,6 +1262,10 @@ func TestWhy(t *testing.T) {
 		"/home/agent/.local/bin/claude exited with 1":      {"Error: of the run before", end, "https://claude.ai/code?environment=env_a", end},
 		"claude ended by killed":                           {"Ready", "error: claude ended by killed"},
 		"Its folder is gone: /srv/shop":                    {"Its folder is gone: /srv/shop"},
+		"claude ended by terminated":                       {"No sessions yet", "error: claude ended by terminated"},
+		"claude exited with 1":                             {"[12:01] Connection error, reconnecting", "[12:01] Reconnected", "error: claude exited with 1"},
+		"You are not signed in":                            {"Ready", "You are not signed in", "error: claude exited with 1"},
+		"fatal: no space left":                             {"fatal: no space left", "Bye", "error: claude exited with 1"},
 	} {
 		if got := why(log); got != want {
 			t.Errorf("why(%q) = %q, want %q", log, got, want)

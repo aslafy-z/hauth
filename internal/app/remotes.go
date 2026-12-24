@@ -376,7 +376,7 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 			if state == session.StateSucceeded {
 				ctx, cancel := detached(context.Background())
 				defer cancel()
-				if err := a.cfg.Remotes.CatchUp(ctx, id); err != nil {
+				if _, err := a.cfg.Remotes.CatchUp(ctx, id); err != nil {
 					a.cfg.Logf("restart %s after the update: %v", id, err)
 				}
 			}

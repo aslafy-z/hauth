@@ -112,6 +112,7 @@ func (s *supervisor) begin(id string, old *run) {
 		defer r.set("inactive", "dead")
 		if old != nil {
 			<-old.done
+			r.set("activating", "start") // what the old one said last is not of this run
 		}
 		s.keep(id, r)
 	})
