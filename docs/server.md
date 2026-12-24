@@ -185,7 +185,7 @@ An agent keeps the version of Claude it started with. "Update Claude" on the pag
 
 A Claude that a power cut or a full disk has damaged is installed again by itself in a sandbox, and when the [one container](#in-one-container) starts. Elsewhere, the page of the agent offers to do it.
 
-To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. It says each thing once for as long as it lasts, and again if hauth restarts meanwhile. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
+To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, which proposes a topic to subscribe to, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. It says each thing once for as long as it lasts, and again if hauth restarts meanwhile. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
 
 To move an agent to another place, or change what it may do, add it again with the new options.
 

@@ -801,6 +801,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 .alerts { margin-top: 12px; }
 .how-to { margin: 0 0 18px; padding-left: 20px; color: var(--muted); }
 .how-to li { margin: 6px 0; }
+.how-to .copy, .how-to .btn { margin: 8px 0 4px; min-height: 44px; }
 .remote-form > .btn + .btn { margin-top: 8px; }
 
 /* ---------- access key ---------- */
