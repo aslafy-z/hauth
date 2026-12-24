@@ -76,6 +76,14 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 				conn.Close(websocket.StatusPolicyViolation, "the access key changed")
 				return
 			}
+			// Proxies close a connection that says nothing for a minute, and
+			// a phone that left does not say so.
+			alive, stop := context.WithTimeout(ctx, 10*time.Second)
+			err := conn.Ping(alive)
+			stop()
+			if err != nil {
+				return
+			}
 		case <-sess.Done():
 			// Drain whatever the subscription still buffers, then close.
 			for {

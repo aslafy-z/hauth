@@ -658,7 +658,7 @@ function renderFlow(h, s) {
     const done = el("div", "actions");
     // A server run by others may not offer the sign-in with a code.
     const canToken = s.site && s.method !== "token" && s.state === "failed";
-    const again = s.tool === "create" && s.state === "failed";
+    const again = s.tool === "create" && s.state === "failed" && !s.lost;
     if (again) {
       done.append(actionBtn("Try again", "primary wide", async () => {
         const res = await api(`/api/remotes/${h.name}/session/retry`);
@@ -807,19 +807,38 @@ async function mountTerm(s, host) {
   term.loadAddon(fit);
   term.open(holder);
   fit.fit();
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${s.id}`);
-  ws.binaryType = "arraybuffer";
-  ws.onmessage = (e) => term.write(new Uint8Array(e.data));
-  ws.onopen = () => sendResize();
-  term.onData((d) => { if (ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
-  const sendResize = () => {
-    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "resize", rows: term.rows, cols: term.cols }));
-  };
-  term.onResize(sendResize);
   const ro = new ResizeObserver(() => fit.fit());
   ro.observe(host);
-  state.term = { sid: s.id, term, ws, fit, ro, el: holder };
+  const t = state.term = { sid: s.id, term, fit, ro, el: holder, refused: 0 };
+  term.onData((d) => { if (t.ws.readyState === 1) t.ws.send(new TextEncoder().encode(d)); });
+  term.onResize(() => sendSize(t));
+  dial(t);
+}
+
+function sendSize({ ws, term }) {
+  if (ws.readyState === 1) ws.send(JSON.stringify({ type: "resize", rows: term.rows, cols: term.cols }));
+}
+
+// dial connects a terminal to its session, and again each time the connection
+// drops: a phone that slept, another network, a proxy that restarts.
+function dial(t) {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = t.ws = new WebSocket(`${proto}://${location.host}/ws/sessions/${t.sid}`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (e) => t.term.write(new Uint8Array(e.data));
+  ws.onopen = () => {
+    t.refused = 0;
+    t.term.reset(); // hauth sends what the terminal showed
+    sendSize(t);
+  };
+  ws.onclose = (e) => {
+    const running = Object.values(state.sessions).some((s) => s.id === t.sid && s.state === "running");
+    if (state.term !== t || !running || e.reason === "session ended") return;
+    if (++t.refused === 3 && !connEl.textContent) {
+      t.term.write("\r\nThe terminal does not connect. A proxy in front of hauth has to pass WebSockets on.\r\n");
+    }
+    setTimeout(() => { if (state.term === t) dial(t); }, 1000);
+  };
 }
 
 // teardownTerm disposes the xterm instance only; it must not touch
@@ -884,12 +903,29 @@ function session(ev) {
   return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
+// The sessions that ran when the stream broke. hauth may have restarted since:
+// they ended with the old one, which could not say so.
+let ranBefore = new Set();
+
+async function endLost() {
+  const ran = ranBefore;
+  ranBefore = new Set();
+  if (!ran.size) return;
+  await refreshRemotes();
+  const known = new Set([...state.statuses.map((h) => h.session_id), ...Object.values(state.remotes.sessions || {}).map((v) => v.id)]);
+  for (const s of Object.values(state.sessions)) {
+    if (s.state === "running" && ran.has(s.id) && !known.has(s.id)) Object.assign(s, { state: "failed", error: "hauth restarted", lost: true });
+  }
+  render();
+}
+
 function connect() {
   const es = new EventSource("/events");
   es.onopen = () => { connEl.className = "conn"; connEl.textContent = ""; };
   es.onerror = async () => {
     connEl.className = "conn lost";
     connEl.textContent = "Offline, reconnecting…";
+    ranBefore = new Set(Object.values(state.sessions).filter((s) => s.state === "running").map((s) => s.id));
     // A proxy that answers for hauth while it restarts ends the stream for good.
     if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
     try { letIn(await fetch("/api/status")); } catch { /* offline */ }
@@ -900,6 +936,7 @@ function connect() {
     switch (ev.type) {
       case "snapshot":
         liveStatuses(ev.statuses);
+        endLost();
         break;
       case "status_changed":
         refreshSoon();

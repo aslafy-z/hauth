@@ -388,7 +388,7 @@ func (s *Server) checkOriginHost(next http.Handler) http.Handler {
 			proto := r.Header.Get("X-Forwarded-Proto")
 			downgraded := s.owner != "" && proto != "" && !strings.HasPrefix(origin, proto+"://")
 			if (downgraded || !s.sameHost(origin, r.Host)) && !s.allowedHosts[hostnameOf(origin)] {
-				writeErr(w, http.StatusForbidden, fmt.Errorf("origin %q does not match host %q", origin, r.Host))
+				writeErr(w, http.StatusForbidden, fmt.Errorf("origin %q does not match host %q. A proxy in front of hauth has to pass the Host header on, port included", origin, r.Host))
 				return
 			}
 		}

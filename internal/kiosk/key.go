@@ -159,9 +159,11 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, key string) {
 		return
 	}
 	name, value := cookieFor(key)
+	// Few proxies say that they were reached over https; the browser does.
+	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || strings.HasPrefix(r.Header.Get("Origin"), "https://")
 	http.SetCookie(w, &http.Cookie{
 		Name: name, Value: value, Path: "/", MaxAge: int((365 * 24 * time.Hour).Seconds()),
-		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secure,
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

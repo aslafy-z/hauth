@@ -75,7 +75,17 @@ It only listens on `127.0.0.1:43117`, and has no password there: every account a
 - **SSH**: `ssh -L 43117:127.0.0.1:43117 you@server` with any login of the server, then <http://localhost:43117>.
 - **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
 - **Your home network**: `sudo -iu agent hauth setup --listen 0.0.0.0:43117`, or `HAUTH_LISTEN=0.0.0.0:43117 hauth agent` [without systemd](#without-systemd). The page then asks for an access key.
-- **A domain of yours, over https**: `sudo -iu agent hauth link --new --at https://hauth.example.com` makes a key and prints the link, then point your reverse proxy at `127.0.0.1:43117`. If hauth was set up with an owner, first run `sudo -iu agent hauth setup --owner none`. With Caddy, `reverse_proxy 127.0.0.1:43117` is all it takes. Any other has to pass the `Host` header and WebSockets on.
+- **A domain of yours, over https**: `sudo -iu agent hauth link --new --at https://hauth.example.com` makes a key and prints the link, then point your reverse proxy at `127.0.0.1:43117`. If hauth was set up with an owner, first run `sudo -iu agent hauth setup --owner none`. With Caddy, `reverse_proxy 127.0.0.1:43117` is all it takes. Any other has to pass the `Host` header and WebSockets on. With nginx:
+
+  ```nginx
+  location / {
+    proxy_pass http://127.0.0.1:43117;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+  }
+  ```
 
 `hauth link` prints the link that carries the key: open it once in each browser, it stays in for a year. In a container, put the address of the machine instead of `localhost`. `hauth link --new` makes another key: the old link stops working, and pages and terminals it opened close within half a minute.
 

@@ -79,6 +79,12 @@ func TestAccessKey(t *testing.T) {
 	if res := do("POST", "/api/open", `{"key":""}`, nil); res.StatusCode != http.StatusForbidden {
 		t.Errorf("empty key: %d", res.StatusCode)
 	}
+	for origin, secure := range map[string]bool{"https://192.0.2.7:43117": true, "http://192.0.2.7:43117": false} {
+		res := do("POST", "/api/open", `{"key":"`+key+`"}`, nil, "Origin", origin)
+		if res.StatusCode != http.StatusOK || len(res.Cookies()) != 1 || res.Cookies()[0].Secure != secure {
+			t.Errorf("opened from %s: %d, %v", origin, res.StatusCode, res.Cookies())
+		}
+	}
 	if res := do("POST", "/api/open", `{"key":"`+key+`"}`, nil, "Origin", "https://evil.example"); res.StatusCode != http.StatusForbidden {
 		t.Errorf("from another site: %d", res.StatusCode)
 	}
