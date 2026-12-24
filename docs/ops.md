@@ -6,23 +6,23 @@ Running agents on your own server is covered in [server.md](server.md); this pag
 
 Use one of the templates in [deploy/](../deploy) (walkthrough in [coder.md](coder.md)). The moving parts:
 
-- `hauth agent` starts from the workspace startup script, restores credentials, and serves the kiosk on `127.0.0.1:43117`.
-- An owner-only `coder_app` fronts the kiosk.
+- `hauth agent` starts from the workspace startup script, restores credentials, and serves the page on `127.0.0.1:43117`.
+- An owner-only `coder_app` is in front of the page.
 - The store is a directory (`HAUTH_STORE_PATH`); keep it on the persistent home volume, or on shared storage to sync credentials across workspaces.
 
 Health check: `curl -fsS http://127.0.0.1:43117/healthz`.
 
-## Installing harness CLIs
+## Installing CLIs
 
-hauth installs missing harness CLIs natively, with no package manager:
+hauth installs missing CLIs natively, with no package manager:
 
 - `hauth install` installs every known-but-missing CLI; `hauth install claude codex` targets specific ones; `--force` reinstalls.
-- `hauth agent --install all` (or `HAUTH_INSTALL=all`) does the same in the background at agent start without delaying the kiosk.
-- The kiosk shows an Install button on harnesses whose CLI is missing; progress streams into the card's terminal panel.
+- `hauth agent --install all` (or `HAUTH_INSTALL=all`) does the same in the background at agent start without delaying the page.
+- The page shows an Install button for each CLI that is missing; progress streams into the card's terminal panel.
 
-Release binaries land in `~/.local/bin` (add it to PATH); official install scripts put their binaries in the same place. Sources per harness, as verified against each project's documentation or release listing:
+Release binaries land in `~/.local/bin` (add it to PATH); official install scripts put their binaries in the same place. Sources per CLI, as verified against each project's documentation or release listing:
 
-| Harness | Method | Source |
+| CLI | Method | Source |
 |---|---|---|
 | gh | latest GitHub release binary | `github.com/cli/cli` (`gh_<v>_linux_<arch>.tar.gz`, `gh_<v>_macOS_<arch>.zip`) |
 | glab | latest GitLab release binary | `gitlab.com/gitlab-org/cli` (`glab_<v>_<os>_<arch>.tar.gz`) |
@@ -39,38 +39,38 @@ Install scripts are fetched by hauth itself and run with `bash`; `curl` is not r
 ## Log locations
 
 - `hauth agent` logs to stderr; the HAPI image startup script captures them at `~/.hapi/hauth.log`.
-- Session output shown in the kiosk passes through redaction first; the same redacted stream is what any log capture sees.
+- Session output shown in the page passes through redaction first; the same redacted stream is what any log capture sees.
 - State records of what hauth restored: `~/.local/state/hauth/`.
 
 ## Rotating or revoking a user's credentials
 
-Per harness, from any machine with store access:
+Per CLI, from any machine with store access:
 
 ```sh
-hauth store delete <harness>   # removes bundle and lease from the store
+hauth store delete <cli>   # removes bundle and lease from the store
 ```
 
-Then, in a workspace that still has the credentials on disk, revoke provider-side and clean up local files through the kiosk's log out action or the CLI-native logout. Order matters: CLI-native logout runs first while the token is still readable so provider-side revocation happens.
+Then, in a workspace that still has the credentials on disk, revoke provider-side and clean up local files through the page's log out action or the CLI-native logout. Order matters: CLI-native logout runs first while the token is still readable so provider-side revocation happens.
 
 To rotate: delete, then run the login flow again from any workspace.
 
 ## Lease stuck or held by a dead workspace
 
-Leases have a short TTL (10 minutes) renewed by the holder's watcher loop; a stopped workspace loses its lease by expiry without any cleanup. If a harness shows "credentials owned by workspace X" longer than the TTL:
+Leases have a short TTL (10 minutes) renewed by the holder's watcher loop; a stopped workspace loses its lease by expiry without any cleanup. If a CLI shows "credentials owned by workspace X" longer than the TTL:
 
 1. Check the lease record: `hauth store list` shows holder and expiry.
-2. If the holder is gone and the lease is expired, the next workspace that needs it acquires it automatically; the kiosk also offers an explicit take-over.
+2. If the holder is gone and the lease is expired, the next workspace that needs it acquires it automatically; the page also offers an explicit take-over.
 3. A take-over acquires the lease and probes; if the probe fails, it starts a fresh login flow.
 
 ## Inspecting the store
 
-The file store lives under `~/.local/share/hauth/store` by default (`--store-path` / `HAUTH_STORE_PATH`), one directory per user and harness:
+The file store lives under `~/.local/share/hauth/store` by default (`--store-path` / `HAUTH_STORE_PATH`), one directory per user and CLI:
 
 ```sh
-ls ~/.local/share/hauth/store/<user>/<harness>/
+ls ~/.local/share/hauth/store/<user>/<cli>/
 # bundle.tar.gz  manifest.json  lease.json  rev
 
-jq . ~/.local/share/hauth/store/<user>/<harness>/manifest.json
+jq . ~/.local/share/hauth/store/<user>/<cli>/manifest.json
 ```
 
 The manifest lists file paths, hashes, and which files are identity files. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
@@ -86,4 +86,4 @@ go test -tags contract -run Contract ./internal/remote
 
 ## Metrics
 
-Planned, not shipped in v0: a Prometheus endpoint on loopback exposing probe results per harness, for fleet-wide auth expiry visibility.
+Planned, not shipped in v0: a Prometheus endpoint on loopback exposing probe results per CLI, for fleet-wide auth expiry visibility.

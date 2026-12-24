@@ -240,7 +240,7 @@ func (s *Syncer) PushHarness(ctx context.Context, harness string, force bool) (b
 func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (bool, error) {
 	a, ok := adapter.Get(harness)
 	if !ok {
-		return false, fmt.Errorf("unknown harness %q", harness)
+		return false, fmt.Errorf("no CLI is named %q", harness)
 	}
 	if a.Refresh() == adapter.RefreshNone {
 		return false, nil
@@ -313,13 +313,15 @@ func (s *Syncer) Adopt(ctx context.Context, harness string) error {
 }
 
 // DeleteHarness removes the stored bundle, forgets the local restored
-// record, and releases any lease we hold.
+// record, and releases any lease we hold. It returns store.ErrNotFound when
+// nothing was stored.
 func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
-	if err := s.cfg.Store.Delete(ctx, s.cfg.User, harness); err != nil {
+	err := s.cfg.Store.Delete(ctx, s.cfg.User, harness)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	source.ClearRestored(s.cfg.StateDir, harness)
-	return s.leases.Release(ctx, harness)
+	return errors.Join(err, s.leases.Release(ctx, harness))
 }
 
 // Status summarizes all registered syncable harnesses.

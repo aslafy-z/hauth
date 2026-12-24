@@ -1,6 +1,6 @@
 # Browser-free login flows
 
-One section per harness: the flow hauth drives, the env vars that short-circuit it, and the verification status of the detector fixtures.
+One section per CLI: the flow hauth drives, the env vars that short-circuit it, and the verification status of the detector fixtures.
 
 > [!WARNING]
 > Verification status matters here. Detector rules match exact CLI prompt
@@ -73,4 +73,4 @@ Verified against agy 1.6.3 on Debian 13 (refused login recorded; a completed one
 
 ## fake (testing only)
 
-Registered only when `HAUTH_ENABLE_FAKE=1`. A shell script standing in for a harness CLI: prints a URL and a device code, waits for a pasted code, writes a credentials file. Exists so the whole pipeline (detector, session, store round-trip) is exercisable in CI and demos without touching a real provider. Fixture status: authoritative by definition.
+Registered only when `HAUTH_ENABLE_FAKE=1`. A shell script standing in for a CLI: prints a URL and a device code, waits for a pasted code, writes a credentials file. Exists so the whole pipeline (detector, session, store round-trip) is exercisable in CI and demos without touching a real provider. Fixture status: authoritative by definition.

@@ -69,6 +69,7 @@ type Store interface {
 	// List returns entries for all harnesses stored for user.
 	List(ctx context.Context, user string) ([]Entry, error)
 
-	// Delete removes the bundle and lease for user/harness.
+	// Delete removes the bundle and lease for user/harness, and returns
+	// ErrNotFound when there was no bundle.
 	Delete(ctx context.Context, user, harness string) error
 }

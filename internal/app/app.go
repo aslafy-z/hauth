@@ -22,6 +22,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 	"github.com/aslafy-z/hauth/internal/source"
+	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
@@ -263,7 +264,7 @@ func (a *App) Statuses(ctx context.Context) []kiosk.HarnessView {
 func (a *App) Check(ctx context.Context, harness string, force bool) (kiosk.HarnessView, error) {
 	ad, ok := adapter.Get(harness)
 	if !ok {
-		return kiosk.HarnessView{}, fmt.Errorf("unknown harness %q", harness)
+		return kiosk.HarnessView{}, fmt.Errorf("no CLI is named %q", harness)
 	}
 	if !force {
 		a.mu.Lock()
@@ -302,7 +303,7 @@ func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
 func (a *App) StartLogin(ctx context.Context, harness, host, method string) (string, error) {
 	ad, ok := adapter.Get(harness)
 	if !ok {
-		return "", fmt.Errorf("unknown harness %q", harness)
+		return "", fmt.Errorf("no CLI is named %q", harness)
 	}
 	m, err := adapter.FindMethod(ad, host, method)
 	if err != nil {
@@ -459,7 +460,7 @@ func (a *App) CancelSession(ctx context.Context, sessionID string) error {
 func (a *App) Logout(ctx context.Context, harness string) error {
 	ad, ok := adapter.Get(harness)
 	if !ok {
-		return fmt.Errorf("unknown harness %q", harness)
+		return fmt.Errorf("no CLI is named %q", harness)
 	}
 	src, _ := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
 	if src == adapter.SourceEnv {
@@ -475,7 +476,7 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		return err
 	}
 	if src == adapter.SourceStore && a.cfg.Syncer != nil {
-		if err := a.cfg.Syncer.DeleteHarness(ctx, harness); err != nil {
+		if err := a.cfg.Syncer.DeleteHarness(ctx, harness); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("local logout done, store cleanup failed: %w", err)
 		}
 	}
@@ -544,10 +545,10 @@ func (a *App) Relogin(ctx context.Context, harness string) (string, error) {
 // one-session-per-harness slot.
 func (a *App) Install(ctx context.Context, harness string) (string, error) {
 	if _, ok := adapter.Get(harness); !ok {
-		return "", fmt.Errorf("unknown harness %q", harness)
+		return "", fmt.Errorf("no CLI is named %q", harness)
 	}
 	if !installer.Known(harness) {
-		return "", fmt.Errorf("no installer for harness %q", harness)
+		return "", fmt.Errorf("hauth cannot install %q", harness)
 	}
 	// Run our own `install` subcommand in the pty so the installer's
 	// progress streams through the session like a login flow.
@@ -595,7 +596,7 @@ func (a *App) Adopt(ctx context.Context, harness string) error {
 		return errors.New("no store configured")
 	}
 	if _, ok := adapter.Get(harness); !ok {
-		return fmt.Errorf("unknown harness %q", harness)
+		return fmt.Errorf("no CLI is named %q", harness)
 	}
 	if err := a.cfg.Syncer.Adopt(ctx, harness); err != nil {
 		return err

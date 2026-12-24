@@ -889,6 +889,9 @@ func TestFailedUpdateKeepsTheAgent(t *testing.T) {
 	if _, err := m.known(id); err == nil {
 		t.Error("still there after --force")
 	}
+	if _, err := m.Logs(t.Context(), id, 10); err == nil {
+		t.Error("the log of an agent that is gone is not an error")
+	}
 }
 
 func TestEnsureContainer(t *testing.T) {

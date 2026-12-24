@@ -367,7 +367,7 @@ func Install(ctx context.Context, harness string, logf func(string, ...any)) err
 	}
 	s, ok := specs[harness]
 	if !ok {
-		return fmt.Errorf("no installer for harness %q", harness)
+		return fmt.Errorf("hauth cannot install %q", harness)
 	}
 	s.removeCutShort(logf)
 	var lastErr error

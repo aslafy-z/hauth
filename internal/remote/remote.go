@@ -312,6 +312,14 @@ func printable(line string) string {
 	}, escapes.ReplaceAllString(line, ""))
 }
 
+// Logs returns the last output of an agent, or an error when none has this id.
+func (m *Manager) Logs(ctx context.Context, id string, n int) ([]string, error) {
+	if _, err := m.known(id); err != nil {
+		return nil, err
+	}
+	return m.Log(ctx, id, n), nil
+}
+
 // Log returns the server's last output lines, oldest first.
 func (m *Manager) Log(ctx context.Context, id string, n int) []string {
 	var lines []string

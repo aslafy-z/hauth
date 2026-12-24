@@ -2,7 +2,7 @@
 # Turns a fresh Debian, Ubuntu or Fedora server into a host for coding agents.
 # Paste it as "user data" when creating the server, after changing the owner.
 #
-# The kiosk only listens on 127.0.0.1. Open it with
+# The page only listens on 127.0.0.1. Open it with
 #   ssh -L 43117:127.0.0.1:43117 <server>
 # or publish it to your own devices with `tailscale serve --bg 43117`, in which
 # case only the Tailscale login given as owner is let in.

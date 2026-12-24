@@ -17,7 +17,7 @@ Two complete, importable Kubernetes templates ship on every release for direct u
 The `coder_script` and `coder_app` in [deploy/coder-template-hauth/main.tf](../deploy/coder-template-hauth/main.tf) are the resources to lift into an existing template:
 
 - `coder_script` runs `hauth agent` at workspace start with the mapping above.
-- `coder_app` exposes the kiosk as an "Agent Auth" app at `http://localhost:43117` with `share = "owner"`. The kiosk has no auth of its own; owner-only sharing is the access control.
+- `coder_app` exposes the page as an "Agent Auth" app at `http://localhost:43117` with `share = "owner"`. The page has no auth of its own; owner-only sharing is the access control.
 - An optional `coder_external_auth` example exports `GH_TOKEN`. hauth detects it as an env-managed credential, reports "managed externally" on the gh row, and touches nothing. This is the intended behavior, not a limitation.
 
 Wire `agent_id` to your `coder_agent` resource and make sure the hauth binary is present in the workspace image (the `ghcr.io/aslafy-z/hauth-hapi` image ships it at `/usr/local/bin/hauth`).

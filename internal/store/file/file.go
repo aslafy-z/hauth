@@ -303,6 +303,10 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 func (s *Store) Delete(ctx context.Context, user, harness string) error {
 	dir := s.harnessDir(user, harness)
 	return s.withLock(dir, func() error {
-		return os.RemoveAll(dir)
+		_, err := os.Lstat(filepath.Join(dir, bundleFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			err = store.ErrNotFound // a lease can be there alone
+		}
+		return errors.Join(err, os.RemoveAll(dir))
 	})
 }

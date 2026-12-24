@@ -51,7 +51,7 @@ Without mise, plain `go build ./...` and `go test ./...` work; CI runs gofmt, `g
 
 There is no database: the systemd unit files are the only record of agents. Keep it that way, and prefer the standard library to a new dependency.
 
-## Adding a harness adapter
+## Adding a CLI
 
 See [docs/adapters.md](docs/adapters.md). Start by recording a real transcript of the CLI's browser-free login into `testdata/<name>/`.
 
