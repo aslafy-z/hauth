@@ -59,6 +59,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				Syncer:   e.syncer,
 				Remotes:  remotes,
 				Logf:     logf,
+				Ready:    func() { sdNotify("READY=1") },
 			})
 			keyFile := ""
 			if owner == "" && !noUI {

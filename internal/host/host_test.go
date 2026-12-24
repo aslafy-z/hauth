@@ -17,6 +17,7 @@ type machine struct {
 	linger bool // current state
 	polkit bool // enable-linger allowed without sudo
 	active bool
+	broken string // what the page logs when it fails to start
 }
 
 func (m *machine) run(_ context.Context, name string, args ...string) (string, string, int, error) {
@@ -33,6 +34,10 @@ func (m *machine) run(_ context.Context, name string, args ...string) (string, s
 			return "", "Access denied", 1, nil
 		}
 		m.linger = true
+	case strings.Contains(call, " restart ") && m.broken != "":
+		return "", "Job for hauth.service failed.", 1, nil
+	case strings.HasPrefix(call, "journalctl"):
+		return m.broken, "", 0, nil
 	case strings.Contains(call, "is-active") && !m.active:
 		return "inactive", "", 3, nil
 	}
@@ -79,6 +84,24 @@ func TestSetup(t *testing.T) {
 	}
 	if again, _ := os.ReadFile(unitPath); string(again) != string(unit) {
 		t.Errorf("running setup again lost the owner:\n%s", again)
+	}
+}
+
+func TestSetupSaysWhyThePageDoesNotStart(t *testing.T) {
+	ctx := context.Background()
+	m := &machine{broken: "error: an older one\nthe page asks for its access key\nerror: listen tcp 127.0.0.1:43117: bind: address already in use\n"}
+	h, _ := newHost(t, m, 1000)
+	if notes, err := h.Setup(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "bind: address already in use. Another program") {
+		t.Errorf("setup: %v, %v", notes, err)
+	}
+	for _, c := range h.Doctor(ctx) {
+		if c.Name == "page" && !strings.Contains(c.Detail, "address already in use") {
+			t.Errorf("doctor: %+v", c)
+		}
+	}
+	m.broken = "no reason in the log\n"
+	if _, err := h.Setup(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "Job for hauth.service failed") {
+		t.Errorf("without a reason: %v", err)
 	}
 }
 

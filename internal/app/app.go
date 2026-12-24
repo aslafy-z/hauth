@@ -36,6 +36,8 @@ type Config struct {
 	// Remotes supervises remote control servers; nil turns the feature off.
 	Remotes *remote.Manager
 	Logf    func(format string, args ...any)
+	// Ready, if set, is called once the page listens.
+	Ready func()
 }
 
 // App implements kiosk.Controller.
@@ -650,10 +652,16 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 		if err != nil {
 			return err
 		}
+		if err := srv.Listen(); err != nil {
+			return err
+		}
 		a.cfg.Logf("the page listens on http://%s", srv.Addr())
-		go func() { errCh <- srv.Start(ctx) }()
+		go func() { errCh <- srv.Serve(ctx) }()
 		go a.pollStatus(ctx)
 		go a.pollRemotes(ctx)
+	}
+	if a.cfg.Ready != nil {
+		a.cfg.Ready()
 	}
 	defer a.endSetups()
 	select {

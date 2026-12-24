@@ -71,6 +71,7 @@ type Server struct {
 	localAddrs     func() ([]net.Addr, error)
 	agentSessions  sync.Map // ids of the sessions opened for agents
 	httpSrv        *http.Server
+	ln             net.Listener
 }
 
 // New validates options and builds the server. It returns an error if the
@@ -111,15 +112,18 @@ func New(ctrl Controller, opts Options) (*Server, error) {
 // Handler exposes the full middleware-wrapped handler, mainly for tests.
 func (s *Server) Handler() http.Handler { return s.httpSrv.Handler }
 
-// Start listens and serves until ctx is canceled, then shuts down
+// Listen takes the address. From then on, a browser that connects waits for
+// Serve.
+func (s *Server) Listen() (err error) {
+	s.ln, err = net.Listen("tcp", s.listen)
+	return err
+}
+
+// Serve answers, after Listen, until ctx is canceled, then shuts down
 // gracefully.
-func (s *Server) Start(ctx context.Context) error {
-	ln, err := net.Listen("tcp", s.listen)
-	if err != nil {
-		return err
-	}
+func (s *Server) Serve(ctx context.Context) error {
 	errc := make(chan error, 1)
-	go func() { errc <- s.httpSrv.Serve(ln) }()
+	go func() { errc <- s.httpSrv.Serve(s.ln) }()
 	select {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
