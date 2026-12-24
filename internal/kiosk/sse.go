@@ -38,6 +38,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
+	// Before the snapshot, which takes a moment: what happens meanwhile follows it.
+	events, cancel := s.ctrl.Subscribe()
+	defer cancel()
+
 	statuses := s.ctrl.Statuses(r.Context())
 	if !send(sseSnapshot{Type: "snapshot", Statuses: statuses}) {
 		return
@@ -49,9 +53,6 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return !agents && ev.Type != "remotes_changed" &&
 			(ev.Harness == "" || slices.ContainsFunc(statuses, func(h HarnessView) bool { return h.Name == ev.Harness }))
 	}
-
-	events, cancel := s.ctrl.Subscribe()
-	defer cancel()
 
 	heartbeat := time.NewTicker(s.recheck)
 	defer heartbeat.Stop()

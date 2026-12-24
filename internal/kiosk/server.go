@@ -65,6 +65,8 @@ type Server struct {
 	loopback     bool
 	// recheck is how often a connection that stays open is checked again.
 	recheck time.Duration
+	// pong is how long a terminal has to answer a ping, less than recheck.
+	pong time.Duration
 	// frameAncestors is the policy that keeps other sites from framing the
 	// page and borrowing its owner's clicks.
 	frameAncestors string
@@ -101,7 +103,7 @@ func New(ctrl Controller, opts Options) (*Server, error) {
 		}
 	}
 	s := &Server{ctrl: ctrl, listen: listen, allowedHosts: allowed, owner: opts.Owner, localOnly: opts.LocalOnly, keyFile: opts.KeyFile,
-		loopback: loopback, recheck: 25 * time.Second, frameAncestors: frames, localAddrs: net.InterfaceAddrs}
+		loopback: loopback, recheck: 25 * time.Second, pong: 10 * time.Second, frameAncestors: frames, localAddrs: net.InterfaceAddrs}
 	s.httpSrv = &http.Server{
 		Handler:           s.checkOriginHost(s.checkAccess(s.routes())),
 		ReadHeaderTimeout: 10 * time.Second,

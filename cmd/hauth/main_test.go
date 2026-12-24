@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/aslafy-z/hauth/internal/kiosk"
 )
 
 func TestFindSession(t *testing.T) {
@@ -48,20 +51,57 @@ func TestSetupWithoutHome(t *testing.T) {
 	}
 }
 
-func TestOpensWithoutKey(t *testing.T) {
-	code := http.StatusOK
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
-	listen := ts.Listener.Addr().String()
-	if !opensWithoutKey(t.Context(), listen) {
-		t.Error("an open page went unnoticed")
+// The key that counts is the one of the user that hauth runs as.
+func TestLinkChecksThePage(t *testing.T) {
+	home := t.TempDir()
+	file := kiosk.KeyFile(home)
+	var page http.HandlerFunc
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { page(w, r) }))
+	defer ts.Close()
+	for k, v := range map[string]string{"HOME": home, "HAUTH_OWNER": "", "HAUTH_LISTEN": ts.Listener.Addr().String(), "PATH": os.Getenv("PATH")} {
+		t.Setenv(k, v)
 	}
-	code = http.StatusUnauthorized
-	if opensWithoutKey(t.Context(), listen) {
-		t.Error("a page that asks for the key counts as open")
+	link := func(args ...string) (string, error) {
+		cmd := newRootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"link"}, args...))
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	for name, code := range map[string]int{"another key": http.StatusUnauthorized, "no key": http.StatusOK} {
+		page = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+		if out, err := link("--new"); err == nil || !strings.Contains(err.Error(), "as the user that hauth runs as") {
+			t.Errorf("a page with %s: %q, %v", name, out, err)
+		}
+		if _, err := os.Stat(file); err == nil {
+			t.Errorf("a page with %s: a key stays behind", name)
+		}
+	}
+	// The page of this user.
+	page = func(w http.ResponseWriter, r *http.Request) {
+		if key, err := kiosk.ReadKey(file); err == nil {
+			with := httptest.NewRequest("GET", "/", nil)
+			kiosk.AddKey(with, key)
+			if r.Header.Get("Cookie") != with.Header.Get("Cookie") {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		}
+	}
+	first, err := link("--new")
+	if err != nil || !strings.Contains(first, "/#") {
+		t.Fatalf("first link: %q, %v", first, err)
+	}
+	if again, err := link(); again != first || err != nil {
+		t.Errorf("the same link again: %q, %v", again, err)
+	}
+	if other, err := link("--new"); other == first || err != nil {
+		t.Errorf("a new link: %q, %v", other, err)
 	}
 	ts.Close()
-	if opensWithoutKey(t.Context(), listen) {
-		t.Error("nothing listens there")
+	if out, err := link(); err != nil {
+		t.Errorf("hauth is not running: %q, %v", out, err)
 	}
 }
 

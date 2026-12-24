@@ -89,12 +89,23 @@ func cookieFor(key string) (name, value string) {
 	return "hauth_page_" + sum("hauth page name")[:8], sum("hauth page")
 }
 
+// overHTTPS starts the name of the cookie that a page gives over https. Browsers
+// keep it from plain http, where the same page may be open under the same host
+// and could not replace a cookie of the same name.
+const overHTTPS = "__Host-"
+
 func hasCookie(r *http.Request, key string) bool {
 	name, value := cookieFor(key)
 	// A page on another port of this host can add one of the same name.
-	return slices.ContainsFunc(r.CookiesNamed(name), func(c *http.Cookie) bool {
+	return slices.ContainsFunc(slices.Concat(r.CookiesNamed(name), r.CookiesNamed(overHTTPS+name)), func(c *http.Cookie) bool {
 		return hmac.Equal([]byte(c.Value), []byte(value))
 	})
+}
+
+// AddKey makes a request one of a browser that opened the link.
+func AddKey(r *http.Request, key string) {
+	name, value := cookieFor(key)
+	r.AddCookie(&http.Cookie{Name: name, Value: value})
 }
 
 // key returns the access key that the page asks for. It is read each time, so
@@ -161,6 +172,9 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, key string) {
 	name, value := cookieFor(key)
 	// Few proxies say that they were reached over https; the browser does.
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" || strings.HasPrefix(r.Header.Get("Origin"), "https://")
+	if secure {
+		name = overHTTPS + name
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: name, Value: value, Path: "/", MaxAge: int((365 * 24 * time.Hour).Seconds()),
 		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: secure,

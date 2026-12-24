@@ -293,6 +293,34 @@ func TestSSESendsSnapshotFirst(t *testing.T) {
 	t.Error("a quiet stream says nothing")
 }
 
+// subscribeFirst fails when the snapshot is taken with nobody listening yet.
+type subscribeFirst struct {
+	*stubController
+	t          *testing.T
+	subscribed bool
+}
+
+func (c *subscribeFirst) Subscribe() (<-chan Event, func()) {
+	c.subscribed = true
+	return c.stubController.Subscribe()
+}
+
+func (c *subscribeFirst) Statuses(ctx context.Context) []HarnessView {
+	if !c.subscribed {
+		c.t.Error("what happens during the snapshot is lost")
+	}
+	return c.stubController.Statuses(ctx)
+}
+
+func TestSSEMissesNothing(t *testing.T) {
+	s := newTestServer(t, &subscribeFirst{stubController: newStubController(), t: t})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, "GET", "/events", nil)
+	req.Host = "127.0.0.1:43117"
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+}
+
 func TestWebSocketSessionEcho(t *testing.T) {
 	ctrl := newStubController()
 	ring := []byte("ring-replay")
