@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -514,6 +515,28 @@ func TestInstalledSeesDamage(t *testing.T) {
 	}
 	if CutShort(filepath.Join(dir, "whole")) || !CutShort(filepath.Join(dir, "half")) {
 		t.Error("a whole program and half of it look the same")
+	}
+	pipe := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if CutShort(os.DevNull) || CutShort(pipe) || CutShort(dir) {
+		t.Error("what is not a file is cut short")
+	}
+	// hauth runs the copy of ~/.local/bin first, whatever PATH says.
+	own, err := binDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(own, 0o755), os.Rename(filepath.Join(dir, "whole"), filepath.Join(dir, "codex")),
+		os.Rename(filepath.Join(dir, "half"), filepath.Join(own, "codex"))); err != nil {
+		t.Fatal(err)
+	}
+	if Installed("codex") {
+		t.Error("installed, but the copy that runs is damaged")
+	}
+	if err := os.Remove(filepath.Join(own, "codex")); err != nil || !Installed("codex") {
+		t.Error("the whole copy left is not enough", err)
 	}
 	for name, c := range map[string]struct {
 		content string

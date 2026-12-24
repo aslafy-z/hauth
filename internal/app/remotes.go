@@ -40,9 +40,10 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	list, err := a.cfg.Remotes.List(ctx)
 	if err != nil {
 		a.cfg.Logf("list remotes: %v", err)
-	} else {
-		a.endRemoved(open, list)
+		v.Unavailable = "their list cannot be read: " + err.Error()
+		return v
 	}
+	a.endRemoved(open, list)
 	a.answerClaude(list)
 	v.Remotes = append(v.Remotes, list...)
 	if host, err := os.Hostname(); err == nil && !containerID.MatchString(host) {
@@ -80,14 +81,17 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 }
 
 // endRemoved ends the sessions, of those open before the agents were listed,
-// whose agent is gone. A setup has none yet.
+// whose agent is gone. A setup has none yet, and the slot of a CLI also has the
+// sign-ins to its account.
 func (a *App) endRemoved(open map[string]string, list []remote.Remote) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for slot, id := range open {
 		s := a.sessions[id]
-		if _, isHarness := adapter.Get(slot); isHarness || s == nil || s.Method().ID == "create" ||
-			slices.ContainsFunc(list, func(r remote.Remote) bool { return r.ID == slot }) {
+		if s == nil || s.Method().ID == "create" || slices.ContainsFunc(list, func(r remote.Remote) bool { return r.ID == slot }) {
+			continue
+		}
+		if _, ofCLI := adapter.Get(slot); ofCLI && s.Method().ID != "remote" && s.Method().ID != "update" {
 			continue
 		}
 		s.Cancel()

@@ -53,7 +53,7 @@ func (m *Manager) Update(id string) (adapter.Method, error) {
 		return adapter.Method{}, err
 	}
 	am := adapter.Method{ID: "update", Title: "Update " + s.Harness, Timeout: 10 * time.Minute}
-	if !s.apart() && m.missing(s.Harness) {
+	if s.Place == PlaceHost && m.missing(s.Harness) {
 		am.Argv = []string{m.cfg.Self, "install", s.Harness}
 		return am, nil
 	}
@@ -75,7 +75,8 @@ func (m *Manager) Update(id string) (adapter.Method, error) {
 }
 
 // CatchUp restarts an agent that runs an older Claude than the installed one,
-// or that could not run. It reports false when nothing tells the versions.
+// or that could not run. It reports false when it did not, and nothing tells
+// the versions.
 func (m *Manager) CatchUp(ctx context.Context, id string) (known bool, err error) {
 	remotes, err := m.List(ctx)
 	if err != nil {
@@ -84,9 +85,9 @@ func (m *Manager) CatchUp(ctx context.Context, id string) (known bool, err error
 	for _, r := range remotes {
 		if r.ID == id {
 			if r.Behind || r.State == StateRetrying || r.State == StateFailed {
-				err = m.restart(ctx, id, false)
+				return true, m.restart(ctx, id, false)
 			}
-			return r.Version != "", err
+			return r.Version != "", nil
 		}
 	}
 	return false, nil

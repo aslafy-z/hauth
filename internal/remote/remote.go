@@ -164,16 +164,22 @@ func (m *Manager) Available(ctx context.Context) error {
 }
 
 func (m *Manager) specs() (map[string]Spec, error) {
-	files, err := filepath.Glob(filepath.Join(m.unitDir(), unitPrefix+"*"+unitSuffix))
-	if err != nil {
+	files, err := os.ReadDir(m.unitDir())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	out := map[string]Spec{}
 	for _, f := range files {
-		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), unitPrefix), unitSuffix)
-		data, err := os.ReadFile(f)
-		if err != nil || !idPattern.MatchString(id) {
+		id, isAgent := strings.CutPrefix(strings.TrimSuffix(f.Name(), unitSuffix), unitPrefix)
+		if !isAgent || f.Name() != unitName(id) || !idPattern.MatchString(id) {
 			continue
+		}
+		data, err := os.ReadFile(filepath.Join(m.unitDir(), f.Name()))
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+			continue // just removed, or of another user
+		}
+		if err != nil {
+			return nil, err // not the same as an agent that is gone
 		}
 		if s, ok := parseSpec(string(data)); ok {
 			out[id] = s
@@ -233,7 +239,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 			if r.State != StateStopped { // that one is not to be woken for an answer
 				r.AsksConsent = r.Harness == "claude" && slices.ContainsFunc(r.Log, asksConsent)
 				r.Why = why(r.Log)
-				if !s.apart() && m.missing(s.Harness) {
+				if s.Place == PlaceHost && m.missing(s.Harness) {
 					r.NeedsCLI = true
 					r.Why = fmt.Sprintf("%[1]s is missing or damaged: run `hauth install %[1]s`", s.Harness)
 				}
@@ -754,11 +760,14 @@ func (m *Manager) missing(name string) bool {
 	return err != nil || installer.CutShort(path)
 }
 
-func (m *Manager) install(ctx context.Context, harness string, out io.Writer) error {
-	run := m.cfg.Install
-	if run == nil {
-		run = installer.Install
+func (m *Manager) installer() func(ctx context.Context, harness string, logf func(string, ...any)) error {
+	if m.cfg.Install != nil {
+		return m.cfg.Install
 	}
+	return installer.Install
+}
+
+func (m *Manager) install(ctx context.Context, harness string, out io.Writer) error {
 	unlock, err := m.lockFile(ctx, installer.Lock)
 	if err != nil {
 		return err
@@ -768,7 +777,7 @@ func (m *Manager) install(ctx context.Context, harness string, out io.Writer) er
 		return nil // another agent's setup just did it
 	}
 	fmt.Fprintf(out, "Installing %s, once.\n", harness)
-	if err := run(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }); err != nil {
+	if err := m.installer()(ctx, harness, func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }); err != nil {
 		return err
 	}
 	if path, err := m.lookPath(harness); err == nil && installer.CutShort(path) {
@@ -981,9 +990,9 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 	if s.apart() {
 		am := adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute}
 		if s.Place == PlaceFence {
-			return m.fenceMethod(am, id, s.serveArgs()...), nil
+			return m.fenceMethod(am, id, append(s.serveArgs(), "--beside")...), nil
 		}
-		am.Argv = m.runArgs(s, s.serveArgs()...)
+		am.Argv = m.runArgs(s, append(s.serveArgs(), "--beside")...)
 		return am, nil
 	}
 	bin, err := m.lookPath(s.Harness)

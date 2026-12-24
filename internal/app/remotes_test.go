@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 )
@@ -168,6 +170,28 @@ func TestOneSessionPerSlot(t *testing.T) {
 	ends(t, last)
 	if len(a.sessions)+len(a.byHarness)+len(a.artifacts) != 0 {
 		t.Errorf("kept %v, %v", a.sessions, a.byHarness)
+	}
+}
+
+// Codex and opencode have one agent each, with the name of their account.
+func TestRemovedAgentWithTheNameOfItsCLI(t *testing.T) {
+	if _, ok := adapter.Get("fake"); !ok {
+		adapter.Register(fake.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}, "/nonexistent/fakecli"))
+	}
+	for method, stays := range map[string]bool{"remote": false, "update": false, "create": true, "install": true, "device": true} {
+		a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+		id, err := a.startTool(t.Context(), "fake", adapter.Method{ID: method, Argv: []string{"sleep", "60"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := a.sessions[id]
+		a.endRemoved(map[string]string{"fake": id}, nil)
+		if !stays {
+			ends(t, s)
+		} else if state, _ := s.State(); state != session.StateRunning {
+			t.Errorf("%s: %s", method, state)
+		}
+		s.Cancel()
 	}
 }
 

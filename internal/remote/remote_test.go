@@ -88,6 +88,15 @@ func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run, Stream: stream, Install: install}), f, home
 }
 
+func only(t *testing.T, m *Manager) Remote {
+	t.Helper()
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("List = %+v, %v", list, err)
+	}
+	return list[0]
+}
+
 func mkdir(t *testing.T, parts ...string) string {
 	t.Helper()
 	p := filepath.Join(parts...)
@@ -95,6 +104,29 @@ func mkdir(t *testing.T, parts ...string) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// What a page does with an agent that is gone must not happen to one whose
+// record cannot be read right now.
+func TestListSaysWhatItCannotRead(t *testing.T) {
+	m, _, home := newTest(t)
+	if list, err := m.List(t.Context()); err != nil || len(list) != 0 {
+		t.Fatalf("nothing yet: %v, %v", list, err)
+	}
+	if _, err := m.Add(t.Context(), Spec{Harness: "claude", Dir: mkdir(t, home, "shop")}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(m.unitDir(), unitName("claude-blog-123456"))
+	mkdir(t, broken+".d")
+	if list, err := m.List(t.Context()); err != nil || len(list) != 1 {
+		t.Fatalf("%v, %v", list, err)
+	}
+	if err := os.Symlink(broken, broken); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := m.List(t.Context()); err == nil {
+		t.Errorf("only %v", list)
+	}
 }
 
 func TestAddInstallsAMissingCLI(t *testing.T) {

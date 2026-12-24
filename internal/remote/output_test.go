@@ -107,6 +107,11 @@ func TestListLinksAndQuestion(t *testing.T) {
 	folder := "https://claude.ai/code?environment=env_2\n"
 	start := time.Now().Add(-time.Hour)
 	cuts := strings.Repeat(lost+back, 150)
+	f.fails = "--output=cat" // the journal does not answer in time
+	if r := list("active", "running", folder+cuts, start); r.Link != "" {
+		t.Errorf("without a journal: %+v", r)
+	}
+	f.fails = ""
 	if r := list("active", "running", folder+cuts, start); r.Link == "" || r.Offline {
 		t.Errorf("back from many cuts: %+v", r)
 	}
