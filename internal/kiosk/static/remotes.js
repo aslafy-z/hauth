@@ -122,6 +122,7 @@ function remoteStatus(r) {
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
   if (r.starting) return ["Starting…", "busy"];
+  if (r.offline) return ["Reconnecting…", "busy"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
   return ["Failing", "bad"];
 }
@@ -414,6 +415,7 @@ function renderRemoteSheet() {
       sheetBody.append(el("p", "hint", "After that date, your agents stop until you sign in again."),
         actionBtn("Sign in again", "primary wide", () => remoteSession(r, "login")));
     }
+    if (r.offline) sheetBody.append(el("p", "hint", "It lost its connection to Claude, and tries again by itself."));
     talk(r);
   } else if (r.state === "stopped") {
     sheetBody.append(actionBtn("Start", "primary wide", () => turn(r, "start")));

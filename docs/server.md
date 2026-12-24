@@ -179,7 +179,7 @@ hauth remote update <id>       # the latest Claude, then a restart if there was 
 hauth remote remove <id>       # the project folder stays; --force if its container or cluster is gone
 ```
 
-An agent whose server ends is started again after 90 seconds, and right after a sign-in. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
+An agent whose server ends is started again after 90 seconds, and right after a sign-in. One that loses its connection to Claude shows as "Reconnecting…", and comes back by itself. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
 
 An agent keeps the version of Claude it started with. "Update Claude" on the page of an agent, or `hauth remote update <id>`, installs the latest one, then restarts this agent if it ran an older one or could not run: do it when it has nothing to do. All agents that see only their project share one Claude, and those that see the whole server another; the others get it at their next start, and their page says so. In a cluster, run `claude update` in a terminal of the agent, then restart it.
 
@@ -196,6 +196,8 @@ systemctl --user disable --now hauth
 rm ~/.config/systemd/user/hauth.service
 rm -rf ~/.local/share/hauth ~/.local/state/hauth
 ```
+
+For [one container](#in-one-container), `docker rm -f hauth` and `docker volume rm hauth` are enough. The volume holds your projects too.
 
 `~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
 

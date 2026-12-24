@@ -44,6 +44,7 @@ type Config struct {
 type App struct {
 	cfg Config
 
+	beginning sync.Mutex // held while a session takes a slot
 	mu        sync.Mutex
 	sessions  map[string]*session.Session // by session id
 	byHarness map[string]string           // harness -> active session id
@@ -312,18 +313,6 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	}
 	adapter.RenewOthers(ctx, ad, m.Site)
 
-	a.mu.Lock()
-	if oldID, ok := a.byHarness[harness]; ok {
-		if old := a.sessions[oldID]; old != nil {
-			old.Cancel()
-		}
-		delete(a.sessions, oldID)
-		delete(a.byHarness, harness)
-	}
-	a.artifacts[harness] = &sessionArtifacts{}
-	a.mu.Unlock()
-
-	id := newSessionID()
 	// Adopt as soon as the detector sees success, not only at process
 	// exit: the user must never have to adopt a login that hauth itself ran.
 	var adoptOnce sync.Once
@@ -339,25 +328,13 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 		})
 	}
-	opts := session.Options{
-		Home:     a.cfg.Home,
-		StateDir: a.cfg.StateDir,
-		OnEvent: a.sessionEvents(harness, id, func() {
-			// Give the CLI a moment to finish writing credential files.
-			time.AfterFunc(2*time.Second, adopt)
-		}),
-	}
-	// The request context dies when the login POST returns; the session
-	// must outlive it.
-	s, err := session.Start(context.WithoutCancel(ctx), harness, m, opts)
+	id, s, err := a.begin(ctx, harness, m, func() {
+		// Give the CLI a moment to finish writing credential files.
+		time.AfterFunc(2*time.Second, adopt)
+	})
 	if err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	a.sessions[id] = s
-	a.byHarness[harness] = id
-	a.mu.Unlock()
-	a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(session.StateRunning)})
 
 	go func() {
 		<-s.Done()
@@ -376,6 +353,48 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
 	return id, nil
+}
+
+// begin runs a command in a slot (a harness name or a remote id), in place of
+// what runs there, unless that has to end by itself.
+func (a *App) begin(ctx context.Context, slot string, m adapter.Method, success func()) (string, *session.Session, error) {
+	// Of two at once, neither would see the other: one would run on, out of
+	// reach.
+	a.beginning.Lock()
+	defer a.beginning.Unlock()
+
+	a.mu.Lock()
+	oldID := a.byHarness[slot]
+	if old := a.sessions[oldID]; old != nil {
+		if state, _ := old.State(); state == session.StateRunning {
+			if why := map[string]string{"create": "this agent is still being prepared", "update": "Claude is being updated: try again in a minute"}[old.Method().ID]; why != "" {
+				a.mu.Unlock()
+				return "", nil, errors.New(why)
+			}
+		}
+		old.Cancel()
+	}
+	delete(a.sessions, oldID)
+	delete(a.byHarness, slot)
+	a.artifacts[slot] = &sessionArtifacts{}
+	a.mu.Unlock()
+
+	id := newSessionID()
+	// The request ends before the session.
+	s, err := session.Start(context.WithoutCancel(ctx), slot, m, session.Options{
+		Home:     a.cfg.Home,
+		StateDir: a.cfg.StateDir,
+		OnEvent:  a.sessionEvents(slot, id, success),
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	a.mu.Lock()
+	a.sessions[id] = s
+	a.byHarness[slot] = id
+	a.mu.Unlock()
+	a.publish(kiosk.Event{Type: "session_state", Harness: slot, SessionID: id, State: string(session.StateRunning)})
+	return id, s, nil
 }
 
 // sessionEvents records what a session surfaces under its slot (a harness
@@ -548,40 +567,12 @@ func (a *App) Install(ctx context.Context, harness string) (string, error) {
 	return a.startTool(ctx, harness, m, nil)
 }
 
-// startTool runs a helper command in a session slot (a harness name or a
-// remote id), replacing whatever ran there.
+// startTool runs a helper command in a slot.
 func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done func(session.State)) (string, error) {
-	a.mu.Lock()
-	if oldID, ok := a.byHarness[slot]; ok {
-		if old := a.sessions[oldID]; old != nil {
-			if state, _ := old.State(); state == session.StateRunning {
-				if why := map[string]string{"create": "this agent is still being prepared", "update": "Claude is being updated: try again in a minute"}[old.Method().ID]; why != "" {
-					a.mu.Unlock()
-					return "", errors.New(why)
-				}
-			}
-			old.Cancel()
-		}
-		delete(a.sessions, oldID)
-		delete(a.byHarness, slot)
-	}
-	a.artifacts[slot] = &sessionArtifacts{}
-	a.mu.Unlock()
-
-	id := newSessionID()
-	s, err := session.Start(context.WithoutCancel(ctx), slot, m, session.Options{
-		Home:     a.cfg.Home,
-		StateDir: a.cfg.StateDir,
-		OnEvent:  a.sessionEvents(slot, id, nil),
-	})
+	id, s, err := a.begin(ctx, slot, m, nil)
 	if err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	a.sessions[id] = s
-	a.byHarness[slot] = id
-	a.mu.Unlock()
-	a.publish(kiosk.Event{Type: "session_state", Harness: slot, SessionID: id, State: string(session.StateRunning)})
 
 	go func() {
 		<-s.Done()

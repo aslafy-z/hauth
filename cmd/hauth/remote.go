@@ -100,6 +100,8 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 					state, last = "needs your yes", "hauth remote connect "+r.ID
 				case r.State == remote.StateStopped:
 					last = "hauth remote start " + r.ID
+				case r.Offline:
+					state, last = "reconnecting", r.Link
 				case r.Link != "":
 					last = r.Link
 				}

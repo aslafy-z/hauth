@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -35,7 +36,14 @@ func (f *fakeSystemd) run(_ context.Context, name string, args ...string) (strin
 		return "", "interrupted", 1, nil
 	}
 	if name == "journalctl" && f.log != "" {
-		return f.log, "", 0, nil
+		lines := strings.SplitAfter(f.log, "\n")
+		for _, a := range args {
+			var n int
+			if _, err := fmt.Sscanf(a, "--lines=%d", &n); err == nil && len(lines) > n {
+				lines = lines[len(lines)-n:]
+			}
+		}
+		return strings.Join(lines, ""), "", 0, nil
 	}
 	if name == "journalctl" {
 		return "first\n\nlast line\n", "", 0, nil
