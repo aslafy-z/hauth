@@ -1,13 +1,82 @@
 package remote
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
 )
+
+// An agent can write the name that it is read from.
+var versionPattern = regexp.MustCompile(`^\d{1,6}(\.\d{1,6}){1,3}$`)
+
+// claudeVersion is the Claude that an agent gets at its next start, and since
+// when, or nothing where another installer than Claude's own put it there.
+func (m *Manager) claudeVersion(s Spec) (version string, since time.Time) {
+	home := m.cfg.Home
+	if s.apart() {
+		home = m.sandboxHome()
+	}
+	link := filepath.Join(home, ".local", "bin", "claude")
+	file, err := os.Readlink(link)
+	if err != nil || !versionPattern.MatchString(filepath.Base(file)) {
+		return "", time.Time{}
+	}
+	version = filepath.Base(file)
+	// The first agent installs Claude after its own start. That is no update:
+	// an update leaves the version before it in place.
+	others, _ := os.ReadDir(filepath.Join(home, ".local", "share", "claude", "versions"))
+	if info, err := os.Lstat(link); err == nil && len(others) > 1 {
+		since = info.ModTime().Truncate(time.Second) // as systemd tells time
+	}
+	return version, since
+}
+
+// Update returns Claude's own update, run where an agent finds its Claude. All
+// agents that see only their project share one.
+func (m *Manager) Update(id string) (adapter.Method, error) {
+	s, err := m.known(id)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	if s.Harness != "claude" {
+		return adapter.Method{}, fmt.Errorf("hauth cannot update %s", s.Harness)
+	}
+	am := adapter.Method{ID: "update", Title: "Update Claude", Timeout: 10 * time.Minute}
+	switch {
+	case s.Place == PlaceKubernetes:
+		return adapter.Method{}, errors.New("run `claude update` in a terminal of this agent, then restart it")
+	case s.Place == PlaceFence:
+		return m.fenceMethod(am, id, "claude", "update"), nil
+	case s.apart():
+		am.Argv = m.runArgs(s, "claude", "update")
+		return am, nil
+	}
+	bin, err := m.lookPath(s.Harness)
+	am.Argv = []string{bin, "update"}
+	return am, err
+}
+
+// CatchUp restarts an agent that runs an older Claude than the installed one.
+func (m *Manager) CatchUp(ctx context.Context, id string) error {
+	remotes, err := m.List(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range remotes {
+		if r.ID == id && r.Behind {
+			return m.restart(ctx, id, false)
+		}
+	}
+	return nil
+}
 
 // holdVersion keeps the file of the Claude that runs in place, until release.
 //

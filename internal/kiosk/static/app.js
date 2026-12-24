@@ -533,6 +533,7 @@ const TOOL_HINTS = {
   create: "Setting up your agent. The very first one takes a few minutes. You can close this page.",
   connect: "Follow what the terminal says, then close it.",
   shell: "This terminal is where the agent works. What you install here stays.",
+  update: "Updating Claude. It takes a minute.",
 };
 
 // over tells a session that ended with nothing left to read. A pairing code
@@ -661,7 +662,7 @@ function renderFlow(h, s) {
   }
 
   if (finished) {
-    const what = terminal ? "It stopped with an error." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
+    const what = terminal ? "It stopped with an error." : s.tool === "update" ? "Could not update." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
     if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
     else sheetBody.append(el("div", "outcome bad", s.error ? `${what.replace(/\.$/, "")}: ${s.error}` : state.termOpen ? what : `${what} Show details to see why.`));
     const done = el("div", "actions");

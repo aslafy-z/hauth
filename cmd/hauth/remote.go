@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -247,6 +248,13 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			return runMethod(ctx, am, err)
 		}),
 		login,
+		byID("update", "Update Claude, then restart this agent if it ran an older one", func(ctx context.Context, m *remote.Manager, id string) error {
+			am, err := m.Update(id)
+			if err := runMethod(ctx, am, err); err != nil {
+				return err
+			}
+			return m.CatchUp(ctx, id)
+		}),
 		byID("shell", "Open a terminal in a sandbox", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Shell(ctx, id)
 			return runMethod(ctx, am, err)
@@ -279,7 +287,10 @@ func runMethod(ctx context.Context, am adapter.Method, err error) error {
 	}
 	c := exec.CommandContext(ctx, am.Argv[0], am.Argv[1:]...)
 	c.Dir = am.Cwd
-	c.Env = os.Environ()
+	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(am.Unset, name)
+	})
 	for k, v := range am.Env {
 		c.Env = append(c.Env, k+"="+v)
 	}

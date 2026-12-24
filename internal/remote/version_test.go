@@ -7,6 +7,25 @@ import (
 	"time"
 )
 
+// The first agent of a server installs Claude after its own start.
+func TestFirstClaudeIsNoUpdate(t *testing.T) {
+	m, _, home := newTest(t)
+	in := filepath.Join(home, ".local/share/hauth/sandbox")
+	mkdir(t, in, ".local/bin")
+	versions := filepath.Join(in, ".local/share/claude/versions")
+	mkdir(t, versions, "2.1.1")
+	if err := os.Symlink(filepath.Join(versions, "2.1.1"), filepath.Join(in, ".local/bin/claude")); err != nil {
+		t.Fatal(err)
+	}
+	if v, since := m.claudeVersion(Spec{Harness: "claude", Place: PlaceContainer}); v != "2.1.1" || !since.IsZero() {
+		t.Errorf("%q since %v", v, since)
+	}
+	mkdir(t, versions, "2.1.0")
+	if _, since := m.claudeVersion(Spec{Harness: "claude", Place: PlaceContainer}); since.IsZero() {
+		t.Error("an update has no date")
+	}
+}
+
 func TestHoldVersion(t *testing.T) {
 	home := t.TempDir()
 	versions := filepath.Join(home, ".local/share/claude/versions")

@@ -75,6 +75,10 @@ type Remote struct {
 	// Why is the line of the log that says best why it does not run, for one
 	// that should.
 	Why string `json:"why,omitempty"`
+	// Version is the installed Claude, where its own installer keeps it, and
+	// Behind is set while the agent still runs an older one.
+	Version string `json:"version,omitempty"`
+	Behind  bool   `json:"behind,omitempty"`
 	// ChangedAt is when it was added or last changed; the page offers the
 	// settings of the latest one for the next.
 	ChangedAt time.Time `json:"changed_at,omitzero"`
@@ -209,6 +213,11 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		}
 		if r.State == StateStopped {
 			r.NeedsLogin = false // it asks for nothing until it is started
+		}
+		if r.Harness == "claude" && s.Place != PlaceKubernetes {
+			var since time.Time
+			r.Version, since = m.claudeVersion(s)
+			r.Behind = r.State == StateRunning && since.After(r.Since)
 		}
 		if r.State != StateRunning {
 			r.Log = m.Log(ctx, id, 6)
