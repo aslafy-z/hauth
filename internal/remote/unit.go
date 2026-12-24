@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -48,6 +50,13 @@ var (
 	idPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,80}$`)
 	slugPattern = regexp.MustCompile(`[^a-z0-9]+`)
 )
+
+// claudeRetry is how long to wait before Claude's server is started again: any
+// sooner and it finds its folder "already served".
+const claudeRetry = 90 * time.Second
+
+// claudeUnset would replace the claude.ai login that Remote Control needs.
+var claudeUnset = []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"}
 
 func (s Spec) perProject() bool { return s.Harness == "claude" }
 
@@ -129,9 +138,22 @@ func (m *Manager) command(s Spec) ([]string, error) {
 	if s.sandboxed() {
 		return []string{bin, "start", "--attach", containerName(s.ID())}, nil
 	}
+	argv, err := m.server(s)
+	if err == nil && s.Harness == "claude" {
+		argv = append([]string{m.cfg.Self, "remote", "quietly", "--"}, argv...)
+	}
+	return argv, err
+}
+
+// server returns the command of a remote that runs on the host itself.
+func (m *Manager) server(s Spec) ([]string, error) {
+	bin, err := m.program(s)
+	if err != nil {
+		return nil, err
+	}
 	switch s.Harness {
 	case "claude":
-		return append([]string{m.cfg.Self, "remote", "quietly", "--", bin}, claudeArgs(s)...), nil
+		return append([]string{bin}, claudeArgs(s)...), nil
 	case "codex":
 		return []string{m.cfg.Self, "remote", "hold-codex"}, nil
 	case "opencode":
@@ -174,14 +196,12 @@ func (m *Manager) render(s Spec) (string, error) {
 		args[i] = quoteArg(a)
 	}
 
-	restart := "15"
+	restart := strconv.Itoa(int(retryAfter.Seconds()))
 	extra := ""
 	switch s.Harness {
 	case "claude":
-		// A server restarted sooner finds its folder "already served".
-		restart = "90"
-		// Remote Control needs the claude.ai login; these override it.
-		extra = "UnsetEnvironment=CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN\n"
+		restart = strconv.Itoa(int(claudeRetry.Seconds()))
+		extra = "UnsetEnvironment=" + strings.Join(claudeUnset, " ") + "\n"
 		if s.sandboxed() {
 			// The stop signal does not reach the inside of a micro-VM.
 			grace := "25"

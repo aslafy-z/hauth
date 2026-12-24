@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,6 +162,29 @@ func BinaryFor(harness string) (string, bool) {
 		return "", false
 	}
 	return s.Binary, true
+}
+
+// shellLacksPath is set when UsePath had to add the directory that CLIs are
+// installed in.
+var shellLacksPath bool
+
+// UsePath puts the directories that CLIs are installed in on the PATH of this
+// process and its children: containers and services often leave them out.
+func UsePath(home string) error {
+	bin := filepath.Join(home, ".local", "bin")
+	path := filepath.SplitList(os.Getenv("PATH"))
+	if !slices.Contains(path, bin) {
+		path = append([]string{bin}, path...)
+		shellLacksPath = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(specs)) {
+		for _, rel := range specs[name].ExtraDirs {
+			if dir := filepath.Join(home, rel); !slices.Contains(path, dir) {
+				path = append(path, dir)
+			}
+		}
+	}
+	return os.Setenv("PATH", strings.Join(path, string(os.PathListSeparator)))
 }
 
 // Installed reports whether the harness's CLI is on PATH, recent enough for
@@ -400,7 +424,7 @@ func warnPath(logf func(string, ...any)) {
 	if err != nil {
 		return
 	}
-	if !slices.Contains(filepath.SplitList(os.Getenv("PATH")), dir) {
+	if shellLacksPath || !slices.Contains(filepath.SplitList(os.Getenv("PATH")), dir) {
 		logf("note: %s is not in PATH; add it to your shell profile", dir)
 	}
 }

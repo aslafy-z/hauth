@@ -1,0 +1,324 @@
+//go:build linux
+
+package remote
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+)
+
+// newContainer is a home on a machine without systemd, with a claude that is
+// a shell script.
+func newContainer(t *testing.T, script string) (*Manager, string) {
+	t.Helper()
+	m, f, home := newTest(t)
+	f.down = true
+	old := systemdDir
+	systemdDir = filepath.Join(home, "absent")
+	t.Cleanup(func() { systemdDir = old })
+	mask := syscall.Umask(0)
+	syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(mask) })
+	if err := os.WriteFile(filepath.Join(home, ".local", "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return m, home
+}
+
+// supervise runs m's agents until the returned function is called.
+func supervise(t *testing.T, m *Manager) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := m.Supervise(ctx, t.Logf)
+	stop = func() {
+		cancel()
+		<-done
+		m.own.Store(nil)
+	}
+	t.Cleanup(stop)
+	if !m.RunsAgents() {
+		t.Fatal("hauth does not run the agents")
+	}
+	return stop
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatal("never happened: " + what)
+}
+
+func only(t *testing.T, m *Manager) Remote {
+	t.Helper()
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("List = %+v, %v", list, err)
+	}
+	return list[0]
+}
+
+func alive(pidFile string) bool {
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		return false
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	return err == nil && !strings.Contains(string(stat), ") Z ")
+}
+
+func TestSupervisorRunsAgentsWithoutSystemd(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "would-replace-the-login")
+	m, home := newContainer(t, `echo "key=$ANTHROPIC_API_KEY args=$*"
+echo 'https://claude.ai/code?environment=env_1'
+setsid sh -c 'echo $$ > "$HOME_OF_TEST/left"; exec sleep 600' &
+echo $$ > "$HOME_OF_TEST/server"
+trap 'exit 0' TERM
+sleep 600 & wait
+`)
+	t.Setenv("HOME_OF_TEST", home)
+	ctx := context.Background()
+	if err := m.Available(ctx); !errors.Is(err, errNotServed) {
+		t.Fatalf("without hauth agent: %v", err)
+	}
+	stop := supervise(t, m)
+
+	if _, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop", Place: PlaceContainer}, io.Discard); !errors.Is(err, errNeedsSystemd) {
+		t.Errorf("a container inside this one: %v", err)
+	}
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, server := filepath.Join(home, "left"), filepath.Join(home, "server")
+	eventually(t, "the agent runs", func() bool { return alive(left) && alive(server) && only(t, m).Link != "" })
+	if r := only(t, m); r.State != StateRunning || r.Link != "https://claude.ai/code?environment=env_1" || r.Since.IsZero() {
+		t.Errorf("running agent = %+v", r)
+	}
+	if log := strings.Join(m.Log(ctx, id, 10), "\n"); !strings.Contains(log, "key= args=remote-control --name shop") {
+		t.Errorf("log = %q", log)
+	}
+
+	// A shell of the same machine goes through the hauth that runs the agents.
+	shell := New(m.cfg)
+	if err := shell.Systemd(ctx); !errors.Is(err, ErrNoSystemd) {
+		t.Errorf("Systemd = %v", err)
+	}
+	if r := only(t, shell); r.State != StateRunning || r.Link == "" {
+		t.Errorf("from a shell = %+v", r)
+	}
+	if err := shell.Stop(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if alive(server) || alive(left) {
+		t.Error("something survived the stop")
+	}
+	if r := only(t, m); r.State != StateStopped || !m.Stopped(ctx, id) || !shell.Stopped(ctx, id) {
+		t.Errorf("stopped agent = %+v", r)
+	}
+
+	// What its owner stopped stays so, and the others start with hauth.
+	stop()
+	stop = supervise(t, m)
+	if r := only(t, m); r.State != StateStopped {
+		t.Errorf("after a restart = %+v", r)
+	}
+	if err := m.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it starts again", func() bool { return alive(server) })
+	stop()
+	if alive(server) || alive(left) {
+		t.Error("an agent survived hauth")
+	}
+	supervise(t, m)
+	eventually(t, "it starts with hauth", func() bool { return alive(server) })
+	if err := m.Remove(ctx, id, false); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := m.List(ctx); err != nil || len(list) != 0 || alive(server) {
+		t.Errorf("after its removal: %+v, %v", list, err)
+	}
+}
+
+func TestSupervisorTriesAgain(t *testing.T) {
+	m, home := newContainer(t, `[ -e "$HOME_OF_TEST/ok" ] && exec sleep 600
+echo "no login"; exit 3
+`)
+	t.Setenv("HOME_OF_TEST", home)
+	ctx := context.Background()
+	supervise(t, m)
+	if _, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the failure shows", func() bool { return only(t, m).State == StateRetrying })
+	if r := only(t, m); strings.Join(r.Log, "|") != "no login" {
+		t.Errorf("log = %q", r.Log)
+	}
+	if err := os.WriteFile(filepath.Join(home, "ok"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Wake(ctx, func(Remote) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it runs at once", func() bool { return only(t, m).State == StateRunning })
+
+	// Its CLI disappears: the page says so.
+	if err := os.Remove(filepath.Join(home, ".local", "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if err := m.Restart(ctx, only(t, m).ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the missing CLI shows", func() bool {
+		return strings.Contains(strings.Join(only(t, m).Log, "|"), "claude is not installed")
+	})
+}
+
+func TestSupervisorEndsWhatAKilledOneLeft(t *testing.T) {
+	m, home := newContainer(t, "exec sleep 600\n")
+	ctx := context.Background()
+	stop := supervise(t, m)
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Stop(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	pid, err := syscall.ForkExec("/bin/sleep", []string{"sleep", "600"}, &syscall.ProcAttr{
+		Env: []string{ownerVar + "=" + home + ":" + id}, Sys: &syscall.SysProcAttr{Setsid: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervise(t, m)
+	var status syscall.WaitStatus
+	eventually(t, "the orphan ends", func() bool {
+		got, _ := syscall.Wait4(pid, &status, syscall.WNOHANG, nil)
+		return got == pid
+	})
+	if status.Signal() != syscall.SIGKILL {
+		t.Errorf("it ended by %v", status.Signal())
+	}
+}
+
+func TestOnlyOneHauthRunsTheAgents(t *testing.T) {
+	m, _ := newContainer(t, "exec sleep 600\n")
+	stop := supervise(t, m)
+	second := New(m.cfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := second.Supervise(ctx, t.Logf)
+	if second.RunsAgents() {
+		t.Error("two of them run the agents")
+	}
+	if err := second.Available(ctx); err != nil {
+		t.Errorf("the second one: %v", err)
+	}
+	stop()
+	eventually(t, "the second one takes over", second.RunsAgents)
+	cancel()
+	<-done
+}
+
+func TestPrintedKeepsTheEnd(t *testing.T) {
+	p := &printed{}
+	for i := range tailLines + 5 {
+		_, _ = io.WriteString(p, strconv.Itoa(i)+"\n")
+	}
+	if got := p.since(time.Time{}, 2); got != "2003\n2004\n" {
+		t.Errorf("last two = %q", got)
+	}
+	if len(p.lines) != tailLines || p.since(time.Now(), 5) != "" {
+		t.Errorf("%d lines kept", len(p.lines))
+	}
+}
+
+// Starting an agent that runs leaves alone the wait before its next try.
+func TestSupervisorStartWhileItRuns(t *testing.T) {
+	m, home := newContainer(t, `while [ ! -e "$HOME_OF_TEST/end" ]; do sleep 0.02; done
+echo bye
+`)
+	t.Setenv("HOME_OF_TEST", home)
+	ctx := context.Background()
+	supervise(t, m)
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it runs", func() bool { return only(t, m).State == StateRunning })
+	if err := m.Start(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "end"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it waits", func() bool { return only(t, m).State == StateRetrying })
+	time.Sleep(300 * time.Millisecond)
+	if got := m.own.Load().output(ctx, id, time.Time{}, 10); strings.Count(got, "bye") != 1 {
+		t.Errorf("it did not wait: %q", got)
+	}
+}
+
+type flakyListener struct {
+	net.Listener
+	failed bool
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if !l.failed {
+		l.failed = true
+		return nil, syscall.EMFILE
+	}
+	return l.Listener.Accept()
+}
+
+func TestSocketOutlivesAFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	over := make(chan struct{})
+	go func() {
+		(&supervisor{}).accept(context.Background(), &flakyListener{Listener: ln})
+		close(over)
+	}()
+	if !(client{path}).answers(context.Background()) {
+		t.Error("no answer after a failed accept")
+	}
+	_ = ln.Close()
+	<-over
+}
+
+// Remote Control refuses a login that comes from these variables.
+func TestConnectDropsOtherLogins(t *testing.T) {
+	m, _ := newContainer(t, "exec sleep 600\n")
+	supervise(t, m)
+	id, err := m.Add(context.Background(), Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, method := range map[string]func(string) (adapter.Method, error){"connect": m.Connect, "allow": m.Allow} {
+		if am, err := method(id); err != nil || !slices.Contains(am.Unset, "ANTHROPIC_API_KEY") {
+			t.Errorf("%s: %+v, %v", name, am.Unset, err)
+		}
+	}
+}

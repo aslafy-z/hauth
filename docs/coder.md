@@ -22,6 +22,20 @@ The `coder_script` and `coder_app` in [deploy/coder-template-hauth/main.tf](../d
 
 Wire `agent_id` to your `coder_agent` resource and make sure the hauth binary is present in the workspace image (the `ghcr.io/aslafy-z/hauth-hapi` image ships it at `/usr/local/bin/hauth`).
 
+## Agents in a workspace
+
+Agents run in a workspace too, started and kept up by `hauth agent` ([details](server.md#without-systemd)). The page only offers them at a host listed in `HAUTH_ALLOWED_ORIGINS`, since whoever opens it can run commands there: share the app with the workspace's owner only. The `coder-template-hauth` template lists the host of its app. In your own, for an app whose slug is `auth`:
+
+```sh
+# https://{{port}}--main--shop--you.coder.example.com, set by Coder
+if [ -n "${VSCODE_PROXY_URI:-}" ]; then
+  front="${VSCODE_PROXY_URI#*://*--}"
+  export HAUTH_ALLOWED_ORIGINS="auth--${front},auth--${front#*--}"
+fi
+```
+
+Coder leaves the agent's name out of the address when the workspace has only one, hence the two forms.
+
 ## Store wiring
 
 The store is a directory. Keep the default (`~/.local/share/hauth/store`) on a persistent home volume so credentials survive workspace restarts:

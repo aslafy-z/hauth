@@ -145,7 +145,10 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 	}
 	s.shim = shim
 
-	env := os.Environ()
+	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(m.Unset, name)
+	})
 	env = append(env, "HOME="+opts.Home)
 	for k, v := range opts.ExtraEnv {
 		env = append(env, k+"="+v)

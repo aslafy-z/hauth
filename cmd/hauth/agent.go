@@ -13,6 +13,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/app"
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
+	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 func newAgentCmd(f *rootFlags) *cobra.Command {
@@ -29,6 +30,10 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 		Short: "Restore credentials, watch for changes, serve the kiosk",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getpid() == 1 {
+				// A container has nobody else to collect orphaned processes.
+				return remote.RunAsInit(os.Args)
+			}
 			logf := log.New(os.Stderr, "", log.LstdFlags).Printf
 			e, err := setup(f, logf)
 			if err != nil {
@@ -54,12 +59,20 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				// already-present CLIs work while the rest download.
 				go installHarnesses(ctx, install, logf)
 			}
-			return a.RunAgent(ctx, kiosk.Options{
+			// Signals stay caught until the agents are stopped: a second one
+			// would leave them running with nobody to look after them.
+			work, end := context.WithCancel(ctx)
+			defer end()
+			agentsDone := remotes.Supervise(work, logf)
+			err = a.RunAgent(work, kiosk.Options{
 				Listen:         listen,
 				AllowedOrigins: splitOrigins(origins),
 				Owner:          owner,
 				LocalOnly:      local,
 			}, noUI)
+			end()
+			<-agentsDone
+			return err
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "kiosk listen address (loopback only)")

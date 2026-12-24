@@ -3,7 +3,6 @@ package remote
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"regexp"
 	"strings"
@@ -117,27 +116,21 @@ func claudeLink(out, name string) string {
 
 // link reads the address of an agent from its output since it started.
 func (m *Manager) link(ctx context.Context, r Remote) string {
-	args := []string{"--lines=200"}
-	// In a cluster, the agent prints before its unit counts as started.
-	if r.Place != PlaceKubernetes && !r.Since.IsZero() {
-		args = append(args, fmt.Sprintf("--since=@%d", r.Since.Unix()))
+	since := r.Since
+	if r.Place == PlaceKubernetes { // it prints before its unit counts as started
+		since = time.Time{}
 	}
-	return claudeLink(m.journal(ctx, r.ID, args...), r.Name)
+	return claudeLink(m.output(ctx, r.ID, since, 200), r.Name)
 }
 
-// journal returns what a server printed, as it printed it.
-func (m *Manager) journal(ctx context.Context, id string, args ...string) string {
+// output returns the last lines a server printed, as it printed them.
+func (m *Manager) output(ctx context.Context, id string, since time.Time, lines int) string {
 	if !idPattern.MatchString(id) {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	// These two fields select what the server printed, without the messages
-	// systemd and Podman log about it.
-	args = append([]string{"--user", "--quiet", "--no-pager", "--output=cat"}, args...)
-	out, _, code, err := m.cfg.Runner(ctx, "journalctl", append(args, "_SYSTEMD_USER_UNIT="+unitName(id), "_TRANSPORT=stdout")...)
-	if err != nil || code != 0 {
+	s, err := m.services(ctx)
+	if err != nil {
 		return ""
 	}
-	return out
+	return s.output(ctx, id, since, lines)
 }

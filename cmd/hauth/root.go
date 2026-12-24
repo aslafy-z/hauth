@@ -14,6 +14,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter/all"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
+	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 	filestore "github.com/aslafy-z/hauth/internal/store/file"
@@ -71,6 +72,9 @@ func setup(f *rootFlags, logf func(string, ...any)) (*env, error) {
 	home, err := homeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home: %w", err)
+	}
+	if err := installer.UsePath(home); err != nil {
+		return nil, fmt.Errorf("find the CLIs: %w", err)
 	}
 	e := &env{flags: f, user: f.user, instance: f.instance, home: home, stateDir: f.stateDir}
 	if e.user == "" {

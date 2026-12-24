@@ -128,7 +128,7 @@ func (s Spec) resolveKube() (Spec, error) {
 // kubectl, or without an image for the pods.
 func (m *Manager) Clusters(ctx context.Context) []string {
 	var s Spec
-	if publishedImage() == "" || s.FindKubectl(m.cfg.Home) != nil {
+	if m.RunsAgents() || publishedImage() == "" || s.FindKubectl(m.cfg.Home) != nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

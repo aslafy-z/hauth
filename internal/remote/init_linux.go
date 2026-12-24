@@ -7,7 +7,19 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+// RunAsInit runs this program again, below a parent that does what a
+// container's first process has to.
+func RunAsInit(argv []string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return runAsInit(self, argv, false)
+}
 
 func isTerminal(f *os.File) bool {
 	info, err := f.Stat()
@@ -21,8 +33,12 @@ func isTerminal(f *os.File) bool {
 func runAsInit(bin string, argv []string, quiet bool) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGHUP)
-	// A terminal sends these to the command itself.
-	signal.Ignore(syscall.SIGINT, syscall.SIGQUIT)
+	if _, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS); err == nil {
+		// A terminal sends these to the command itself.
+		signal.Ignore(syscall.SIGINT, syscall.SIGQUIT)
+	} else {
+		signal.Notify(stop, syscall.SIGINT)
+	}
 	files := []uintptr{0, 1, 2}
 	copied := make(chan struct{})
 	close(copied)

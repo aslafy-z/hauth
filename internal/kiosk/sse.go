@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -37,8 +38,16 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 
-	if !send(sseSnapshot{Type: "snapshot", Statuses: s.ctrl.Statuses(r.Context())}) {
+	statuses := s.ctrl.Statuses(r.Context())
+	if !send(sseSnapshot{Type: "snapshot", Statuses: statuses}) {
 		return
+	}
+	// Where the page shows no agents, neither do its events.
+	accountsOnly := s.refusal(r, true) != ""
+	ofAccounts := func(ev Event) bool {
+		_, agents := s.agentSessions.Load(ev.SessionID)
+		return !agents && ev.Type != "remotes_changed" &&
+			(ev.Harness == "" || slices.ContainsFunc(statuses, func(h HarnessView) bool { return h.Name == ev.Harness }))
 	}
 
 	events, cancel := s.ctrl.Subscribe()
@@ -59,6 +68,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case ev, ok := <-events:
 			if !ok {
 				return
+			}
+			if accountsOnly && !ofAccounts(ev) {
+				continue
 			}
 			if !send(ev) {
 				return

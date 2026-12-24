@@ -154,6 +154,7 @@ type Method struct {
 	Links   []string // domains its links may lead to; none means any
 	Argv    []string
 	Env     map[string]string // BROWSER shim, TERM, forced-remote hints
+	Unset   []string          // variables of hauth that the command must not see
 	Cwd     string
 	Detect  func() Detector // fresh detector per session; nil means URL-regex only
 	Input   InputKind
