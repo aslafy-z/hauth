@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -536,6 +537,53 @@ func TestInstalledSeesDamage(t *testing.T) {
 		if got := Installed("codex"); got != c.want && name != "crashes" {
 			t.Errorf("codex, %s: installed = %v", name, got)
 		}
+	}
+}
+
+// keeps stands for an official script: it leaves a version alone that it finds
+// in place.
+type keeps struct{ version, link string }
+
+func (keeps) describe() string { return "official script" }
+func (keeps) ready() bool      { return true }
+func (k keeps) run(context.Context, func(string, ...any)) error {
+	if _, err := os.Stat(k.version); err == nil {
+		return nil
+	}
+	_ = os.Remove(k.link)
+	return errors.Join(os.WriteFile(k.version, []byte("#!/bin/sh\necho 2.1.300\n"), 0o755), os.Symlink(k.version, k.link))
+}
+
+func TestInstallReplacesACutOne(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	k := keeps{filepath.Join(home, "2.1.300"), filepath.Join(home, ".local", "bin", "claude")}
+	if err := os.MkdirAll(filepath.Dir(k.link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := specs["claude"]
+	t.Cleanup(func() { specs["claude"] = old })
+	specs["claude"] = spec{Binary: "claude", Since: old.Since, Strategies: []strategy{k}}
+	for name, content := range map[string]string{"empty": "", "half": "\x7fELF\x02\x01\x01"} {
+		if err := errors.Join(k.run(t.Context(), nil), os.WriteFile(k.version, []byte(content), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		if err := InstallAll(t.Context(), home, []string{"claude"}, false, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+		if !Installed("claude") {
+			t.Errorf("%s: still there", name)
+		}
+	}
+	if err := os.WriteFile(k.version, []byte("#!/bin/sh\necho 2.1.299\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallAll(t.Context(), home, []string{"claude"}, true, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(k.version); !strings.Contains(string(got), "299") {
+		t.Error("removed one that works")
 	}
 }
 

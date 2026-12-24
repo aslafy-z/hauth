@@ -112,12 +112,14 @@ const capital = (t) => t[0].toUpperCase() + t.slice(1);
 // onlyPlace: hauth has one place to run agents in, so naming it says nothing.
 const onlyPlace = (r) => state.remotes.one_place && !isolated(r);
 
+const noCLI = (r) => `${NAMES[r.harness]} is missing or damaged`;
+
 // remoteStatus is the one word that matters, and how much it matters.
 function remoteStatus(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
-  if (s && s.state === "running" && s.tool === "update") return ["Updating Claude…", "busy"];
+  if (s && s.state === "running" && s.tool === "update") return ["Updating…", "busy"];
   if (r.state === "stopped") return ["Stopped", "off"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
@@ -245,7 +247,7 @@ function renderRemotes() {
     // broken agent says why.
     let about = r.harness === "claude" ? capital(`${isolated(r) || onlyPlace(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
     if (r.parent) about += `, started by ${parentName(r)}`;
-    if (status[1] === "bad" && r.why) about = r.why;
+    if (status[1] === "bad" && r.why) about = r.needs_cli ? noCLI(r) : r.why;
     remoteListEl.append(agentRow(r.id, nameOfAgent(r), about, status));
   }
   const none = !remoteListEl.childElementCount;
@@ -419,6 +421,9 @@ function renderRemoteSheet() {
     talk(r);
   } else if (r.state === "stopped") {
     sheetBody.append(actionBtn("Start", "primary wide", () => turn(r, "start")));
+  } else if (r.needs_cli) {
+    sheetBody.append(el("p", "hint", `${noCLI(r)} on this server.`),
+      actionBtn(`Install ${NAMES[r.harness]} again`, "primary wide", () => remoteSession(r, "update")));
   } else {
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
     sheetBody.append(el("p", "hint", "It starts again by itself."),
@@ -452,11 +457,11 @@ function renderRemoteSheet() {
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
-  if (r.version) {
+  if (r.version && !r.needs_cli) {
     menu.append(menuItem("Update Claude", r.state === "stopped" ? "For its next start" : r.behind ? "The new version is there: restarts this agent" : r.state === "running" ? "Restarts this agent if there is a newer one" : "Then tries this agent again", () => remoteSession(r, "update")));
   }
   if (r.state === "retrying" || r.state === "failed") {
-    if (r.harness === "claude" && !waiting) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
+    if (r.harness === "claude" && !waiting && !r.needs_cli) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
   } else if (r.state !== "stopped") {
     menu.append(menuItem("Restart", "Stops what it is doing", () => turn(r, "restart")));
   }

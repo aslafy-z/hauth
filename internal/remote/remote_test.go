@@ -81,7 +81,11 @@ func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 	f := &fakeSystemd{}
 	// Nothing may reach the podman of the machine that runs the tests.
 	stream := func(context.Context, io.Writer, string, string, ...string) error { return nil }
-	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run, Stream: stream}), f, home
+	// Nor may a vendor's installer: it works in the home of who runs them.
+	install := func(_ context.Context, harness string, _ func(string, ...any)) error {
+		return fmt.Errorf("a test tried to install %s", harness)
+	}
+	return New(Config{Home: home, Self: "/usr/local/bin/hauth", Runner: f.run, Stream: stream, Install: install}), f, home
 }
 
 func mkdir(t *testing.T, parts ...string) string {

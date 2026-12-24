@@ -2,13 +2,39 @@ package remote
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestClaudeIsGone(t *testing.T) {
+	m, home := newContainer(t, "")
+	supervise(t, m)
+	id, err := m.Add(t.Context(), Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	bin := filepath.Join(home, ".local", "bin", "claude")
+	for what, change := range map[string]func() error{
+		"cut short by a power cut": func() error { return os.WriteFile(bin, nil, 0o755) },
+		"missing":                  func() error { return os.RemoveAll(bin) },
+	} {
+		if err := errors.Join(change(), m.Restart(t.Context(), id)); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, what, func() bool { r := only(t, m); return r.NeedsCLI && strings.Contains(r.Why, "hauth install claude") })
+		if am, err := m.Update(id); err != nil || !slices.Equal(am.Argv[1:], []string{"install", "claude"}) {
+			t.Errorf("%s: an update runs %q, %v", what, am.Argv, err)
+		}
+	}
+}
 
 func TestUpdate(t *testing.T) {
 	m, home := newContainer(t, "")

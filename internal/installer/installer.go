@@ -294,6 +294,29 @@ func CutShort(path string) bool {
 	return slices.ContainsFunc(program.Progs, func(p *elf.Prog) bool { return p.Off+p.Filesz > uint64(info.Size()) })
 }
 
+// removeCutShort makes room for a whole CLI: an official script keeps the
+// version that it finds in place, without a look at its file.
+func (s spec) removeCutShort(logf func(string, ...any)) {
+	var dirs []string
+	if dir, err := binDir(); err == nil {
+		dirs = append(dirs, dir)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, rel := range s.ExtraDirs {
+			dirs = append(dirs, filepath.Join(home, rel))
+		}
+	}
+	for _, dir := range dirs {
+		file, err := filepath.EvalSymlinks(filepath.Join(dir, s.Binary))
+		if err != nil || !CutShort(file) {
+			continue
+		}
+		if err := os.Remove(file); err != nil {
+			logf("remove the damaged %s: %v", file, err)
+		}
+	}
+}
+
 // damaged reports whether a CLI failed in the way of one that is cut short.
 func damaged(err error) bool {
 	if errors.Is(err, syscall.ENOEXEC) {
@@ -346,6 +369,7 @@ func Install(ctx context.Context, harness string, logf func(string, ...any)) err
 	if !ok {
 		return fmt.Errorf("no installer for harness %q", harness)
 	}
+	s.removeCutShort(logf)
 	var lastErr error
 	tried := false
 	for _, st := range s.Strategies {
