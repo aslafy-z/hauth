@@ -149,6 +149,9 @@ var specs = map[string]spec{
 	},
 }
 
+// Names lists the CLIs that hauth can install.
+func Names() []string { return slices.Sorted(maps.Keys(specs)) }
+
 // Known reports whether the harness has an installer mapping.
 func Known(harness string) bool {
 	_, ok := specs[harness]

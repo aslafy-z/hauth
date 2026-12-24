@@ -19,6 +19,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/store"
 	filestore "github.com/aslafy-z/hauth/internal/store/file"
 	"github.com/aslafy-z/hauth/internal/syncer"
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 type rootFlags struct {
@@ -40,19 +41,37 @@ func newRootCmd() *cobra.Command {
 	f := &rootFlags{}
 	cmd := &cobra.Command{
 		Use:           "hauth",
-		Short:         "Sign in and remote control for AI coding CLIs on hosts without a browser",
+		Short:         "Run coding agents on this host and reach them from your phone",
+		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	pf := cmd.PersistentFlags()
-	pf.StringVar(&f.user, "user", envOr("HAUTH_USER", os.Getenv("USER")), "store identity of the human user")
-	pf.StringVar(&f.instance, "instance", os.Getenv("HAUTH_INSTANCE"), "identity of this workspace (default user@hostname)")
-	pf.StringVar(&f.storeKind, "store", envOr("HAUTH_STORE", "file"), "store backend: file or none")
-	pf.StringVar(&f.storePath, "store-path", os.Getenv("HAUTH_STORE_PATH"), "file store root (default ~/.local/share/hauth/store)")
-	pf.StringVar(&f.stateDir, "state-dir", os.Getenv("HAUTH_STATE_DIR"), "restored-state directory (default ~/.local/state/hauth)")
+	pf.StringVar(&f.user, "user", envOr("HAUTH_USER", os.Getenv("USER")), "whose sign-ins the store holds")
+	pf.StringVar(&f.instance, "instance", os.Getenv("HAUTH_INSTANCE"), "name of this host in the store (default user@hostname)")
+	pf.StringVar(&f.storeKind, "store", envOr("HAUTH_STORE", "file"), "where to keep a copy of the sign-ins: file or none")
+	pf.StringVar(&f.storePath, "store-path", os.Getenv("HAUTH_STORE_PATH"), "folder of that copy (default ~/.local/share/hauth/store)")
+	pf.StringVar(&f.stateDir, "state-dir", os.Getenv("HAUTH_STATE_DIR"), "folder where hauth notes what it restored (default ~/.local/state/hauth)")
 
-	cmd.AddCommand(newAgentCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f), newInstallCmd(f),
-		newSetupCmd(f), newDoctorCmd(f), newRemoteCmd(f), newAlertsCmd(f), newLinkCmd(f), newVersionCmd())
+	cmd.SetVersionTemplate("{{.Version}}\n")
+	cmd.SetUsageTemplate(strings.Replace(cmd.UsageTemplate(),
+		"Global Flags:\n{{.InheritedFlags.FlagUsages | trimTrailingWhitespaces}}",
+		"The flags of every command: hauth --help", 1))
+	for _, g := range []struct {
+		title string
+		cmds  []*cobra.Command
+	}{
+		{"This host:", []*cobra.Command{newSetupCmd(f), newLinkCmd(f), newDoctorCmd(f), newAgentCmd(f)}},
+		{"Agents:", []*cobra.Command{newRemoteCmd(f), newAlertsCmd(f)}},
+		{"CLIs and their sign-ins:", []*cobra.Command{newInstallCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f)}},
+	} {
+		cmd.AddGroup(&cobra.Group{ID: g.title, Title: g.title})
+		for _, c := range g.cmds {
+			c.GroupID = g.title
+			cmd.AddCommand(c)
+		}
+	}
+	cmd.AddCommand(newVersionCmd())
 	return cmd
 }
 

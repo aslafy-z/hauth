@@ -217,7 +217,7 @@ func (s *supervisor) mark(id string) string { return s.home + ":" + id }
 
 func (s *supervisor) do(_ context.Context, v verb, id string) error {
 	if !idPattern.MatchString(id) {
-		return fmt.Errorf("no remote named %q", id)
+		return fmt.Errorf("no agent has the id %q: `hauth remote list` shows them", id)
 	}
 	switch v {
 	case verbStart:

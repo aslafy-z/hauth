@@ -752,7 +752,7 @@ func (m *Manager) known(id string) (Spec, error) {
 	}
 	s, ok := specs[id]
 	if !ok {
-		return Spec{}, fmt.Errorf("no remote named %q", id)
+		return Spec{}, fmt.Errorf("no agent has the id %q: `hauth remote list` shows them", id)
 	}
 	return s, nil
 }

@@ -7,3 +7,8 @@ var (
 	Commit  = "none"
 	Date    = "unknown"
 )
+
+// String describes this build in one line.
+func String() string {
+	return "hauth " + Version + " (commit " + Commit + ", built " + Date + ")"
+}

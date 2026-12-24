@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -21,22 +22,24 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 		noStore bool
 	)
 	cmd := &cobra.Command{
-		Use:   "login <harness>",
-		Short: "Run a browser-free login flow from the terminal",
-		Long: "Runs the harness's login flow in a pty, printing detected URLs and\n" +
-			"one-time codes to stdout. Lines read from stdin are forwarded to the\n" +
-			"flow (paste codes or tokens there). On success the credentials are\n" +
-			"pushed to the store unless --no-store is set.",
-		Args: cobra.ExactArgs(1),
+		Use:   "login <cli>",
+		Short: "Sign in to a CLI from this terminal, without a browser here",
+		Long: "Prints the link to open on any device and the code to type there. Paste\n" +
+			"what the site gives back here. The sign-in is copied to the store, if\n" +
+			"there is one, unless --no-store is set.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := setup(f, nil)
 			if err != nil {
 				return err
 			}
+			if len(args) == 0 {
+				return fmt.Errorf("sign in to which CLI? One of %s", names())
+			}
 			harness := args[0]
 			ad, ok := adapter.Get(harness)
 			if !ok {
-				return fmt.Errorf("unknown harness %q (known: %s)", harness, knownHarnesses())
+				return fmt.Errorf("no CLI is named %q, only: %s", harness, names())
 			}
 			m, err := adapter.FindMethod(ad, host, method)
 			if err != nil {
@@ -45,21 +48,19 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 			return runTerminalLogin(cmd.Context(), e, harness, m, noStore, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().StringVar(&method, "method", "", "login method id (default: the harness's first method)")
+	cmd.Flags().StringVar(&method, "method", "", "way to sign in (default: the first of that CLI)")
 	cmd.Flags().StringVar(&host, "host", "", "GitHub Enterprise (gh) or GitLab Self-Managed (glab) server")
-	cmd.Flags().BoolVar(&noStore, "no-store", false, "do not push the result to the store")
+	cmd.Flags().BoolVar(&noStore, "no-store", false, "do not copy the sign-in to the store")
 	return cmd
 }
 
-func knownHarnesses() string {
-	names := ""
-	for i, ad := range adapter.All() {
-		if i > 0 {
-			names += ", "
-		}
-		names += ad.Name()
+// names lists the CLIs that hauth can sign in to.
+func names() string {
+	var list []string
+	for _, ad := range adapter.All() {
+		list = append(list, ad.Name())
 	}
-	return names
+	return strings.Join(list, ", ")
 }
 
 // lockedWriter serializes writes: session output and detection events reach

@@ -15,7 +15,7 @@ import (
 func newStoreCmd(f *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "store",
-		Short: "Inspect and manage store entries",
+		Short: "Manage the copy of your sign-ins, for workspaces that start empty",
 	}
 	cmd.AddCommand(
 		newStoreListCmd(f),
@@ -41,7 +41,7 @@ func storeEnv(f *rootFlags) (*env, error) {
 func newStoreListCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List stored harness bundles and leases",
+		Short: "List the sign-ins in the store and which host holds each",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
@@ -53,7 +53,7 @@ func newStoreListCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "HARNESS\tREV\tUPDATED\tBY\tLEASE")
+			fmt.Fprintln(w, "CLI\tREV\tUPDATED\tBY\tLEASE")
 			for _, en := range entries {
 				lease := ""
 				if en.Lease.Live(time.Now()) {
@@ -73,7 +73,7 @@ func newStoreListCmd(f *rootFlags) *cobra.Command {
 func newStoreRestoreCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "restore",
-		Short: "Restore stored credentials into this home directory",
+		Short: "Put the sign-ins of the store in this home directory",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
@@ -88,8 +88,8 @@ func newStoreRestoreCmd(f *rootFlags) *cobra.Command {
 func newStorePushCmd(f *rootFlags) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use:   "push [harness]",
-		Short: "Push local credentials to the store",
+		Use:   "push [cli]",
+		Short: "Copy the sign-ins of this host to the store",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
@@ -120,8 +120,8 @@ func newStorePushCmd(f *rootFlags) *cobra.Command {
 
 func newStoreAdoptCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "adopt <harness>",
-		Short: "Adopt externally created credential files into the store",
+		Use:   "adopt <cli>",
+		Short: "Copy a sign-in made without hauth to the store",
 		Long: "Pushes credential files that hauth did not create into the store and\n" +
 			"marks them as store-managed on this machine. Adoption is always an\n" +
 			"explicit action so a personal token never syncs unnoticed.",
@@ -142,8 +142,8 @@ func newStoreAdoptCmd(f *rootFlags) *cobra.Command {
 
 func newStoreDeleteCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
-		Use:   "delete <harness>",
-		Short: "Delete a harness's bundle and lease from the store",
+		Use:   "delete <cli>",
+		Short: "Delete a sign-in from the store",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
