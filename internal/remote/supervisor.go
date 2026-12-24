@@ -29,6 +29,8 @@ const (
 	ownerVar = "HAUTH_AGENT_OF"
 )
 
+var socketRetry = 15 * time.Second
+
 // supervisor runs the agents where there is no systemd, as systemd would run
 // their units: started with hauth, started again when they end, and taken down
 // with everything they left running. They last as long as hauth does.
@@ -406,7 +408,16 @@ func (m *Manager) supervise(ctx context.Context, logf func(string, ...any), star
 		}
 	}
 	if err := serve(ctx, m.socketPath(), s); err != nil {
-		logf("agents: `hauth remote` cannot reach them from a shell: %v", err)
+		logf("agents: `hauth remote` cannot reach them from a shell yet: %v", err)
+		go func() {
+			for err != nil && ctx.Err() == nil {
+				select {
+				case <-ctx.Done():
+				case <-time.After(socketRetry):
+					err = serve(ctx, m.socketPath(), s)
+				}
+			}
+		}()
 	}
 	m.own.Store(s)
 	close(started)
@@ -489,6 +500,15 @@ type reply struct {
 }
 
 func serve(ctx context.Context, path string, s *supervisor) error {
+	// The key of the last start is as good, and needs no room on the disk.
+	key, err := os.ReadFile(path + keyBeside)
+	if err != nil || len(key) < 20 {
+		key = []byte(rand.Text())
+		if err := common.WriteFile(path+keyBeside, key, 0o600); err != nil {
+			return err
+		}
+	}
+	s.key = string(key)
 	// The lock says that nobody listens there.
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -498,11 +518,6 @@ func serve(ctx context.Context, path string, s *supervisor) error {
 		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		_ = ln.Close()
-		return err
-	}
-	s.key = rand.Text()
-	if err := common.WriteFile(path+keyBeside, []byte(s.key), 0o600); err != nil {
 		_ = ln.Close()
 		return err
 	}

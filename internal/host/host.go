@@ -535,6 +535,9 @@ func (h *Host) disk() (Check, bool) {
 		return Check{}, false
 	}
 	detail := fmt.Sprintf("%.1f GB free", float64(n)/1e9)
+	if n < 100e6 {
+		return Check{Fail, "disk", "full: nothing can be saved, by hauth or by an agent", "free some space"}, true
+	}
 	if n < 5e9 {
 		return Check{Warn, "disk", detail + ": the sandboxes, their tools and your projects need more", "free some space: podman system df shows what the sandboxes take"}, true
 	}

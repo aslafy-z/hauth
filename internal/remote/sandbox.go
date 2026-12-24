@@ -596,6 +596,11 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
 		defer func() { _ = os.Remove(servingFile) }()
 	}
+	release, err := holdVersion(m.cfg.Home, bin, 5*time.Second)
+	if err != nil {
+		logf("an update of Claude can break this agent until it restarts: %v", err)
+	}
+	defer release()
 	return runAsInit(bin, append([]string{s.Harness}, claudeArgs(s)...), true)
 }
 

@@ -147,7 +147,7 @@ func TestDoctor(t *testing.T) {
 
 func TestDoctorDisk(t *testing.T) {
 	h, _ := newHost(t, &machine{}, 1000)
-	for free, want := range map[uint64]Level{1e9: Warn, 50e9: OK} {
+	for free, want := range map[uint64]Level{0: Fail, 1e9: Warn, 50e9: OK} {
 		h.cfg.FreeBytes = func(string) (uint64, error) { return free, nil }
 		if c, ok := h.disk(); !ok || c.Level != want {
 			t.Errorf("%d free: %+v", free, c)
