@@ -12,7 +12,7 @@ What hauth protects, what it deliberately does not, and where the trust boundari
 
 ### Who can reach the kiosk
 
-The kiosk binds `127.0.0.1` only and refuses configuration to a non-loopback address. It has no authentication of its own. The front door (Coder `coder_app` with `share = "owner"`, an SSH tunnel, Tailscale serve) is the authentication layer, and the deployment docs say so explicitly.
+The kiosk binds `127.0.0.1` unless told otherwise. There, it has no authentication of its own. The front door (Coder `coder_app` with `share = "owner"`, an SSH tunnel, Tailscale serve) is the authentication layer, and the deployment docs say so explicitly.
 
 With `--owner`, requests that come through `tailscale serve` must carry that login. Tailscale sets the header itself and replaces any sent by the client. It is only believed under a `.ts.net` name or an allowed host, since a page that reaches the port by another way could send any header. Tagged devices and Funnel visitors have none and are refused. Requests from the host's own Tailscale address are refused too, because Tailscale gives them the login of the host's owner and a sandbox on the host can reach that address. These checks have unit tests but were not exercised against a real Tailscale network.
 
@@ -20,9 +20,15 @@ Tailscale names the owner of the device a request leaves from, not the program. 
 
 Consequences:
 
-- Any process that can reach loopback can drive the kiosk, whatever user it runs as, and so run commands as the user hauth runs as. In a workspace pod this adds nothing: there is one user, whose files the process already has. **On a server it does**: another account, or a web service that was broken into, gets a shell as that user. Install hauth on a server where nobody else has an account and that runs nothing you would not trust with your agents' accounts.
+- Any process that can reach loopback can drive the kiosk, whatever user it runs as, and so run commands as the user hauth runs as. In a workspace pod this adds nothing: there is one user, whose files the process already has. **On a server it does**: another account, or a web service that was broken into, gets a shell as that user. Install hauth on a server where nobody else has an account and that runs nothing you would not trust with your agents' accounts. `hauth link --new` narrows this: the page then asks for an access key there too.
 - Browser requests are held to a same-origin policy: an `Origin` header must match the request's `Host`, port included, or be listed in `HAUTH_ALLOWED_ORIGINS` for fronts that serve the page from a different host. Other ports of localhost are refused because a tunnel may show there what an agent serves. The page cannot be framed by other sites, and every request that changes something must say it is JSON, which other sites and tools that follow an address from a repository (git-lfs) cannot.
 - DNS rebinding pairs a matching Origin and Host. `hauth setup` closes it: with an owner, only loopback, `.ts.net` and allowed hosts are served; without one, only loopback and allowed hosts are served (`HAUTH_LOCAL_ONLY`), and loopback does not count for what a proxy forwards, since a client can write any Host. `hauth agent` started without either, as in a Coder workspace, accepts any Host for logins, but starting an agent, listing projects or typing into an agent's terminal still takes a loopback or allowed one.
+
+Listening on any other address takes an access key: 130 random bits in `~/.local/share/hauth/page.key`, `0600`. On `127.0.0.1`, the page asks for the key as soon as that file exists, which is how to put it behind a proxy with https. The link that carries it has it after a `#`, which browsers do not send, so it is in no proxy's log. `hauth agent` logs the link when it makes the key, `hauth setup` and `hauth link` print it each time. A browser trades it for a cookie that lasts a year, and `hauth link --new` ends them all: at once for new requests, within 25 seconds for a page or terminal that is open.
+
+- Every request needs the cookie, those of the host itself included, except the health check and the page that asks for the key. Neither a loopback `Host` nor the headers of a proxy stand for it, and a site that rebinds its name to the kiosk's address has no cookie.
+- Without https, whoever can watch the network sees the cookie and can use it.
+- Cookies do not stop at a port: a page that an agent serves on another port of the same name receives it, if you open that page in the same browser. Open what agents serve under another name, or in a private window.
 
 ### Store contents
 
@@ -46,7 +52,7 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 
 **Without systemd**, as in a container or a cloud workspace, the host is the only place: what holds hauth is the wall, and its agents reach each other, their logins and hauth itself. `hauth agent` then takes commands on a socket in `~/.local/share/hauth` that only its own user can open, which adds nothing to what that user can already do. Give the container only what its agents may reach, and never the socket of the Docker daemon, which is root on the machine.
 
-**In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach, unless `containers.conf` gives containers the host's network.
+**In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach, unless `containers.conf` gives containers the host's network. A page that listens on other addresses is within reach, behind its key.
 
 - The project folder is writable. Whatever a person later runs from it on the host (`npm install`, git hooks, an editor's tasks) runs with their rights. hauth itself never runs git in a folder that a sandbox holds: it clones next to it and moves the result into place.
 - The shared home means shared logins: one compromised sandbox can use, or replace, the Claude, GitHub and GitLab logins of all of them, and plant files that the others run. Sign the sandboxes in to GitHub and GitLab with an account or token limited to what they need. The CLIs that sign in come from that home too: hauth only shows their links when they lead to the site being signed in to, but the one-time code next to it is the CLI's word. Refuse a sign-in page that asks for more than you expect.

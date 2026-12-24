@@ -13,7 +13,7 @@ let startingTimer;
 
 async function refreshRemotes() {
   try {
-    const res = await fetch("/api/remotes");
+    const res = letIn(await fetch("/api/remotes"));
     if (!res.ok) return;
     state.remotes = await res.json();
   } catch { return; }
@@ -313,7 +313,7 @@ async function openAlerts(focusOrigin) {
   sheetBody.textContent = "";
   let now = "";
   try {
-    const res = await fetch("/api/alerts");
+    const res = letIn(await fetch("/api/alerts"));
     if (res.ok) now = (await res.json()).address;
   } catch { /* the form still works */ }
   if (sheetName.textContent !== "Alerts on your phone") return;
@@ -666,7 +666,7 @@ function projectPicker(picked, onChange) {
     if (first && search.value.trim()) first.click();
   });
   draw();
-  const read = (address) => fetch(address).then((res) => {
+  const read = (address) => fetch(address).then(letIn).then((res) => {
     if (!res.ok) throw new Error(res.statusText);
     return res.json();
   });
@@ -911,6 +911,10 @@ function renderOtherForm(harness) {
   sheetBody.append(form);
 }
 
+// The link with the access key, opened again: keep the key off the screen.
+if (location.hash) history.replaceState(null, "", location.pathname);
+// Pasted while the page is open, after `hauth link --new` for example.
+addEventListener("hashchange", () => location.reload());
 loadCachedStatuses();
 refreshStatus();
 refreshRemotes();

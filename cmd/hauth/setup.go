@@ -27,8 +27,8 @@ func newHost(home string) (*host.Host, error) {
 
 func newSetupCmd(f *rootFlags) *cobra.Command {
 	var (
-		owner, user string
-		podman      bool
+		owner, user, listen string
+		podman              bool
 	)
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -49,9 +49,9 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			if user != "" {
-				return h.Provision(cmd.Context(), user, owner, podman, cmd.OutOrStdout())
+				return h.Provision(cmd.Context(), user, owner, listen, podman, cmd.OutOrStdout())
 			}
-			notes, err := h.Setup(cmd.Context(), owner)
+			notes, err := h.Setup(cmd.Context(), owner, listen)
 			if err != nil {
 				return err
 			}
@@ -62,6 +62,7 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk, e.g. you@example.com")
+	cmd.Flags().StringVar(&listen, "listen", "", "address and port of the page, e.g. 0.0.0.0:43117 to open it from your network with an access key")
 	cmd.Flags().StringVar(&user, "as", "", "as root: create this user if needed and set hauth up for it")
 	cmd.Flags().BoolVar(&podman, "podman", false, "with --as: also install Podman, for sandboxes")
 	return cmd

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,8 +78,8 @@ func (h *Host) unitPath() string {
 }
 
 // Setup installs and starts the kiosk service and returns what to tell the
-// user. It never opens the host to the network: that step stays theirs.
-func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
+// user. It only opens the page to the network, with a key, when listen says so.
+func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error) {
 	if h.cfg.UID == 0 {
 		return nil, errors.New("run this as the user the agents will run as, or let root prepare one: hauth setup --as agent")
 	}
@@ -89,13 +91,34 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 	} else if err != nil {
 		return nil, fmt.Errorf("%w\nthere is nothing to set up: have `hauth agent` started with the container or the session", err)
 	}
-	if owner == "" {
-		owner = h.owner() // running setup again keeps the owner
+	owner, listen, open, err := h.access(owner, listen)
+	if err != nil {
+		return nil, err
+	}
+	key := ""
+	if open {
+		key, _, err = kiosk.EnsureKey(kiosk.KeyFile(h.cfg.Home))
+	} else if owner == "" {
+		// A key made before still counts: a proxy may show the page.
+		if key, err = kiosk.ReadKey(kiosk.KeyFile(h.cfg.Home)); errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("access key of the page: %w", err)
+	}
+	env := []string{"HAUTH_LISTEN=" + listen}
+	switch {
+	case open:
+	case owner != "":
+		env = append(env, "HAUTH_OWNER="+owner)
+	default:
+		env = append(env, "HAUTH_LOCAL_ONLY=true")
 	}
 	if err := os.MkdirAll(filepath.Dir(h.unitPath()), 0o755); err != nil {
 		return nil, err
 	}
-	if err := common.WriteFile(h.unitPath(), []byte(remote.AgentUnit(h.cfg.Home, h.cfg.Self, owner)), 0o644); err != nil {
+	if err := common.WriteFile(h.unitPath(), []byte(remote.AgentUnit(h.cfg.Home, h.cfg.Self, env...)), 0o644); err != nil {
 		return nil, err
 	}
 	if err := h.cfg.Remotes.Refresh(ctx); err != nil {
@@ -106,7 +129,7 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 			return nil, err
 		}
 	}
-	notes := []string{"ok    the kiosk runs on http://" + kiosk.DefaultListen + " and starts with this service: " + agentUnit}
+	notes := []string{"ok    the kiosk runs on http://" + listen + " and starts with this service: " + agentUnit}
 	if !h.lingering(ctx) {
 		_, _ = h.run(ctx, "loginctl", "enable-linger")
 	}
@@ -115,14 +138,25 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 	} else {
 		notes = append(notes, "todo  let it start at boot: sudo loginctl enable-linger "+h.user())
 	}
-	port := kiosk.DefaultListen[strings.LastIndex(kiosk.DefaultListen, ":")+1:]
+	if open {
+		if ip := h.public(ctx, listen); ip != "" {
+			notes = append(notes, "warn  "+ip+" is a public address: "+publicPage)
+		}
+		return append(notes, "todo  open it from another device: "+kiosk.Link(listen, h.Address(ctx), key), "next  hauth doctor"), nil
+	}
+	port := listen[strings.LastIndex(listen, ":")+1:]
 	if _, err := exec.LookPath("tailscale"); err == nil && owner != "" {
 		notes = append(notes, "todo  open it to your own devices: sudo tailscale serve --bg "+port)
 	} else {
 		if owner == "" {
 			notes = append(notes, "note  to reach it through Tailscale, first run: hauth setup --owner <your Tailscale login>")
 		}
-		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:127.0.0.1:%s <this host>, then http://localhost:%s", port, port, port))
+		page := "http://localhost:" + port
+		if key != "" {
+			page = kiosk.Link("localhost:"+port, "", key)
+			notes = append(notes, "note  it still asks for its access key; to do without, delete "+kiosk.KeyFile(h.cfg.Home))
+		}
+		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:127.0.0.1:%s <this host>, then %s", port, port, page))
 	}
 	return append(notes, "next  hauth doctor"), nil
 }
@@ -139,13 +173,98 @@ func (h *Host) lingering(ctx context.Context) bool {
 	return err == nil && out == "Linger=yes"
 }
 
-func (h *Host) owner() string {
+// access settles who may open the page. What is not given stays as it was, but
+// an owner and an address other devices reach replace each other: the page
+// checks a Tailscale login or a key.
+func (h *Host) access(owner, listen string) (string, string, bool, error) {
+	saved := h.Listen()
+	if listen == "" {
+		listen = saved
+		if local, err := kiosk.IsLoopback(saved); owner != "" && (err != nil || !local) {
+			listen = kiosk.DefaultListen
+		}
+	} else if strings.ContainsAny(listen, " \t\r\n\"\\") {
+		return "", "", false, fmt.Errorf("%q is not an address and port", listen)
+	}
+	local, err := kiosk.IsLoopback(listen)
+	if _, port, splitErr := net.SplitHostPort(listen); err == nil && splitErr == nil {
+		if n, portErr := strconv.ParseUint(port, 10, 16); portErr != nil || n == 0 {
+			err = fmt.Errorf("%q is not a port", port)
+		}
+	}
+	switch {
+	case err != nil:
+		return "", "", false, err
+	case !local && owner != "":
+		return "", "", false, errors.New("--owner is for a page that `tailscale serve` shows, --listen for one that takes a key: give one of them")
+	case !local:
+		return "", listen, true, nil
+	case owner == "":
+		owner = h.Owner()
+	}
+	return owner, listen, false, nil
+}
+
+// Listen is the address the service listens at.
+func (h *Host) Listen() string {
+	if v := h.setting("HAUTH_LISTEN"); v != "" {
+		return v
+	}
+	return kiosk.DefaultListen
+}
+
+// Address is what other devices call this host. In a container only its
+// owner knows.
+func (h *Host) Address(ctx context.Context) string {
+	if h.cfg.Remotes.Systemd(ctx) != nil {
+		return "localhost"
+	}
+	// Nothing is sent: this only picks the address of the way out.
+	conn, err := net.Dial("udp", "192.0.2.1:9")
+	if err != nil {
+		return "localhost"
+	}
+	defer func() { _ = conn.Close() }()
+	host, _, err := net.SplitHostPort(conn.LocalAddr().String())
+	if err != nil {
+		return "localhost"
+	}
+	return host
+}
+
+const publicPage = "anyone can reach the page there, and it is plain http. Prefer 127.0.0.1 with SSH, Tailscale or a proxy that has https"
+
+// public returns the public address that a page can be reached at, if there is
+// one that this host knows about.
+func (h *Host) public(ctx context.Context, listen string) string {
+	host, _, _ := net.SplitHostPort(listen)
+	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
+		host = h.Address(ctx)
+	}
+	if !isPublic(host) {
+		return ""
+	}
+	return host
+}
+
+func isPublic(host string) bool {
+	ip := net.ParseIP(host)
+	// Tailscale and carriers use the range shared behind a NAT.
+	_, shared, _ := net.ParseCIDR("100.64.0.0/10")
+	return ip != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && !shared.Contains(ip)
+}
+
+// Owner is the Tailscale login that the service lets in, if any.
+func (h *Host) Owner() string { return h.setting("HAUTH_OWNER") }
+
+// setting reads a variable of the service that Setup wrote.
+func (h *Host) setting(name string) string {
 	data, err := os.ReadFile(h.unitPath())
 	if err != nil {
 		return ""
 	}
 	for line := range strings.Lines(string(data)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), `Environment="HAUTH_OWNER=`); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), `Environment="`+name+"="); ok {
 			return strings.ReplaceAll(strings.TrimSuffix(v, `"`), "%%", "%")
 		}
 	}
@@ -200,16 +319,26 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
 			add(Fail, "kiosk", "not running", "hauth setup")
 		} else {
-			add(OK, "kiosk", "running on "+kiosk.DefaultListen, "")
+			add(OK, "kiosk", "running on "+h.Listen(), "")
 		}
 	}
-	if o := h.owner(); o != "" {
+	keyed := false
+	if _, err := os.Stat(kiosk.KeyFile(h.cfg.Home)); err == nil && h.Owner() == "" {
+		keyed = true
+		add(OK, "access", "with a key: `hauth link` prints the link", "")
+	}
+	if local, err := kiosk.IsLoopback(h.Listen()); err == nil && !local && !alone {
+		if ip := h.public(ctx, h.Listen()); ip != "" {
+			add(Warn, "access", ip+" is a public address: "+publicPage, "hauth setup --listen "+kiosk.DefaultListen)
+		}
+	}
+	if o := h.Owner(); o != "" {
 		add(OK, "access", "through Tailscale, only "+o, "")
 		if h.actsAsUser(ctx) {
 			add(Warn, "tailscale", "this server is on your tailnet as you: its agents could open the hauth page of your other servers",
 				"give this server a tag: https://tailscale.com/kb/1068/tags")
 		}
-	} else if _, err := exec.LookPath("tailscale"); err == nil {
+	} else if _, err := exec.LookPath("tailscale"); err == nil && !keyed && !alone {
 		add(Warn, "access", "no owner set: the page refuses what comes through `tailscale serve`", "hauth setup --owner <your Tailscale login>")
 	}
 	if c, ok := h.memory(); ok {

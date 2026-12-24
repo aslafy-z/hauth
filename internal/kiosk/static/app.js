@@ -47,12 +47,18 @@ const state = {
 
 /* ---------- api ---------- */
 
+// The access key changed: the page to open asks for the new one.
+function letIn(res) {
+  if (res.status === 401) location.reload();
+  return res;
+}
+
 async function api(path, body) {
-  const res = await fetch(path, {
+  const res = letIn(await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body ? JSON.stringify(body) : null,
-  });
+  }));
   if (!res.ok) {
     let msg = res.statusText;
     try { msg = (await res.json()).error || msg; } catch { /* not json */ }
@@ -69,7 +75,7 @@ function refreshSoon() {
 
 async function refreshStatus() {
   try {
-    const res = await fetch("/api/status");
+    const res = letIn(await fetch("/api/status"));
     liveStatuses(await res.json());
   } catch { /* stream reconnect will retry */ }
 }
@@ -868,7 +874,11 @@ function session(ev) {
 function connect() {
   const es = new EventSource("/events");
   es.onopen = () => { connEl.className = "conn"; connEl.textContent = ""; };
-  es.onerror = () => { connEl.className = "conn lost"; connEl.textContent = "Offline, reconnecting…"; };
+  es.onerror = async () => {
+    connEl.className = "conn lost";
+    connEl.textContent = "Offline, reconnecting…";
+    try { letIn(await fetch("/api/status")); } catch { /* offline */ }
+  };
   es.onmessage = (e) => {
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
