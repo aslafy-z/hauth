@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
 func TestKnownAndBinaryFor(t *testing.T) {
@@ -434,7 +436,7 @@ func TestInstallAllJoinsErrors(t *testing.T) {
 	logf := func(format string, args ...any) {
 		lines = append(lines, fmt.Sprintf(format, args...))
 	}
-	err := InstallAll(context.Background(), []string{"nope", "agy"}, logf)
+	err := InstallAll(context.Background(), t.TempDir(), []string{"nope", "agy"}, false, logf)
 	if err == nil {
 		t.Fatal("want joined error")
 	}
@@ -442,6 +444,29 @@ func TestInstallAllJoinsErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %v does not mention %s", err, want)
 		}
+	}
+}
+
+func TestInstallAllWaitsForAnotherInstall(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", dir)
+	unlock, err := common.LockFile(t.Context(), home, Lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- InstallAll(t.Context(), home, []string{"agy"}, false, t.Logf) }()
+	select {
+	case err := <-done:
+		t.Fatalf("it did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\necho 9.9.9\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Errorf("it installed what the other one just did: %v", err)
 	}
 }
 

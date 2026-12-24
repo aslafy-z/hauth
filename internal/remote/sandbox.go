@@ -510,6 +510,9 @@ func (m *Manager) EndTools(ctx context.Context) error {
 }
 
 func (m *Manager) removeContainer(ctx context.Context, id string) error {
+	if _, err := exec.LookPath("podman"); err != nil && errors.Is(m.Systemd(ctx), ErrNoSystemd) {
+		return nil // this home came from a server, the container did not
+	}
 	return m.removeContainers(ctx, "10", containerName(id))
 }
 
@@ -542,7 +545,7 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 	// installers do not expect company.
 	wait, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	unlock, err := m.lockFile(wait, installLock)
+	unlock, err := m.lockFile(wait, installer.Lock)
 	if err != nil {
 		return "", err
 	}
@@ -554,8 +557,6 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 	}
 	return m.lookPath(name)
 }
-
-const installLock = "install.lock"
 
 // Serve is what a container runs: clone the repository if there is none yet,
 // trust the folder, and run the vendor's server until it ends.

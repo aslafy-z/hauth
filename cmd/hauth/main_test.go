@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -109,5 +112,16 @@ func TestWritable(t *testing.T) {
 	}
 	if err := writable(home); err == nil || !strings.Contains(err.Error(), "chown") {
 		t.Errorf("somebody else's folder: %v", err)
+	}
+}
+
+func TestStopSignals(t *testing.T) {
+	if !slices.Contains(stopSignals(), os.Signal(syscall.SIGHUP)) {
+		t.Error("a terminal that closes leaves the agents alone")
+	}
+	signal.Ignore(syscall.SIGHUP)
+	defer signal.Reset(syscall.SIGHUP)
+	if slices.Contains(stopSignals(), os.Signal(syscall.SIGHUP)) {
+		t.Error("nohup has no effect")
 	}
 }

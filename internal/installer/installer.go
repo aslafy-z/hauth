@@ -22,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
 // strategy is one way to install a harness CLI. Strategies are tried in
@@ -370,22 +372,39 @@ func Install(ctx context.Context, harness string, logf func(string, ...any)) err
 	return fmt.Errorf("install %s: %w", harness, lastErr)
 }
 
+// Lock is the file that an install holds, see common.LockFile: the vendors'
+// scripts do not expect company.
+const Lock = "install.lock"
+
 // InstallAll installs the given harnesses sequentially, streaming progress
-// through logf. A failing harness does not stop the others; the joined
+// through logf. Unless force is set, it skips one that somebody else installed
+// while it waited. A failing harness does not stop the others; the joined
 // error is returned at the end.
-func InstallAll(ctx context.Context, harnesses []string, logf func(format string, args ...any)) error {
+func InstallAll(ctx context.Context, home string, harnesses []string, force bool, logf func(format string, args ...any)) error {
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
 	var errs []error
 	for _, h := range harnesses {
-		if err := Install(ctx, h, logf); err != nil {
+		if err := installAlone(ctx, home, h, force, logf); err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		logf("install %s: done", h)
 	}
 	return errors.Join(errs...)
+}
+
+func installAlone(ctx context.Context, home, harness string, force bool, logf func(format string, args ...any)) error {
+	unlock, err := common.LockFile(ctx, home, Lock)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !force && Installed(harness) {
+		return nil
+	}
+	return Install(ctx, harness, logf)
 }
 
 func verify(ctx context.Context, binary string, logf func(string, ...any)) {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -321,4 +322,65 @@ func TestConnectDropsOtherLogins(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, am.Unset, err)
 		}
 	}
+}
+
+// A home that comes from a server can hold agents that ran in containers.
+func TestSupervisorLetsGoOfAContainerFromAServer(t *testing.T) {
+	m, home := newContainer(t, "sleep 600")
+	bin := filepath.Join(home, ".local", "bin")
+	t.Setenv("PATH", bin+":"+noPodman(t))
+	m.cfg.Stream = nil                     // that PATH keeps it away from a real Podman
+	podman := filepath.Join(bin, "podman") // the server has it
+	if err := os.WriteFile(podman, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	spec, err := m.Resolve(Spec{Harness: "claude", Dir: "shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Place = PlaceContainer
+	unit, err := m.render(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(podman); err != nil {
+		t.Fatal(err)
+	}
+	record, wanted := filepath.Join(m.unitDir(), unitName(spec.ID())), m.wantsPath(spec.ID())
+	write := func() {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(wanted), 0o755), os.WriteFile(record, []byte(unit), 0o644), os.Symlink(record, wanted)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	supervise(t, m)
+	if err := m.Remove(ctx, spec.ID(), false); err != nil {
+		t.Errorf("remove: %v", err)
+	}
+	if _, err := os.Stat(record); !os.IsNotExist(err) {
+		t.Errorf("its record is still there: %v", err)
+	}
+	write()
+	if _, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop", Place: PlaceHost}, io.Discard); err != nil {
+		t.Errorf("run it here instead: %v", err)
+	}
+	eventually(t, "it runs here", func() bool { r := only(t, m); return r.Place == PlaceHost && r.State == StateRunning })
+}
+
+// noPodman is a PATH with what the agents of these tests use, and no Podman.
+func noPodman(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"sh", "sleep", "git"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Skip(err)
+		}
+		if err := os.Symlink(path, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }

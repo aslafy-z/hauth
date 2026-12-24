@@ -80,12 +80,12 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 					logf("the page asks for its access key: `hauth link` prints the link that opens it")
 				}
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := signal.NotifyContext(cmd.Context(), stopSignals()...)
 			defer stop()
 			if install != "" {
 				// Installation must not delay the kiosk: logins for
 				// already-present CLIs work while the rest download.
-				go installHarnesses(ctx, install, logf)
+				go installHarnesses(ctx, e.home, install, logf)
 			}
 			// Signals stay caught until the agents are stopped: a second one
 			// would leave them running with nobody to look after them.
@@ -113,6 +113,17 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	return cmd
 }
 
+// stopSignals are those that stop hauth after its agents. Without systemd, the
+// ones it does not catch would leave them running alone: a terminal that
+// closes, or a log that nobody reads any more.
+func stopSignals() []os.Signal {
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE) // only fails the write
+	if signal.Ignored(syscall.SIGHUP) {
+		return []os.Signal{os.Interrupt, syscall.SIGTERM} // started with nohup
+	}
+	return []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+}
+
 // writable refuses a home directory that hauth cannot keep its data in, such as
 // a folder mounted in a container that belongs to somebody else. Other failures
 // can pass, a full disk for example.
@@ -136,7 +147,7 @@ func writable(home string) error {
 
 // installHarnesses resolves the --install flag value and installs the
 // missing CLIs in the background.
-func installHarnesses(ctx context.Context, spec string, logf func(string, ...any)) {
+func installHarnesses(ctx context.Context, home, spec string, logf func(string, ...any)) {
 	var names []string
 	if spec == "all" {
 		for _, ad := range adapter.All() {
@@ -161,7 +172,7 @@ func installHarnesses(ctx context.Context, spec string, logf func(string, ...any
 		logf("install: nothing to do")
 		return
 	}
-	if err := installer.InstallAll(ctx, names, logf); err != nil {
+	if err := installer.InstallAll(ctx, home, names, false, logf); err != nil {
 		logf("install: %v", err)
 	}
 }
