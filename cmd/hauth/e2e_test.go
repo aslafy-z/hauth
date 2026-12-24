@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/store/file"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 // TestLoginPushRestoreE2E drives the full product path with the fake
@@ -101,5 +106,119 @@ func TestLoginPushRestoreE2E(t *testing.T) {
 	}
 	if !strings.Contains(out, "fake") || !strings.Contains(out, "store") {
 		t.Errorf("status does not show fake as store-managed:\n%s", out)
+	}
+}
+
+// glab writes back at the end of a sign-in the other logins as it read them:
+// those that another workspace renewed meanwhile stay renewed.
+func TestLoginStoresTheNewOneOnly(t *testing.T) {
+	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	config := func(home string) string { return filepath.Join(home, ".config", "glab-cli", "config.yml") }
+	write := func(home, token string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(config(home)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config(home), []byte("hosts:\n    gitlab.com:\n        token: "+token+"\n        user: me\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storeRoot, here, other, bin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "glab"), []byte(`#!/bin/sh
+[ "$2" = login ] || exit 0
+old=$(cat "$HOME/.config/glab-cli/config.yml")
+echo started >"$HOME/started"
+while [ ! -e "$HOME/go-on" ]; do sleep 0.05; done
+printf '%s\n    git.example.com:\n        token: new\n        user: me\n' "$old" >"$HOME/.config/glab-cli/config.yml"
+echo "Logged in as me"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", here)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(here, ".local", "state"))
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	run := func(args ...string) (string, error) { return runIn(storeRoot, args...) }
+	write(here, "old")
+	if out, err := run("store", "adopt", "glab"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if out, err := run("login", "glab", "--host", "git.example.com"); err != nil {
+			t.Errorf("%v\n%s", err, out)
+		}
+	}()
+	for range 200 {
+		if _, err := os.Stat(filepath.Join(here, "started")); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// The adapters are bound to one home: the other workspace is this one's
+	// login, renewed, and stored from there.
+	elsewhere := syncer.New(syncer.Config{Store: file.New(storeRoot), User: "me", Instance: "other", Home: other, StateDir: t.TempDir()})
+	write(other, "renewed")
+	if err := elsewhere.Adopt(context.Background(), "glab"); err != nil {
+		t.Error(err)
+	}
+	if err := os.WriteFile(filepath.Join(here, "go-on"), nil, 0o600); err != nil {
+		t.Error(err)
+	}
+	<-done
+	data, err := os.ReadFile(config(here))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := common.HostLogins(data, "hosts", "token", nil)
+	if len(got) != 2 || !strings.Contains(string(data), "token: renewed") || !strings.Contains(string(data), "token: new") {
+		t.Errorf("here:\n%s", data)
+	}
+}
+
+func runIn(storeRoot string, args ...string) (string, error) {
+	cmd := newRootCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs(append(args, "--store", "file", "--store-path", storeRoot, "--instance", "here"))
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// gh keeps its token in the keyring where there is one: the sign-in worked, and
+// there is nothing to store.
+func TestLoginInTheKeyring(t *testing.T) {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(k, "")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/sh
+mkdir -p "$HOME/.config/gh"
+printf 'github.com:\n    user: me\n    users:\n        me:\n' >"$HOME/.config/gh/hosts.yml"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	root := t.TempDir()
+	out, err := runIn(root, "login", "gh")
+	if err != nil || !strings.Contains(out, "stays on this machine") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if out, err := runIn(root, "store", "list"); err != nil || strings.Contains(out, "gh") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

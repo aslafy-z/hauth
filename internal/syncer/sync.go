@@ -33,8 +33,9 @@ type how struct {
 	settled bool
 }
 
-// errNoLogin says that there is nothing of what someone decided on.
-var errNoLogin = errors.New("no login is here to store")
+// ErrNoLogin says that there is nothing of what someone decided on: no login,
+// or one whose token is in the keyring of this machine.
+var ErrNoLogin = errors.New("the files here hold no login to store")
 
 // errMoved asks for another try: the files here or the store changed meanwhile.
 var errMoved = errors.New("files or store changed meanwhile")
@@ -126,7 +127,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	c.past, c.ended = b.Manifest.Past, b.Manifest.Ended
 	c.compare()
 	if h.mine != nil && !c.decided {
-		return false, errNoLogin
+		return false, ErrNoLogin
 	}
 	m := b.Manifest
 	if next := c.next(); c.push || h.settings && !c.empty && len(c.apart) == 0 && !maps.EqualFunc(next, c.stored, bytes.Equal) {

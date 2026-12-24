@@ -3,16 +3,18 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/session"
-	"github.com/aslafy-z/hauth/internal/source"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 func newLoginCmd(f *rootFlags) *cobra.Command {
@@ -93,6 +95,17 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		},
 		OnOutput: func(p []byte) { _, _ = out.Write(p) },
 	}
+	var kept *syncer.Held
+	if e.syncer != nil && !noStore {
+		// A store that does not answer is no reason not to sign in.
+		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		var err error
+		if kept, err = e.syncer.Hold(sctx, harness); err != nil {
+			fmt.Fprintf(out, "the store is not up to date: %v\n", err)
+		}
+		cancel()
+		defer kept.Release()
+	}
 	if a, ok := adapter.Get(harness); ok {
 		// Tokens that another machine keeps fresh are not this one's to renew.
 		held := true
@@ -125,17 +138,16 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 	default:
 		return fmt.Errorf("login failed (exit %d)", code)
 	}
-	if e.syncer != nil && !noStore {
-		if err := e.syncer.Adopt(context.WithoutCancel(ctx), harness); err != nil {
-			return fmt.Errorf("login succeeded but store push failed: %w", err)
-		}
-		said := "credentials pushed to the store"
-		if a, ok := adapter.Get(harness); ok {
-			if src, _ := source.Resolve(a, e.home, e.stateDir); src == adapter.SourceFileExternal {
-				said = "this login stays on this machine: its file has no token to share"
-			}
-		}
-		fmt.Fprintln(out, said)
+	if kept == nil {
+		return nil
+	}
+	switch err := kept.SignedIn(context.WithoutCancel(ctx), m.Site); {
+	case errors.Is(err, syncer.ErrNoLogin):
+		fmt.Fprintln(out, "this login stays on this machine: its file has no token to share")
+	case err != nil:
+		return fmt.Errorf("login succeeded but store push failed: %w", err)
+	default:
+		fmt.Fprintln(out, "credentials pushed to the store")
 	}
 	return nil
 }

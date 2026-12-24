@@ -200,8 +200,8 @@ func (s *Syncer) decide(ctx context.Context, harness string, h how) (bool, error
 		return false, fmt.Errorf("no CLI is named %q", harness)
 	}
 	pushed, err := s.sync(ctx, a, h)
-	if errors.Is(err, errNoLogin) {
-		return false, fmt.Errorf("the files of %s hold no login to store", harness)
+	if errors.Is(err, ErrNoLogin) {
+		return false, fmt.Errorf("%s: %w", harness, err)
 	}
 	if err != nil {
 		s.recordErr(harness, err)
