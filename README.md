@@ -42,6 +42,8 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | su
 
 It creates the user `agent`, installs Podman for the sandboxes, and starts the page at boot. There is a [cloud-init file](deploy/cloud-init.yaml) for new servers, and an [install without root](docs/server.md#install) for a machine you already use.
 
+Rather have it all in Docker? [One container](docs/server.md#in-one-container) runs hauth and its agents.
+
 **2. Open the page.** It only listens on the server itself. From your computer:
 
 ```sh
