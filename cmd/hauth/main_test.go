@@ -125,3 +125,16 @@ func TestStopSignals(t *testing.T) {
 		t.Error("nohup has no effect")
 	}
 }
+
+func TestListColumns(t *testing.T) {
+	for in, want := range map[string]string{"shop": "shop", "déjà-vu": "déjà-vu", "déjà-vu-again": "déjà-vu…"} {
+		if got := cut(in, 8); got != want {
+			t.Errorf("cut(%q) = %q", in, got)
+		}
+	}
+	for in, want := range map[string]string{"/home/me/projects/shop": "~/projects/shop", "/home/meg/shop": "/home/meg/shop", "/srv/shop": "/srv/shop", "": ""} {
+		if got := tilde("/home/me", in); got != want {
+			t.Errorf("tilde(%q) = %q", in, got)
+		}
+	}
+}

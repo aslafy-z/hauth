@@ -71,9 +71,10 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 				return enc.Encode(remotes)
 			}
 			if len(remotes) == 0 {
-				fmt.Fprintln(out, "no remotes yet: hauth remote add claude <folder>")
+				fmt.Fprintln(out, "no agents yet: hauth remote add claude <folder>")
 				return nil
 			}
+			home, _ := homeDir()
 			w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tSTATE\tNAME\tFOLDER\tLAST OUTPUT")
 			for _, r := range remotes {
@@ -90,7 +91,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 				case r.Link != "":
 					last = r.Link
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, state, r.Name, r.Dir, last)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.ID, state, cut(r.Name, 30), tilde(home, r.Dir), last)
 			}
 			return w.Flush()
 		},
@@ -434,6 +435,22 @@ func newWatchCmd(manager func() (*remote.Manager, error)) *cobra.Command {
 			return m.Watch(ctx, args[0], sdNotify, cmd.OutOrStdout())
 		},
 	}
+}
+
+// cut keeps a column narrow.
+func cut(s string, most int) string {
+	if r := []rune(s); len(r) > most {
+		return string(r[:most-1]) + "…"
+	}
+	return s
+}
+
+// tilde writes a folder the short way that a shell takes.
+func tilde(home, dir string) string {
+	if rest, ok := strings.CutPrefix(dir, home+"/"); ok && home != "" {
+		return "~/" + rest
+	}
+	return dir
 }
 
 // sdNotify sends a state to systemd; it does nothing outside a unit.
