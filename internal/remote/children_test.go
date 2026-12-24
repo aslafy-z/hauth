@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/all"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
@@ -243,7 +244,7 @@ func TestChildLeavesDotfiles(t *testing.T) {
 	m, _, home := newTest(t)
 	mkdir(t, home, "projects/boss")
 	boss := record(t, m, Spec{Harness: "claude", Dir: "~/projects/boss", Place: PlaceContainer, StartsAgents: true})
-	all.Register(common.Config{Home: home})
+	registerCLIs(home)
 	if got, err := m.Login(boss, SignIn{CLI: "gh", Host: "github.com", Method: "device"}); err != nil || strings.Join(got.Links, " ") != "github.com" {
 		t.Errorf("links = %q, %v", got.Links, err)
 	}
@@ -273,5 +274,12 @@ func TestChildLeavesDotfiles(t *testing.T) {
 	mkdir(t, home, "projects/plain")
 	if _, err := m.Child(boss, "projects/plain"); err != nil {
 		t.Error(err)
+	}
+}
+
+// registerCLIs makes the vendors' CLIs known, once for all tests.
+func registerCLIs(home string) {
+	if _, ok := adapter.Get("claude"); !ok {
+		all.Register(common.Config{Home: home})
 	}
 }

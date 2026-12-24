@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -42,6 +43,13 @@ func newFence(t *testing.T) (m *Manager, home, id string) {
 	return m, home, s.ID()
 }
 
+func fenceCommand(m *Manager, home, id, script string) *exec.Cmd {
+	argv := m.fenced(id, "sh", "-c", script)
+	c := exec.Command(argv[0], argv[1:]...)
+	c.Env = append(os.Environ(), "HAUTH_TEST_FENCE="+home, "API_TOKEN=s3cret", "LC_TIME=C", "PATH="+home+"/.local/bin:/usr/bin:/bin")
+	return c
+}
+
 func TestFence(t *testing.T) {
 	m, home, id := newFence(t)
 	mkdir(t, home, "blog")
@@ -51,19 +59,26 @@ func TestFence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	bystander := exec.Command("sleep", "60")
-	bystander.Env = []string{"TOKEN=s3cret"}
+	bystander := exec.Command(os.Args[0])
+	bystander.Env = []string{"TOKEN=s3cret", "HAUTH_TEST_TRACEABLE=1"}
+	ready, err := bystander.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := bystander.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = bystander.Process.Kill(); _ = bystander.Wait() })
+	if _, err := ready.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
 	pid := strconv.Itoa(bystander.Process.Pid)
+	if env, err := os.ReadFile("/proc/" + pid + "/environ"); err != nil || !strings.Contains(string(env), "s3cret") {
+		t.Fatalf("nothing to refuse: the bystander cannot be read from outside either: %v", err)
+	}
 
 	run := func(script string) string {
-		argv := m.fenced(id, "sh", "-c", script)
-		c := exec.Command(argv[0], argv[1:]...)
-		c.Env = append(os.Environ(), "HAUTH_TEST_FENCE="+home, "API_TOKEN=s3cret", "LC_TIME=C", "PATH="+home+"/.local/bin:/usr/bin:/bin")
-		out, _ := c.CombinedOutput()
+		out, _ := fenceCommand(m, home, id, script).CombinedOutput()
 		return strings.TrimSpace(string(out))
 	}
 	for what, script := range map[string]string{
@@ -103,6 +118,51 @@ func TestFence(t *testing.T) {
 	}
 	if got := run("cat secret"); !strings.Contains(got, "not the folder it was") {
 		t.Errorf("a folder replaced by a link: %q", got)
+	}
+}
+
+// What an agent starts ends with it, also when it hides from its group and has
+// removed the mark of its environment.
+func TestFenceLeavesNothing(t *testing.T) {
+	m, home, id := newFence(t)
+	hide := `env -i setsid sleep 61 & (env -i setsid sh -c 'setsid sleep 61 & sleep 61' &) ; sleep 0.3; `
+	left := func() (pids []string) {
+		out, _ := exec.Command("pgrep", "-f", "^sleep 61$").Output()
+		for _, pid := range strings.Fields(string(out)) {
+			if dir, _ := os.Readlink("/proc/" + pid + "/cwd"); dir == filepath.Join(home, "shop") {
+				pids = append(pids, pid)
+			}
+		}
+		return pids
+	}
+	if out, err := fenceCommand(m, home, id, hide+"echo done").CombinedOutput(); err != nil || string(out) != "done\n" {
+		t.Fatalf("%s, %v", out, err)
+	}
+	if got := left(); got != nil {
+		t.Errorf("after its end: %q", got)
+	}
+
+	c := fenceCommand(m, home, id, hide+"echo ready; sleep 61")
+	out, err := c.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Read(make([]byte, 16)); err != nil {
+		t.Fatal(err)
+	}
+	if got := left(); len(got) < 4 {
+		t.Errorf("nothing to end: %q", got)
+	}
+	_ = c.Process.Signal(syscall.SIGTERM)
+	_ = c.Wait()
+	if got := left(); got != nil {
+		t.Errorf("after a stop: %q", got)
+	}
+	if tmps, _ := os.ReadDir(m.fenceTmps()); len(tmps) != 0 {
+		t.Errorf("temporary folders stay: %v", tmps)
 	}
 }
 
@@ -159,7 +219,8 @@ func TestFenceNeedsNoWayAround(t *testing.T) {
 }
 
 func TestFenceCommands(t *testing.T) {
-	m, _, id := newFence(t)
+	m, home, id := newFence(t)
+	registerCLIs(home)
 	for what, get := range map[string]func() ([]string, error){
 		"login": func() ([]string, error) { am, err := m.Login(id, SignIn{}); return am.Argv, err },
 		"shell": func() ([]string, error) { am, err := m.Shell(context.Background(), id); return am.Argv, err },
@@ -170,6 +231,9 @@ func TestFenceCommands(t *testing.T) {
 		if err != nil || !slices.Equal(argv[:5], []string{m.cfg.Self, "remote", "fenced", id, "--"}) {
 			t.Errorf("%s: %q, %v", what, argv, err)
 		}
+	}
+	if am, err := m.Allow(id); err != nil || am.Grace < stopGrace || !am.Untrusted {
+		t.Errorf("the one that keeps the fence is killed before what is inside: %+v, %v", am, err)
 	}
 	if r := (Remote{Place: PlaceFence}); !r.SharesLogin() || !r.Sandboxed() {
 		t.Error("a fenced agent uses the login of the sandboxes")

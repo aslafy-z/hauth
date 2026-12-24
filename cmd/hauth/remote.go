@@ -284,6 +284,9 @@ func runMethod(ctx context.Context, am adapter.Method, err error) error {
 	for k, v := range am.Env {
 		c.Env = append(c.Env, k+"="+v)
 	}
+	if am.Untrusted {
+		return runApart(c)
+	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
 }
@@ -333,7 +336,8 @@ func newQuietlyCmd() *cobra.Command {
 }
 
 func newFencedCmd(manager func() (*remote.Manager, error)) *cobra.Command {
-	return &cobra.Command{
+	tmp := ""
+	cmd := &cobra.Command{
 		Use:    "fenced <id> -- <command>...",
 		Short:  "Run a command kept to the folder of an agent (used by hauth agent)",
 		Hidden: true,
@@ -343,9 +347,18 @@ func newFencedCmd(manager func() (*remote.Manager, error)) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return m.EnterFence(args[0], args[1:])
+			if tmp != "" {
+				return m.EnterFence(args[0], tmp, args[1:])
+			}
+			err = m.HoldFence(args[0], args[1:])
+			if code, ended := err.(remote.ExitCode); ended {
+				os.Exit(int(code)) // the command has said why
+			}
+			return err
 		},
 	}
+	cmd.Flags().StringVar(&tmp, "inside", "", "become the command, with this folder for its temporary files")
+	return cmd
 }
 
 func newAskCmd() *cobra.Command {

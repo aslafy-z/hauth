@@ -2,7 +2,10 @@
 
 package remote
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 const (
 	fenceABI   = 6
@@ -13,6 +16,8 @@ func landlockABI() int { return 0 }
 
 func writable(string) bool { return false }
 
-func confine(_, _ []string, _ string, _, _ []string) error {
-	return errors.New("fences are only supported on Linux")
-}
+var errNoFence = errors.New("fences are only supported on Linux")
+
+func confine(_, _ []string, _ string, _, _ []string) error { return errNoFence }
+
+func hold(string, []string, time.Duration) error { return errNoFence }

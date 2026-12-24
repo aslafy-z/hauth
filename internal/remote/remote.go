@@ -877,7 +877,6 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 		return fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", errors.Join(left...), id)
 	}
 	_ = os.RemoveAll(m.DoorDir(id))
-	_ = os.RemoveAll(m.fenceTmp(id))
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -915,11 +914,12 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 		return s.kubeMethod("remote", "Connect a phone", 15*time.Minute, s.serveArgs()...), nil
 	}
 	if s.apart() {
-		argv := m.fenced(id, s.serveArgs()...)
-		if s.sandboxed() {
-			argv = m.runArgs(s, s.serveArgs()...)
+		am := adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute}
+		if s.Place == PlaceFence {
+			return m.fenceMethod(am, id, s.serveArgs()...), nil
 		}
-		return adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute, Argv: argv}, nil
+		am.Argv = m.runArgs(s, s.serveArgs()...)
+		return am, nil
 	}
 	bin, err := m.lookPath(s.Harness)
 	if err != nil {
@@ -958,7 +958,7 @@ func (m *Manager) Allow(id string) (adapter.Method, error) {
 	}
 	am, err := m.Connect(id)
 	am.Timeout = 2 * time.Minute
-	am.Grace = 10 * time.Second
+	am.Grace = max(am.Grace, 10*time.Second)
 	am.Detect = func() adapter.Detector {
 		return adapter.NewLineDetector(
 			adapter.Rule{Pattern: regexp.MustCompile(`Enable Remote Control\? \(y/n\)`), Kind: adapter.EventPrompt, Once: true, Respond: "y\r"},

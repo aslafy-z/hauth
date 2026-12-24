@@ -1,8 +1,6 @@
 package remote
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
 )
 
 // PlaceFence is beside hauth, as the same user, where the kernel keeps an agent
@@ -84,42 +85,65 @@ func (m *Manager) fenced(id string, command ...string) []string {
 	return append([]string{m.cfg.Self, "remote", "fenced", id, "--"}, command...)
 }
 
+// fenceMethod runs a command in an agent's fence for a person.
+func (m *Manager) fenceMethod(am adapter.Method, id string, command ...string) adapter.Method {
+	am.Argv, am.Untrusted = m.fenced(id, command...), true
+	am.Grace = stopGrace // longer than HoldFence takes to end all of it
+	return am
+}
+
 // fenceTmps has the temporary folders of fences. /tmp has the files of others.
 func (m *Manager) fenceTmps() string {
 	return filepath.Join(m.cfg.Home, ".local", "share", "hauth", "tmp")
 }
 
-// fenceTmp is that of an agent's server. A terminal gets one of its own, which
-// a restart of the server does not empty.
-func (m *Manager) fenceTmp(id string) string {
-	sum := sha256.Sum256([]byte(id))
-	return filepath.Join(m.fenceTmps(), hex.EncodeToString(sum[:6]))
+// ExitCode is how a command in a fence ended, when it was not a success.
+type ExitCode int
+
+func (c ExitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+
+// HoldFence runs a command in an agent's fence and stays outside, where the
+// command cannot reach it. When the command ends, or this is told to stop, so
+// does all that the command started.
+func (m *Manager) HoldFence(id string, argv []string) error {
+	if _, err := m.fencedSpec(id); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(m.fenceTmps(), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(m.fenceTmps(), "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	grace := time.Duration(0) // a shell does not listen
+	if argv[0] == "hauth" {
+		grace = stopGrace - 5*time.Second
+	}
+	return hold(m.cfg.Self, append([]string{"hauth", "remote", "fenced", "--inside", tmp, id, "--"}, argv...), grace)
 }
 
-// EnterFence becomes a command that is kept to the folder of an agent.
-func (m *Manager) EnterFence(id string, argv []string) error {
+func (m *Manager) fencedSpec(id string) (Spec, error) {
 	s, err := m.known(id)
 	if err != nil {
-		return err
+		return s, err
 	}
 	if s.Place != PlaceFence {
-		return fmt.Errorf("%s does not run in a fence", id)
+		return s, fmt.Errorf("%s does not run in a fence", id)
 	}
-	if err := m.Fence(); err != nil {
+	return s, m.Fence()
+}
+
+// EnterFence becomes a command that is kept to the folder of an agent, with tmp
+// for its temporary files.
+func (m *Manager) EnterFence(id, tmp string, argv []string) error {
+	s, err := m.fencedSpec(id)
+	if err != nil {
 		return err
 	}
-	home, tmp := m.sandboxHome(), m.fenceTmp(id)
-	for _, dir := range []string{home, m.fenceTmps()} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-	}
-	if os.Getenv(ownerVar) != "" { // the server, started by the supervisor
-		err = os.MkdirAll(tmp, 0o700)
-	} else {
-		tmp, err = os.MkdirTemp(m.fenceTmps(), "")
-	}
-	if err != nil {
+	home := m.sandboxHome()
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
 	// The fence is around what the path leads to.

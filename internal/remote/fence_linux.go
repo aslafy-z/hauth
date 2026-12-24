@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -111,4 +115,73 @@ func confine(whole, read []string, bin string, argv, env []string) error {
 		return fmt.Errorf("landlock: %w", errno)
 	}
 	return fmt.Errorf("start %s: %w", bin, unix.Exec(bin, argv, env))
+}
+
+// hold runs a command and ends with it. Told to stop, it gives the command
+// some time to end. Either way it then kills what is left: all that the command
+// started comes back to this process once its parent is gone.
+func hold(bin string, argv []string, grace time.Duration) error {
+	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("subreaper: %w", err)
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT)
+	pid, err := syscall.ForkExec(bin, argv, &syscall.ProcAttr{Env: os.Environ(), Files: []uintptr{0, 1, 2}})
+	if err != nil {
+		return fmt.Errorf("start %s: %w", bin, err)
+	}
+	go func() {
+		for sig := range signals {
+			// A terminal sends these to the command itself.
+			if isTerminal(os.Stdin) && (sig == syscall.SIGINT || sig == syscall.SIGQUIT) {
+				continue
+			}
+			if grace > 0 {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+				time.Sleep(grace)
+			}
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}()
+	var end syscall.WaitStatus
+	for {
+		got, err := syscall.Wait4(-1, &end, 0, nil)
+		if err != nil && err != syscall.EINTR {
+			return fmt.Errorf("wait for %s: %w", bin, err)
+		}
+		if got == pid {
+			break
+		}
+	}
+	killChildren(5 * time.Second)
+	switch {
+	case end.Signaled():
+		return ExitCode(128 + int(end.Signal()))
+	case end.ExitStatus() != 0:
+		return ExitCode(end.ExitStatus())
+	}
+	return nil
+}
+
+// killChildren kills the children of this process, and theirs as they come to
+// it, until there are none.
+func killChildren(within time.Duration) {
+	self := os.Getpid()
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		dirs, _ := filepath.Glob("/proc/[0-9]*")
+		for _, dir := range dirs {
+			if pid, err := strconv.Atoi(filepath.Base(dir)); err == nil && parentOf(pid) == self {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		for {
+			got, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
+			if err == syscall.ECHILD {
+				return
+			}
+			if err != nil || got == 0 {
+				break
+			}
+		}
+	}
 }

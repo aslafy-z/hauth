@@ -665,7 +665,7 @@ func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
 	case PlaceKubernetes:
 		am.Argv = s.kubeTool(am.Argv...)
 	case PlaceFence:
-		am.Argv = m.fenced(id, am.Argv...)
+		am = m.fenceMethod(am, id, am.Argv...)
 	default:
 		am.Argv = m.runArgs(s, am.Argv...)
 	}
@@ -703,7 +703,7 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 		if _, err := exec.LookPath(shell); err != nil {
 			shell = "sh"
 		}
-		return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: m.fenced(id, shell)}, nil
+		return m.fenceMethod(adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour}, id, shell), nil
 	}
 	if !s.sandboxed() {
 		return adapter.Method{}, fmt.Errorf("%s does not run in a sandbox", id)

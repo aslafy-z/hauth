@@ -426,7 +426,6 @@ func (m *Manager) job(id string) (job, error) {
 		if err := m.Fence(); err != nil {
 			return job{}, err
 		}
-		_ = os.RemoveAll(m.fenceTmp(id)) // what earlier runs left
 		return job{argv: m.fenced(id, s.serveArgs()...), dir: s.Dir, env: os.Environ(), retry: claudeRetry}, nil
 	}
 	if s.Place != PlaceHost && s.Place != "" {

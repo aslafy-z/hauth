@@ -70,6 +70,8 @@ until_ok healthy || until_ok healthy || fail "the image's health check does not 
 # doctor fails here for other reasons, such as a missing sign-in.
 if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$name" hauth doctor 2>&1)"; then
   docker exec "$name" sh -c 'mkdir -p projects/blog .local/share/hauth/sandbox/.local/bin && cp .local/bin/claude .local/share/hauth/sandbox/.local/bin/'
+  docker exec "$name" sed -i '/^exec sleep/i env -i setsid sleep 99999 &' .local/share/hauth/sandbox/.local/bin/claude
+  hidden() { docker exec "$name" pgrep -fx 'sleep 99999'; }
   docker exec "$name" hauth remote add claude projects/blog --in fence --yes >/dev/null || fail "no agent starts in a fence"
   id="$(docker exec "$name" hauth remote list | grep -o '^claude-blog-[0-9a-f]*')"
   serves() { docker exec "$name" hauth remote logs "$id" | grep -q environment=env_test; }
@@ -80,7 +82,9 @@ if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$nam
     if inside "${try/ / /home/agent/}" >/dev/null 2>&1; then fail "allowed in a fence: $try"; fi
     docker exec "$name" sh -c "$try" >/dev/null || fail "nothing to refuse in a fence: $try"
   done
+  hidden >/dev/null || fail "the agent has started nothing"
   docker exec "$name" hauth remote remove "$id" >/dev/null || fail "an agent in a fence stays"
+  if hidden; then fail "what an agent in a fence started stays"; fi
   echo "tested: an agent in a fence"
 else
   echo "not tested: agents in a fence, which take Linux 6.12"
