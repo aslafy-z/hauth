@@ -452,8 +452,8 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			continue
 		}
 		detail := string(r.State)
-		if n := len(r.Log); n > 0 {
-			detail += ": " + r.Log[n-1]
+		if r.Why != "" {
+			detail += ": " + r.Why
 		}
 		add(Fail, "agent "+r.ID, detail, "hauth remote logs "+r.ID)
 	}

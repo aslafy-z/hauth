@@ -72,6 +72,9 @@ type Remote struct {
 	AsksConsent bool `json:"asks_consent,omitempty"`
 	// Log holds the server's last lines when it is not running.
 	Log []string `json:"log,omitempty"`
+	// Why is the line of the log that says best why it does not run, for one
+	// that should.
+	Why string `json:"why,omitempty"`
 	// ChangedAt is when it was added or last changed; the page offers the
 	// settings of the latest one for the next.
 	ChangedAt time.Time `json:"changed_at,omitzero"`
@@ -212,8 +215,10 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 			if _, err := os.Stat(s.Dir); errors.Is(err, fs.ErrNotExist) && s.Place != PlaceKubernetes {
 				r.Log = []string{"Its folder is gone: " + s.Dir}
 			}
-			// One that was stopped is not to be woken for an answer.
-			r.AsksConsent = r.Harness == "claude" && r.State != StateStopped && slices.ContainsFunc(r.Log, asksConsent)
+			if r.State != StateStopped { // that one is not to be woken for an answer
+				r.AsksConsent = r.Harness == "claude" && slices.ContainsFunc(r.Log, asksConsent)
+				r.Why = why(r.Log)
+			}
 		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
 			r.Link = m.link(ctx, r)
 			r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
@@ -226,6 +231,33 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 // startingFor bounds how long a server without an address counts as starting,
 // should Claude stop printing one.
 const startingFor = 30 * time.Second
+
+var (
+	// serverEnd is what hauth adds after a server's own words.
+	serverEnd = regexp.MustCompile(`^error: \S+ (exited with \d+|ended by .+)$`)
+	complaint = regexp.MustCompile(`(?i)\b(error|fail(ed|ure)?|fatal|denied|refused|invalid|unknown|cannot|can't|could not|unable|not|no|already|must|required|gone)\b`)
+)
+
+// why picks what explains the end of a server: its own complaint if it printed
+// one, which "exited with 1" does not repeat.
+func why(log []string) string {
+	if len(log) == 0 {
+		return ""
+	}
+	last := log[len(log)-1]
+	if serverEnd.MatchString(last) {
+		for _, line := range slices.Backward(log[:len(log)-1]) {
+			if serverEnd.MatchString(line) {
+				break // the run before
+			}
+			if complaint.MatchString(line) {
+				last = line
+				break
+			}
+		}
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(last, "Error: "), "error: ")
+}
 
 func asksConsent(line string) bool {
 	return strings.Contains(line, "Enable Remote Control?") && strings.Contains(line, "no answer")
