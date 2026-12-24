@@ -37,6 +37,8 @@ docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-time
 docker exec hauth hauth link --at <address of this machine>   # opens the page
 ```
 
+With Compose or Portainer, use [deploy/docker/compose.yaml](../deploy/docker/compose.yaml).
+
 On a server with a public address, keep the page off it: Docker publishes ports past most firewalls, and the page is plain http. Then come through SSH, or a [proxy of yours](#open-the-page).
 
 ```sh

@@ -1,0 +1,17 @@
+# hauth and its agents in one container: docker compose up -d
+# Then: docker compose exec hauth hauth link --at <address of this machine>
+services:
+  hauth:
+    image: ghcr.io/aslafy-z/hauth-server
+    hostname: hauth # the name the page and the Claude app show
+    restart: unless-stopped
+    stop_grace_period: 30s # agents close their sessions
+    ports:
+      - "43117:43117" # "127.0.0.1:43117:43117" on a machine with a public address
+    volumes:
+      - home:/home/agent
+    environment:
+      HAUTH_INSTALL: claude # or claude,codex
+
+volumes:
+  home:
