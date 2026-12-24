@@ -71,9 +71,8 @@ const (
 	// RefreshStable: files change only on explicit login/logout. Everyone
 	// restores, last writer wins, push on content change.
 	RefreshStable
-	// RefreshRotating: the CLI rewrites tokens on its own. Exactly one
-	// workspace holds the lease, which settles who is right when two changed
-	// the same login; the others follow what is stored.
+	// RefreshRotating: the CLI rewrites tokens on its own, and the old
+	// ones often no longer work. The workspaces follow whoever renewed last.
 	RefreshRotating
 )
 

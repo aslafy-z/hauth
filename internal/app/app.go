@@ -221,14 +221,6 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		v.LoginReason = "CLI not installed"
 	}
 
-	if a.cfg.Syncer != nil {
-		for _, ss := range a.cfg.Syncer.Status(ctx) {
-			if ss.Harness == name && !ss.WeHold {
-				v.LeaseHolder = ss.LeaseHolder
-			}
-		}
-	}
-
 	a.mu.Lock()
 	if id, ok := a.byHarness[name]; ok {
 		// The setup of an agent that has the name of its CLI is not a sign-in.
@@ -284,19 +276,6 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
-// ownCredentials refuses a change of the stored credentials that another
-// machine keeps fresh: what this one has may be out of date.
-func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
-	if a.cfg.Syncer == nil || ad.Refresh() != adapter.RefreshRotating {
-		return nil
-	}
-	held, holder, err := a.cfg.Syncer.Leases().EnsureHolder(ctx, ad.Name())
-	if err == nil && !held {
-		return fmt.Errorf("credentials for %s are owned by %s; take-over happens automatically once its lease expires", ad.Name(), holder)
-	}
-	return nil
-}
-
 // hold prepares a sign-in to host: the CLI may write back at the end the logins
 // to all servers as it reads them now. They are brought up to date, here and in
 // the store, then left alone until the end. It returns nil without a store.
@@ -321,8 +300,7 @@ func (a *App) hold(ctx context.Context, ad adapter.Adapter, host string) *syncer
 }
 
 // StartLogin implements kiosk.Controller. Starting a new session for a
-// harness cancels the previous one. For rotating harnesses backed by a
-// store, the lease is acquired first so the login's result may be pushed.
+// harness cancels the previous one.
 func (a *App) StartLogin(ctx context.Context, harness, host, method string) (string, error) {
 	ad, ok := adapter.Get(harness)
 	if !ok {
@@ -330,9 +308,6 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	}
 	m, err := adapter.FindMethod(ad, host, method)
 	if err != nil {
-		return "", err
-	}
-	if err := a.ownCredentials(ctx, ad); err != nil {
 		return "", err
 	}
 	held := a.hold(ctx, ad, m.Site)
@@ -492,12 +467,6 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
-	if _, ok := ad.(adapter.Hosted); ok && src == adapter.SourceStore {
-		// The stored file may have logins to servers this machine never saw.
-		if err := a.ownCredentials(ctx, ad); err != nil {
-			return err
-		}
-	}
 	if a.cfg.Syncer != nil {
 		// Once the files are gone, the stored login must not take their place
 		// before it is deleted too.
@@ -537,11 +506,6 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	src, _ := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
-	}
-	if src == adapter.SourceStore {
-		if err := a.ownCredentials(ctx, ad); err != nil {
-			return err
-		}
 	}
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err
@@ -680,7 +644,7 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 			defer close(done)
 			errCh <- a.cfg.Syncer.Run(sctx)
 		}()
-		// Its end stores the last change and gives the leases back.
+		// Its end stores the last change.
 		defer func() {
 			stop()
 			select {

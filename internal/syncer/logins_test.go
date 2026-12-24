@@ -17,6 +17,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 // serversAdapter keeps the logins to several servers in one file, a line each:
@@ -84,7 +85,7 @@ func flat(content string) string {
 
 func inStore(t *testing.T, st store.Store, a serversAdapter) string {
 	t.Helper()
-	b, _, _, err := st.Get(context.Background(), "alice", a.name)
+	b, _, err := st.Get(context.Background(), "alice", a.name)
 	if err != nil {
 		return ""
 	}
@@ -99,7 +100,7 @@ func inStore(t *testing.T, st store.Store, a serversAdapter) string {
 func store020(t *testing.T, st store.Store, a serversAdapter, logins string) {
 	t.Helper()
 	ctx := context.Background()
-	_, rev, _, _ := st.Get(ctx, "alice", a.name)
+	_, rev, _ := st.Get(ctx, "alice", a.name)
 	files := map[string][]byte{a.Paths()[0]: []byte(lines(logins))}
 	b, err := bundle.Build(a.name, "old", files, a.IdentityPaths())
 	if err != nil {
@@ -145,7 +146,7 @@ func TestEachLoginOnItsOwn(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			a := newServersAdapter(c.policy)
 			st := file.New(t.TempDir())
-			one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+			one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 			one.put(t, a, c.base)
 			if err := one.sync.Adopt(context.Background(), a.name); err != nil {
 				t.Fatal(err)
@@ -191,7 +192,7 @@ func TestFirstSignIn(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshStable)
 	st := file.New(t.TempDir())
-	one, two, three := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute), newWorkspace(t, st, "three", time.Minute)
+	one, two, three := newWorkspace(t, st, "one"), newWorkspace(t, st, "two"), newWorkspace(t, st, "three")
 	three.run(t)
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
@@ -228,7 +229,7 @@ func TestSignInWritesBackOldLogins(t *testing.T) {
 		for _, host := range []string{"c", ""} { // a CLI that does not say where
 			a := newServersAdapter(policy)
 			st := file.New(t.TempDir())
-			one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+			one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 			one.put(t, a, "a=1 b=1")
 			if err := one.sync.Adopt(ctx, a.name); err != nil {
 				t.Fatal(err)
@@ -280,7 +281,7 @@ func TestNoRenewalIsLost(t *testing.T) {
 		st := file.New(t.TempDir())
 		var all []*workspace
 		for i := range 3 {
-			all = append(all, newWorkspace(t, st, fmt.Sprint("ws", i), time.Minute))
+			all = append(all, newWorkspace(t, st, fmt.Sprint("ws", i)))
 		}
 		newest := map[string]string{"a": "0", "b": "0", "c": "0"}
 		file := func(logins map[string]string) string {
@@ -322,42 +323,57 @@ func TestNoRenewalIsLost(t *testing.T) {
 				did = append(did, fmt.Sprintf("%s renews %s=%s", ws.name, server, has[server]))
 			}
 		}
+		// A CLI that signs in writes the other logins as it read them at the
+		// start. Several workspaces may be at it.
+		type signIn struct {
+			held   *syncer.Held
+			has    map[string]string
+			server string
+		}
+		open := map[*workspace]signIn{}
+		start := func(ws *workspace) {
+			held, err := ws.sync.Hold(ctx, a.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			open[ws] = signIn{held, read(ws), servers[rnd.IntN(len(servers))]}
+			did = append(did, ws.name+" starts to sign in")
+		}
+		end := func(ws *workspace) {
+			in := open[ws]
+			delete(open, ws)
+			token++
+			in.has[in.server] = fmt.Sprint(token)
+			newest[in.server] = in.has[in.server]
+			did = append(did, fmt.Sprintf("%s signs in %s=%d", ws.name, in.server, token))
+			for range 1 + rnd.IntN(2) {
+				ws.put(t, a, file(in.has))
+				if err := in.held.SignedIn(ctx, in.server); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in.held.Release()
+		}
 		for range 40 {
 			ws := all[rnd.IntN(len(all))]
-			switch rnd.IntN(5) {
+			what := rnd.IntN(5)
+			if _, busy := open[ws]; busy && what < 3 {
+				continue
+			}
+			switch what {
 			case 0, 1:
 				sync(ws)
 			case 2:
 				renew(ws)
-			case 3: // a sign-in, which writes the other logins as they were
+			case 3:
 				if old {
 					continue // 0.2.0 forgets who knew what
 				}
-				held, err := ws.sync.Hold(ctx, a.name)
-				if err != nil {
-					t.Fatal(err)
+				if _, busy := open[ws]; busy {
+					end(ws)
+				} else {
+					start(ws)
 				}
-				has, server := read(ws), servers[rnd.IntN(len(servers))]
-				did = append(did, ws.name+" starts to sign in")
-				for range rnd.IntN(3) {
-					other := all[rnd.IntN(len(all))]
-					if other != ws {
-						sync(other)
-						renew(other)
-						sync(other)
-					}
-				}
-				token++
-				has[server] = fmt.Sprint(token)
-				newest[server] = has[server]
-				did = append(did, fmt.Sprintf("%s signs in %s=%s", ws.name, server, has[server]))
-				for range 1 + rnd.IntN(2) {
-					ws.put(t, a, file(has))
-					if err := held.SignedIn(ctx, server); err != nil {
-						t.Fatal(err)
-					}
-				}
-				held.Release()
 			case 4:
 				if !old {
 					continue
@@ -369,6 +385,11 @@ func TestNoRenewalIsLost(t *testing.T) {
 					store020(t, st, a, snapshot)
 					did = append(did, "0.2.0 stores "+snapshot)
 				}
+			}
+		}
+		for _, ws := range all {
+			if _, busy := open[ws]; busy {
+				end(ws)
 			}
 		}
 		for range 3 {
@@ -393,7 +414,7 @@ func TestNextSignInAfterADeletion(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -424,7 +445,7 @@ func TestLastSignOutDeletes(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	one.put(t, a, "a=1 b=keyring")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -436,7 +457,7 @@ func TestLastSignOutDeletes(t *testing.T) {
 	if err := one.sync.SignedOut(ctx, a.name, "a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.Get(ctx, "alice", a.name); err != store.ErrDeleted {
+	if _, _, err := st.Get(ctx, "alice", a.name); err != store.ErrDeleted {
 		t.Errorf("got %v", err)
 	}
 	if err := one.sync.Adopt(ctx, a.name); err == nil {
@@ -446,7 +467,6 @@ func TestLastSignOutDeletes(t *testing.T) {
 
 // The record of hauth 0.2.0 says which files it left, not which logins.
 func TestRecordOf020(t *testing.T) {
-	ctx := context.Background()
 	for _, c := range []struct{ record, here, store, wantHere, wantStored string }{
 		{"a=1 b=1", "a=1 b=1", "a=1 b=2", "a=1 b=2", "a=1 b=2"}, // renewed elsewhere
 		{"a=1 b=1", "a=1 b=2", "a=1 b=1", "a=1 b=2", "a=1 b=2"}, // renewed here
@@ -459,7 +479,7 @@ func TestRecordOf020(t *testing.T) {
 	} {
 		a := newServersAdapter(adapter.RefreshRotating)
 		st := file.New(t.TempDir())
-		one := newWorkspace(t, st, "one", time.Minute)
+		one := newWorkspace(t, st, "one")
 		b, err := bundle.Build(a.name, "one", map[string][]byte{a.Paths()[0]: []byte(lines(c.record))}, a.IdentityPaths())
 		if err != nil {
 			t.Fatal(err)
@@ -482,9 +502,6 @@ func TestRecordOf020(t *testing.T) {
 		if here, stored := one.logins(t, a), inStore(t, st, a); here != c.wantHere || stored != c.wantStored {
 			t.Errorf("%+v: here %q, stored %q", c, here, stored)
 		}
-		if err := one.sync.Leases().Release(ctx, a.name); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -494,7 +511,7 @@ func TestOneSignedOutByHand(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -524,7 +541,7 @@ func TestSignedOutElsewhereThenIn(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -574,7 +591,7 @@ func TestFirstSignInWithoutStore(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := &brokenStore{Store: file.New(t.TempDir()), broken: true}
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	held, err := one.sync.Hold(ctx, a.name)
 	if err != nil {
 		t.Fatal(err)
@@ -598,7 +615,7 @@ func TestSignInEndsOlderRenewals(t *testing.T) {
 	for policy, want := range map[adapter.RefreshPolicy]string{adapter.RefreshRotating: "a=3", adapter.RefreshStable: "a=2"} {
 		a := newServersAdapter(policy)
 		st := file.New(t.TempDir())
-		one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+		one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 		one.put(t, a, "a=1")
 		if err := one.sync.Adopt(ctx, a.name); err != nil {
 			t.Fatal(err)
@@ -622,7 +639,7 @@ func TestMissingSettingsStayStored(t *testing.T) {
 	ctx := context.Background()
 	a := newSettledAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.write(t, a.token("t"), "v1")
 	one.write(t, a.settings(), "s")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
@@ -644,7 +661,7 @@ func TestChangesDuringASync(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := &brokenStore{Store: file.New(t.TempDir())}
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1 b=1 c=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -681,7 +698,7 @@ func TestTerminalWritesBackOldLogins(t *testing.T) {
 	} {
 		a := newServersAdapter(policy)
 		st := file.New(t.TempDir())
-		one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+		one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 		one.put(t, a, "a=1")
 		if err := one.sync.Adopt(ctx, a.name); err != nil {
 			t.Fatal(err)
@@ -703,7 +720,7 @@ func TestUnsettledFiles(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -736,7 +753,7 @@ func TestUnsettledFiles(t *testing.T) {
 func TestFirstLoginsOfAWorkspace(t *testing.T) {
 	a := newServersAdapter(adapter.RefreshStable)
 	st := file.New(t.TempDir())
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	store020(t, st, a, "#setting a=keyring b=1")
 	one.follow(t, a)
 	if got := one.logins(t, a); got != "#setting b=1" {
@@ -749,7 +766,7 @@ func TestSettingsOfAnotherLogin(t *testing.T) {
 	ctx := context.Background()
 	a := newServersAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, a, "a=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -777,7 +794,7 @@ func TestEnvironmentIsLeftAlone(t *testing.T) {
 	a := envAdapter{inner}
 	adapter.Register(a)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, inner, "a=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -805,7 +822,7 @@ func TestFilesThatDoNotMerge(t *testing.T) {
 	a := stuckAdapter{inner}
 	adapter.Register(a)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.put(t, inner, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -831,7 +848,7 @@ func TestUnreadableBundle(t *testing.T) {
 	a := newServersAdapter(adapter.RefreshRotating)
 	root := t.TempDir()
 	st := file.New(root)
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	one.put(t, a, "a=1 b=1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)

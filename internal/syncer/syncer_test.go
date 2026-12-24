@@ -57,7 +57,7 @@ type workspace struct {
 	sync  *syncer.Syncer
 }
 
-func newWorkspace(t *testing.T, st store.Store, name string, ttl time.Duration) *workspace {
+func newWorkspace(t *testing.T, st store.Store, name string) *workspace {
 	t.Helper()
 	ws := &workspace{name: name, home: t.TempDir(), state: t.TempDir()}
 	ws.sync = syncer.New(syncer.Config{
@@ -66,7 +66,6 @@ func newWorkspace(t *testing.T, st store.Store, name string, ttl time.Duration) 
 		Instance: name,
 		Home:     ws.home,
 		StateDir: ws.state,
-		TTL:      ttl,
 		Debounce: 10 * time.Millisecond,
 		Poll:     20 * time.Millisecond,
 	})
@@ -101,10 +100,9 @@ func TestRotatingTwoWorkspaces(t *testing.T) {
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
 	ctx := context.Background()
-	ttl := 200 * time.Millisecond
 
-	wsA := newWorkspace(t, st, "wsA", ttl)
-	wsB := newWorkspace(t, st, "wsB", ttl)
+	wsA := newWorkspace(t, st, "wsA")
+	wsB := newWorkspace(t, st, "wsB")
 
 	// Login happens on A: hauth seeds the store (force, like the login flow).
 	wsA.writeCreds(t, fa, "token-v1")
@@ -131,15 +129,10 @@ func TestRotatingTwoWorkspaces(t *testing.T) {
 	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || pushed {
 		t.Fatalf("push on B of another login: pushed=%v err=%v", pushed, err)
 	}
-	if _, rev, _, _ := st.Get(ctx, "alice", fa.Name()); rev != "2" {
+	if _, rev, _ := st.Get(ctx, "alice", fa.Name()); rev != "2" {
 		t.Fatalf("store rev after blocked push: want 2, got %s", rev)
 	}
 
-	// Later, with A long gone, it is not newer than what A stored.
-	time.Sleep(ttl + 50*time.Millisecond)
-	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || pushed {
-		t.Fatalf("late push on B: pushed=%v err=%v", pushed, err)
-	}
 	if err := wsB.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
 	}
@@ -158,8 +151,8 @@ func TestStableLastWriterWins(t *testing.T) {
 	st := file.New(t.TempDir())
 	ctx := context.Background()
 
-	wsA := newWorkspace(t, st, "wsA", 0)
-	wsB := newWorkspace(t, st, "wsB", 0)
+	wsA := newWorkspace(t, st, "wsA")
+	wsB := newWorkspace(t, st, "wsB")
 
 	wsA.writeCreds(t, fa, "hosts-v1")
 	if pushed, err := wsA.sync.PushHarness(ctx, fa.Name(), true); err != nil || !pushed {
@@ -169,7 +162,7 @@ func TestStableLastWriterWins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both sides may push under Stable; no lease involved.
+	// Both sides may push under Stable.
 	wsB.writeCreds(t, fa, "hosts-v2")
 	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || !pushed {
 		t.Fatalf("B push: %v %v", pushed, err)
@@ -183,7 +176,7 @@ func TestStableLastWriterWins(t *testing.T) {
 	if pushed, err := wsA.sync.PushHarness(ctx, fa.Name(), false); err != nil || pushed {
 		t.Fatalf("no-op push: pushed=%v err=%v", pushed, err)
 	}
-	if _, rev, _, _ := st.Get(ctx, "alice", fa.Name()); rev != "3" {
+	if _, rev, _ := st.Get(ctx, "alice", fa.Name()); rev != "3" {
 		t.Fatalf("rev after pushes: want 3, got %s", rev)
 	}
 }
@@ -193,8 +186,8 @@ func TestFileExternalNeverClobberedOrAdopted(t *testing.T) {
 	st := file.New(t.TempDir())
 	ctx := context.Background()
 
-	wsA := newWorkspace(t, st, "wsA", 0)
-	wsB := newWorkspace(t, st, "wsB", 0)
+	wsA := newWorkspace(t, st, "wsA")
+	wsB := newWorkspace(t, st, "wsB")
 
 	wsA.writeCreds(t, fa, "store-token")
 	if _, err := wsA.sync.PushHarness(ctx, fa.Name(), true); err != nil {
@@ -220,7 +213,7 @@ func TestFileExternalNeverClobberedOrAdopted(t *testing.T) {
 	if err := wsB.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
 	}
-	got, _, _, err := st.Get(ctx, "alice", fa.Name())
+	got, _, err := st.Get(ctx, "alice", fa.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +230,7 @@ func TestDeleteHarness(t *testing.T) {
 	st := file.New(t.TempDir())
 	ctx := context.Background()
 
-	ws := newWorkspace(t, st, "wsA", 0)
+	ws := newWorkspace(t, st, "wsA")
 	ws.writeCreds(t, fa, "tok")
 	if _, err := ws.sync.PushHarness(ctx, fa.Name(), true); err != nil {
 		t.Fatal(err)
@@ -245,7 +238,7 @@ func TestDeleteHarness(t *testing.T) {
 	if err := ws.sync.DeleteHarness(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := st.Get(ctx, "alice", fa.Name()); err == nil {
+	if _, _, err := st.Get(ctx, "alice", fa.Name()); err == nil {
 		t.Fatal("store entry still present after delete")
 	}
 	// Local files remain (logout handles those), but they now resolve as
@@ -275,7 +268,7 @@ func TestWatchPushesOnChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	ws := newWorkspace(t, st, "wsA", 0)
+	ws := newWorkspace(t, st, "wsA")
 	ws.writeCreds(t, fa, "v1")
 	if _, err := ws.sync.PushHarness(ctx, fa.Name(), true); err != nil {
 		t.Fatal(err)
@@ -316,7 +309,7 @@ func TestNotesAreNotAnotherLogin(t *testing.T) {
 	st := file.New(t.TempDir())
 	a := notedAdapter{&fakeAdapter{name: "noted", policy: adapter.RefreshRotating}}
 	adapter.Register(a)
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	put := func(ws *workspace, content string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(ws.credPath(a.fakeAdapter)), 0o700); err != nil {

@@ -7,7 +7,7 @@ hauth never reads `CODER_*` variables. The template maps Coder identity onto hau
 | hauth | from Coder | purpose |
 |---|---|---|
 | `HAUTH_USER` | `data.coder_workspace_owner.me.name` | store identity: which per-user store entry to use |
-| `HAUTH_INSTANCE` | `data.coder_workspace.me.name` | lease identity: which workspace holds a refresh lease |
+| `HAUTH_INSTANCE` | `data.coder_workspace.me.name` | the name of this workspace in the store: who stored a login last |
 | `HAUTH_ALLOWED_ORIGINS` | the host of the app, to use agents | sign-ins work without it. Starting agents and listing projects through a proxy needs the host it serves, because these run commands. Also needed when a front serves the page from a different host than its API |
 
 ## Template snippet

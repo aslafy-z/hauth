@@ -2,7 +2,6 @@ package syncer
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,33 +165,12 @@ func (s *Syncer) Watch(ctx context.Context, onChange func(harness string)) error
 	}
 }
 
-// Run is the agent main loop: bring everything together, hold leases for
-// Rotating harnesses where possible, push local changes as they happen, and
-// follow those of other workspaces. It returns once the last change here is stored
-// and the leases are given back.
+// Run is the agent main loop: bring everything together, push local changes as
+// they happen, and follow those of other workspaces. It returns once the last
+// change here is stored.
 func (s *Syncer) Run(ctx context.Context) error {
 	s.syncAll(ctx, how{settled: true, starts: true})
 	var wg sync.WaitGroup
-	for _, a := range adapter.All() {
-		if a.Refresh() != adapter.RefreshRotating {
-			continue
-		}
-		harness := a.Name()
-		held, holder, err := s.leases.EnsureHolder(ctx, harness)
-		if err != nil {
-			s.logf("lease %s: %v", harness, err)
-			continue
-		}
-		if !held {
-			s.logf("lease %s: held by %s, no sign-in from here", harness, holder)
-			continue
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.leases.RunRenewal(ctx, harness)
-		}()
-	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -225,13 +203,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 	last, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s.syncAll(last, how{settled: true})
-	var errs []error
-	for _, a := range adapter.All() {
-		if a.Refresh() == adapter.RefreshRotating {
-			errs = append(errs, s.leases.Release(last, a.Name()))
-		}
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // unsettled is how long to wait for the CLIs to finish writing their files.

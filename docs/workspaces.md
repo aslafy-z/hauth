@@ -43,7 +43,7 @@ Core concepts:
 - **Adapter**: one per CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
 - **Bundle**: versioned tarball of the adapter's credential files plus a manifest with a hash per file and per login.
 - **Store**: key-value of `{CLI -> bundle}` per user, with compare-and-swap on a revision.
-- **Lease**: which workspace may sign in to a CLI, or out of it, so that two do not do it at once. All of them store the logins their CLIs renew.
+
 - **Source**: where a CLI's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
 
 ## Quickstart
@@ -100,11 +100,11 @@ Rules that follow from the source:
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
 
 What workspaces that run at the same time do with a shared store:
 
-- A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page.
+- A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page. Any of them can sign in and out, at the same time too.
 - Each login goes its own way: the one to each server for gh and glab, to each provider for OpenCode. Two workspaces that renew different ones both get both.
 - When two change the same login before they saw each other, a sign-in on the page wins over a renewal, and an old login never replaces a newer one. For gh and Antigravity, whose logins do not change by themselves, the last change wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
 - Signing out on the page signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in.

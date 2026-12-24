@@ -71,7 +71,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		return false, nil
 	}
 	c := comparison{a: a, h: h}
-	b, rev, _, err := s.cfg.Store.Get(ctx, s.cfg.User, name)
+	b, rev, err := s.cfg.Store.Get(ctx, s.cfg.User, name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		c.empty, c.deleted = true, errors.Is(err, store.ErrDeleted)
@@ -153,7 +153,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 			m = nb.Manifest
 			s.logf("push %s: %d files", name, len(next))
 		}
-		s.recordPush(name)
+		s.recordErr(name, nil)
 		pushed = true
 	}
 	if len(c.taken) > 0 {

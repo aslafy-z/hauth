@@ -47,20 +47,12 @@ Install scripts are fetched by hauth itself and run with `bash`; `curl` is not r
 Per CLI, from any machine with store access:
 
 ```sh
-hauth store delete <cli>   # removes bundle and lease from the store
+hauth store delete <cli>   # removes the bundle from the store
 ```
 
 Then, in a workspace that still has the credentials on disk, revoke provider-side and clean up local files through the page's log out action or the CLI-native logout. Order matters: CLI-native logout runs first while the token is still readable so provider-side revocation happens.
 
-To rotate: delete, then run the login flow again from any workspace.
-
-## Lease stuck or held by a dead workspace
-
-Leases have a short TTL (10 minutes) renewed by the holder's watcher loop; a stopped workspace loses its lease by expiry without any cleanup. If a CLI shows "credentials owned by workspace X" longer than the TTL:
-
-1. Check the lease record: `hauth store list` shows holder and expiry.
-2. If the holder is gone and the lease is expired, the next workspace that needs it acquires it automatically; the page also offers an explicit take-over.
-3. A take-over acquires the lease and probes; if the probe fails, it starts a fresh login flow.
+To rotate: delete, then run the login flow again from any workspace. The running ones take the new login within half a minute, the others at their next start.
 
 ## Inspecting the store
 
@@ -68,12 +60,12 @@ The file store lives under `~/.local/share/hauth/store` by default (`--store-pat
 
 ```sh
 ls ~/.local/share/hauth/store/<user>/<cli>/
-# bundle.tar.gz  manifest.json  lease.json  rev
+# bundle.tar.gz  manifest.json  rev
 
 jq . ~/.local/share/hauth/store/<user>/<cli>/manifest.json
 ```
 
-The manifest lists file paths, hashes, and which files are identity files. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
+The manifest lists file paths, hashes, and which files are identity files, with a hash of each login and of the ones it replaced. An empty `deleted` stands in for them after a sign-out. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
 
 ## Changes in the vendors' CLIs
 

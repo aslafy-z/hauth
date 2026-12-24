@@ -1,7 +1,7 @@
 // Package file implements the store on a local directory. It exists for
 // tests and for non-Coder use (a shared volume, a synced directory). Layout:
 //
-//	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, lease.json, rev}
+//	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, rev}
 //
 // An empty "deleted" takes their place after a Delete.
 //
@@ -29,10 +29,10 @@ import (
 const (
 	bundleFile   = "bundle.tar.gz"
 	manifestFile = "manifest.json"
-	leaseFile    = "lease.json"
 	revFile      = "rev"
 	lockFile     = ".lock"
 	deletedFile  = "deleted"
+	leaseFile    = "lease.json" // left by hauth 0.2.0
 )
 
 // Store is a file-backed store.Store.
@@ -103,16 +103,6 @@ func readRev(dir string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func readLease(dir string) store.Lease {
-	var l store.Lease
-	data, err := os.ReadFile(filepath.Join(dir, leaseFile))
-	if err != nil {
-		return l
-	}
-	_ = json.Unmarshal(data, &l)
-	return l
-}
-
 func writeFileAtomic(abs string, content []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(abs), ".tmp-*")
 	if err != nil {
@@ -128,12 +118,9 @@ func writeFileAtomic(abs string, content []byte) error {
 		tmp.Close()
 		return err
 	}
-	// A lease is renewed all the time and means nothing after a crash.
-	if filepath.Base(abs) != leaseFile {
-		if err := tmp.Sync(); err != nil {
-			tmp.Close()
-			return err
-		}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
@@ -141,20 +128,11 @@ func writeFileAtomic(abs string, content []byte) error {
 	return os.Rename(name, abs)
 }
 
-func writeLease(dir string, l store.Lease) error {
-	data, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(dir, leaseFile), data)
-}
-
-func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, string, store.Lease, error) {
+func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, string, error) {
 	dir := s.harnessDir(user, harness)
 	var (
 		b   bundle.Bundle
 		rev string
-		l   store.Lease
 	)
 	err := s.withLock(ctx, dir, func() error {
 		rev = readRev(dir)
@@ -175,13 +153,12 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 		if err != nil {
 			return fmt.Errorf("read bundle: %w", err)
 		}
-		l = readLease(dir)
 		return nil
 	})
 	if err != nil {
-		return bundle.Bundle{}, "", store.Lease{}, err
+		return bundle.Bundle{}, "", err
 	}
-	return b, rev, l, nil
+	return b, rev, nil
 }
 
 func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, expectRev string) (string, error) {
@@ -225,52 +202,6 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 	return newRev, nil
 }
 
-func (s *Store) Acquire(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
-	dir := s.harnessDir(user, harness)
-	var out store.Lease
-	err := s.withLock(ctx, dir, func() error {
-		cur := readLease(dir)
-		now := time.Now()
-		if cur.Live(now) && cur.Holder != instance {
-			out = cur
-			return store.ErrLeaseHeld
-		}
-		out = store.Lease{Holder: instance, ExpiresAt: now.Add(ttl)}
-		return writeLease(dir, out)
-	})
-	return out, err
-}
-
-func (s *Store) Renew(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
-	dir := s.harnessDir(user, harness)
-	var out store.Lease
-	err := s.withLock(ctx, dir, func() error {
-		cur := readLease(dir)
-		if cur.Holder != instance {
-			out = cur
-			return store.ErrLeaseHeld
-		}
-		out = store.Lease{Holder: instance, ExpiresAt: time.Now().Add(ttl)}
-		return writeLease(dir, out)
-	})
-	return out, err
-}
-
-func (s *Store) Release(ctx context.Context, user, harness, instance string) error {
-	dir := s.harnessDir(user, harness)
-	return s.withLock(ctx, dir, func() error {
-		cur := readLease(dir)
-		if cur.Holder != instance {
-			return nil
-		}
-		err := os.Remove(filepath.Join(dir, leaseFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return err
-	})
-}
-
 func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 	userDir := filepath.Join(s.root, sanitize(user))
 	dirents, err := os.ReadDir(userDir)
@@ -306,7 +237,6 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 				Rev:       rev,
 				UpdatedAt: m.CreatedAt,
 				Instance:  m.Instance,
-				Lease:     readLease(dir),
 			}
 			return nil
 		})

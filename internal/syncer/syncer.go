@@ -1,6 +1,6 @@
 // Package syncer orchestrates restore, watch, and push between the local
 // home directory and the store. It is the only place that combines the
-// adapter registry, bundles, source detection, and leases.
+// adapter registry, bundles, and source detection.
 //
 // The push rules encode the "never adopt silently" decision: hauth pushes a
 // harness only when a restored-state record exists for it locally (hauth
@@ -17,7 +17,6 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/bundle"
-	"github.com/aslafy-z/hauth/internal/lease"
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 )
@@ -29,8 +28,6 @@ type Config struct {
 	Instance string
 	Home     string
 	StateDir string
-	// TTL is the lease duration; <= 0 means lease.DefaultTTL.
-	TTL time.Duration
 	// Debounce delays a push after a file event; <= 0 means 2s.
 	Debounce time.Duration
 	// Poll is how often the store is compared with the files here; <= 0 means
@@ -40,28 +37,15 @@ type Config struct {
 	Logf func(format string, args ...any)
 }
 
-// SyncStatus describes one harness's sync state for the kiosk and CLI.
-type SyncStatus struct {
-	Harness     string                `json:"harness"`
-	Policy      adapter.RefreshPolicy `json:"-"`
-	PolicyName  string                `json:"policy"`
-	LeaseHolder string                `json:"lease_holder,omitempty"`
-	WeHold      bool                  `json:"we_hold"`
-	LastPush    time.Time             `json:"last_push,omitzero"`
-	LastError   string                `json:"last_error,omitempty"`
-}
-
 type harnessState struct {
-	lastPush time.Time
-	lastErr  string
-	paused   int
-	busy     chan struct{} // holds one: a sync runs
+	lastErr string
+	paused  int
+	busy    chan struct{} // holds one: a sync runs
 }
 
 // Syncer implements the agent's store side.
 type Syncer struct {
-	cfg    Config
-	leases *lease.Manager
+	cfg Config
 
 	mu    sync.Mutex
 	state map[string]*harnessState
@@ -76,14 +60,10 @@ func New(cfg Config) *Syncer {
 		cfg.Poll = 30 * time.Second
 	}
 	return &Syncer{
-		cfg:    cfg,
-		leases: lease.NewManager(cfg.Store, cfg.User, cfg.Instance, cfg.TTL),
-		state:  map[string]*harnessState{},
+		cfg:   cfg,
+		state: map[string]*harnessState{},
 	}
 }
-
-// Leases exposes the lease manager for callers that need holder decisions.
-func (s *Syncer) Leases() *lease.Manager { return s.leases }
 
 func (s *Syncer) logf(format string, args ...any) {
 	if s.cfg.Logf != nil {
@@ -118,14 +98,6 @@ func (s *Syncer) lastErr(harness string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return st.lastErr
-}
-
-func (s *Syncer) recordPush(harness string) {
-	st := s.hstate(harness)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st.lastPush = time.Now()
-	st.lastErr = ""
 }
 
 // take waits for the sync of a harness that runs, if any, and keeps others from
@@ -276,9 +248,8 @@ func (h *Held) SignedIn(ctx context.Context, host string) error {
 	return err
 }
 
-// DeleteHarness removes the stored bundle, forgets the local restored
-// record, and releases any lease we hold. It returns store.ErrNotFound when
-// nothing was stored.
+// DeleteHarness removes the stored bundle and forgets the local record. It
+// returns store.ErrNotFound when nothing was stored.
 func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
 	free, err := s.take(ctx, harness)
 	if err != nil {
@@ -290,32 +261,5 @@ func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
 		return err
 	}
 	source.ClearRestored(s.cfg.StateDir, harness)
-	return errors.Join(err, s.leases.Release(ctx, harness))
-}
-
-// Status summarizes all registered syncable harnesses.
-func (s *Syncer) Status(ctx context.Context) []SyncStatus {
-	var out []SyncStatus
-	now := time.Now()
-	for _, a := range adapter.All() {
-		if a.Refresh() == adapter.RefreshNone {
-			continue
-		}
-		st := s.hstate(a.Name())
-		s.mu.Lock()
-		item := SyncStatus{
-			Harness:    a.Name(),
-			Policy:     a.Refresh(),
-			PolicyName: a.Refresh().String(),
-			LastPush:   st.lastPush,
-			LastError:  st.lastErr,
-		}
-		s.mu.Unlock()
-		if _, _, l, err := s.cfg.Store.Get(ctx, s.cfg.User, a.Name()); err == nil && l.Live(now) {
-			item.LeaseHolder = l.Holder
-			item.WeHold = l.Holder == s.cfg.Instance
-		}
-		out = append(out, item)
-	}
-	return out
+	return err
 }

@@ -41,7 +41,7 @@ func storeEnv(f *rootFlags) (*env, error) {
 func newStoreListCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the sign-ins in the store and which host holds each",
+		Short: "List the sign-ins in the store",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
@@ -53,17 +53,13 @@ func newStoreListCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "CLI\tREV\tUPDATED\tBY\tLEASE")
+			fmt.Fprintln(w, "CLI\tREV\tUPDATED\tBY")
 			for _, en := range entries {
-				lease := ""
-				if en.Lease.Live(time.Now()) {
-					lease = fmt.Sprintf("%s (until %s)", en.Lease.Holder, en.Lease.ExpiresAt.Local().Format(time.TimeOnly))
-				}
 				updated := ""
 				if !en.UpdatedAt.IsZero() {
 					updated = en.UpdatedAt.Local().Format(time.DateTime)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", en.Harness, en.Rev, updated, en.Instance, lease)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", en.Harness, en.Rev, updated, en.Instance)
 			}
 			return w.Flush()
 		},

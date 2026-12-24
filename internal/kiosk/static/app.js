@@ -446,7 +446,6 @@ function renderDetail(h) {
       : [["Account", h.account], ["Server", hosts.length && hosts[0].host !== h.default_host ? hosts[0].host : ""]]),
     ["Valid until", h.login_ends_at ? new Date(h.login_ends_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""],
     ["Checked", h.source === "none" ? "" : state.checking[h.name] ? "now…" : relTime(h.checked_at)],
-    ["In use by", h.lease_holder, true],
   ]));
 
   const menu = el("div", "menu");

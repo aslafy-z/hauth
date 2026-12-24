@@ -122,51 +122,34 @@ func TestLogoutHost(t *testing.T) {
 	}
 }
 
-// Another machine keeps the login fresh: this one may have an old copy, and
-// must not put it, or nothing, in the place of the stored one.
-func TestLogoutHostLeavesOthersCredentials(t *testing.T) {
-	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"} {
-		t.Setenv(k, "")
-	}
+// A workspace signs out while another one runs, and that one follows.
+func TestSignOutBesideAnotherWorkspace(t *testing.T) {
+	noGlabEnv(t)
 	ctx := context.Background()
 	st := file.New(t.TempDir())
-	machine := func(name string) (*App, common.Config) {
-		cfg := common.Config{Home: t.TempDir(), StateDir: t.TempDir(), Runner: func(context.Context, string, ...string) (string, string, int, error) {
-			t.Error("a sign-out ran")
-			return "", "", 1, nil
-		}}
-		s := syncer.New(syncer.Config{Store: st, User: "me", Instance: name, Home: cfg.Home, StateDir: cfg.StateDir, TTL: time.Minute})
-		return New(Config{Home: cfg.Home, StateDir: cfg.StateDir, Syncer: s}), cfg
-	}
-	one, oneCfg := machine("one")
-	two, twoCfg := machine("two")
-	path := filepath.Join(oneCfg.Home, ".config", "glab-cli", "config.yml")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	var one *glabMachine
+	one = newGlabMachine(t, st, "one", func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+		if args[1] == "logout" {
+			one.write(t, "git.example.com", "b")
+		}
+		return "", "", 0, nil
+	})
+	two := newGlabMachine(t, st, "two", nil)
+	two.write(t, "gitlab.com", "a", "git.example.com", "b")
+	if err := two.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("hosts:\n    gitlab.com:\n        token: x\n        user: me\n"), 0o600); err != nil {
+	run, stop := context.WithCancel(ctx)
+	done := make(chan error)
+	go func() { done <- two.cfg.Syncer.Run(run) }()
+	defer func() { stop(); <-done }()
+	if err := one.cfg.Syncer.RestoreAll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	useGlab(oneCfg)
-	if held, _, err := one.cfg.Syncer.Leases().EnsureHolder(ctx, "glab"); err != nil || !held {
-		t.Fatal(held, err)
-	}
-	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+	if err := one.LogoutHost(ctx, "glab", "gitlab.com"); err != nil {
 		t.Fatal(err)
 	}
-	useGlab(twoCfg)
-	if err := two.cfg.Syncer.RestoreAll(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := two.LogoutHost(ctx, "glab", "gitlab.com"); err == nil || !strings.Contains(err.Error(), "owned by one") {
-		t.Errorf("LogoutHost: %v", err)
-	}
-	if err := two.Logout(ctx, "glab"); err == nil {
-		t.Error("Logout went through")
-	}
-	if _, _, _, err := st.Get(ctx, "me", "glab"); err != nil {
-		t.Errorf("the store: %v", err)
-	}
+	eventually(t, "the other one follows", func() bool { return two.has("git.example.com=b") })
 }
 
 // glabMachine is a workspace signed in to gitlab.com as told, with glab's file.
@@ -179,7 +162,7 @@ func newGlabMachine(t *testing.T, st store.Store, name string, run common.Runner
 	t.Helper()
 	cfg := common.Config{Home: t.TempDir(), StateDir: t.TempDir(), Runner: run}
 	s := syncer.New(syncer.Config{Store: st, User: "me", Instance: name, Home: cfg.Home, StateDir: cfg.StateDir,
-		TTL: time.Minute, Poll: 20 * time.Millisecond, Debounce: 10 * time.Millisecond})
+		Poll: 20 * time.Millisecond, Debounce: 10 * time.Millisecond})
 	m := &glabMachine{New(Config{Home: cfg.Home, StateDir: cfg.StateDir, Syncer: s, Logf: t.Logf}), cfg.Home, filepath.Join(cfg.Home, ".config", "glab-cli", "config.yml")}
 	if err := os.MkdirAll(filepath.Dir(m.file), 0o700); err != nil {
 		t.Fatal(err)
@@ -381,7 +364,7 @@ func TestLogoutWhileSyncing(t *testing.T) {
 	if !one.has("") {
 		t.Error("still signed in")
 	}
-	if _, _, _, err := st.Get(ctx, "me", "glab"); !errors.Is(err, store.ErrDeleted) {
+	if _, _, err := st.Get(ctx, "me", "glab"); !errors.Is(err, store.ErrDeleted) {
 		t.Errorf("the store: %v", err)
 	}
 }

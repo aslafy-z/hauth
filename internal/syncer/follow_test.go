@@ -49,30 +49,34 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("never: %s", what)
 }
 
-func holder(t *testing.T, st store.Store, a *fakeAdapter) string {
+// runs is run, and returns once the loop has compared everything.
+func (ws *workspace) runs(t *testing.T, st store.Store) (stop func()) {
 	t.Helper()
-	_, _, l, err := st.Get(context.Background(), "alice", a.Name())
-	if err != nil {
+	other := newFakeAdapter(adapter.RefreshStable)
+	ws.writeCreds(t, other, "v1")
+	if err := ws.sync.Adopt(context.Background(), other.Name()); err != nil {
 		t.Fatal(err)
 	}
-	if !l.Live(time.Now()) {
-		return ""
-	}
-	return l.Holder
+	ws.writeCreds(t, other, "v2")
+	stop = ws.run(t)
+	eventually(t, "the loop runs", func() bool {
+		_, rev, _ := st.Get(context.Background(), "alice", other.Name())
+		return rev == "2"
+	})
+	return stop
 }
 
-// A login that a CLI renews in one workspace reaches the others, whichever
-// holds the lease: the one they have no longer works.
+// A login that a CLI renews in one workspace reaches the others: the one
+// they have no longer works.
 func TestWorkspacesFollowEachOther(t *testing.T) {
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.writeCreds(t, fa, "v1")
 	if err := one.sync.Adopt(context.Background(), fa.Name()); err != nil {
 		t.Fatal(err)
 	}
 	one.run(t)
-	eventually(t, "one holds the lease", func() bool { return holder(t, st, fa) == "one" })
 	two.run(t)
 	eventually(t, "two has the login", func() bool { return two.readCreds(t, fa) == "v1" })
 
@@ -80,9 +84,6 @@ func TestWorkspacesFollowEachOther(t *testing.T) {
 	eventually(t, "two follows one", func() bool { return two.readCreds(t, fa) == "v2" })
 	two.writeCreds(t, fa, "v3")
 	eventually(t, "one follows two", func() bool { return one.readCreds(t, fa) == "v3" })
-	if h := holder(t, st, fa); h != "one" {
-		t.Errorf("the lease went to %q", h)
-	}
 	for _, ws := range []*workspace{one, two} {
 		eventually(t, ws.name+" knows the login as its own", func() bool {
 			src, _ := source.Resolve(fa, ws.home, ws.state)
@@ -95,7 +96,7 @@ func TestWorkspacesFollowEachOther(t *testing.T) {
 func TestRenewedWhileStopped(t *testing.T) {
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	ws := newWorkspace(t, st, "one", time.Minute)
+	ws := newWorkspace(t, st, "one")
 	ws.writeCreds(t, fa, "v1")
 	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
 		t.Fatal(err)
@@ -106,29 +107,25 @@ func TestRenewedWhileStopped(t *testing.T) {
 		src, _ := source.Resolve(fa, ws.home, ws.state)
 		return src == adapter.SourceStore
 	})
-	if _, rev, _, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" || ws.readCreds(t, fa) != "v2" {
+	if _, rev, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" || ws.readCreds(t, fa) != "v2" {
 		t.Errorf("rev %s, here %q", rev, ws.readCreds(t, fa))
 	}
 }
 
-// Stopping stores the last change and gives the lease back.
+// Stopping stores the last change.
 func TestStopStoresTheLastChange(t *testing.T) {
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	ws := newWorkspace(t, st, "one", time.Minute)
+	ws := newWorkspace(t, st, "one")
 	ws.writeCreds(t, fa, "v1")
 	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
 		t.Fatal(err)
 	}
-	stop := ws.run(t)
-	eventually(t, "the lease is held", func() bool { return holder(t, st, fa) == "one" })
+	stop := ws.runs(t, st)
 	ws.writeCreds(t, fa, "v2")
 	stop()
-	if _, rev, _, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" {
+	if _, rev, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" {
 		t.Errorf("rev %s", rev)
-	}
-	if h := holder(t, st, fa); h != "" {
-		t.Errorf("the lease stays with %q", h)
 	}
 }
 
@@ -138,7 +135,7 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, gone, own := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "gone", time.Minute), newWorkspace(t, st, "own", time.Minute)
+	one, gone, own := newWorkspace(t, st, "one"), newWorkspace(t, st, "gone"), newWorkspace(t, st, "own")
 	one.writeCreds(t, fa, "v1")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
@@ -164,7 +161,7 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 
 	// Signed out elsewhere: what is stored holds no login any more.
 	one.run(t)
-	_, rev, _, err := st.Get(ctx, "alice", fa.Name())
+	_, rev, err := st.Get(ctx, "alice", fa.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +174,7 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the login is stored again", func() bool {
-		b, _, _, err := st.Get(ctx, "alice", fa.Name())
+		b, _, err := st.Get(ctx, "alice", fa.Name())
 		return err == nil && len(b.Manifest.Files) == 1
 	})
 	if src, _ := source.Resolve(fa, one.home, one.state); src != adapter.SourceStore || one.readCreds(t, fa) != "v2" {
@@ -226,19 +223,15 @@ func (ws *workspace) push(t *testing.T, name string, want bool) {
 	}
 }
 
-// A change of the settings does not carry an old login back into the store,
-// not even from the workspace that holds the lease.
+// A change of the settings does not carry an old login back into the store.
 func TestSettingsDoNotBringBackAnOldLogin(t *testing.T) {
 	ctx := context.Background()
 	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
 		a := newSettledAdapter(policy)
 		st := file.New(t.TempDir())
-		one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+		one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 		one.write(t, a.token("t"), "v1")
 		if err := one.sync.Adopt(ctx, a.name); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := one.sync.Leases().EnsureHolder(ctx, a.name); err != nil {
 			t.Fatal(err)
 		}
 		if err := two.sync.RestoreAll(ctx); err != nil {
@@ -264,7 +257,7 @@ func TestNoLoginIsNotStored(t *testing.T) {
 	ctx := context.Background()
 	a := newSettledAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	one.write(t, a.token("t"), "v1")
 	one.write(t, a.settings(), "s")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
@@ -272,7 +265,7 @@ func TestNoLoginIsNotStored(t *testing.T) {
 	}
 	stored := func(what string) {
 		t.Helper()
-		if b, rev, _, err := st.Get(ctx, "alice", a.name); err != nil || rev != "1" || len(b.Manifest.Logins) != 1 {
+		if b, rev, err := st.Get(ctx, "alice", a.name); err != nil || rev != "1" || len(b.Manifest.Logins) != 1 {
 			t.Errorf("%s: rev %s, %v", what, rev, err)
 		}
 	}
@@ -294,7 +287,7 @@ func TestSignedOutByHand(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	one.writeCreds(t, fa, "v1")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
@@ -307,12 +300,10 @@ func TestSignedOutByHand(t *testing.T) {
 	}
 	remove()
 	one.push(t, fa.Name(), false)
-	if _, rev, _, err := st.Get(ctx, "alice", fa.Name()); err != nil || rev != "1" {
+	if _, rev, err := st.Get(ctx, "alice", fa.Name()); err != nil || rev != "1" {
 		t.Errorf("the store follows: rev %s, %v", rev, err)
 	}
-	stop := one.run(t)
-	eventually(t, "one runs", func() bool { return holder(t, st, fa) == "one" })
-	stop()
+	one.runs(t, st)()
 	if got := one.readCreds(t, fa); got != "" {
 		t.Errorf("a start brought back %q", got)
 	}
@@ -329,7 +320,7 @@ func TestReplacedTokenGoesAway(t *testing.T) {
 	ctx := context.Background()
 	a := newSettledAdapter(adapter.RefreshStable)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.write(t, a.token("old"), "1")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
@@ -359,7 +350,7 @@ func TestDeletedStaysDeleted(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, st, "two")
 	one.writeCreds(t, fa, "v1")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
@@ -387,7 +378,7 @@ func TestLinkedLogin(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, linked := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "linked", time.Minute)
+	one, linked := newWorkspace(t, st, "one"), newWorkspace(t, st, "linked")
 	one.writeCreds(t, fa, "stored")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
@@ -436,7 +427,7 @@ func TestPause(t *testing.T) {
 	ctx := context.Background()
 	fa := newFakeAdapter(adapter.RefreshStable)
 	st := file.New(t.TempDir())
-	one := newWorkspace(t, st, "one", time.Minute)
+	one := newWorkspace(t, st, "one")
 	one.writeCreds(t, fa, "v1")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
@@ -444,7 +435,7 @@ func TestPause(t *testing.T) {
 	stop := one.run(t)
 	defer stop()
 	rev := func() string {
-		_, rev, _, _ := st.Get(ctx, "alice", fa.Name())
+		_, rev, _ := st.Get(ctx, "alice", fa.Name())
 		return rev
 	}
 	held := make([]*syncer.Held, 2) // a second sign-in takes the place of the first

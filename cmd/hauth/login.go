@@ -107,14 +107,7 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		defer kept.Release()
 	}
 	if a, ok := adapter.Get(harness); ok {
-		// Tokens that another machine keeps fresh are not this one's to renew.
-		held := true
-		if e.syncer != nil && !noStore {
-			held, _, _ = e.syncer.Leases().EnsureHolder(ctx, harness)
-		}
-		if held {
-			adapter.RenewOthers(ctx, a, m.Site)
-		}
+		adapter.RenewOthers(ctx, a, m.Site)
 	}
 	s, err := session.Start(ctx, harness, m, opts)
 	if err != nil {
