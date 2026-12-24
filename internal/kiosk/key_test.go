@@ -81,8 +81,11 @@ func TestAccessKey(t *testing.T) {
 	}
 	for origin, secure := range map[string]bool{"https://192.0.2.7:43117": true, "http://192.0.2.7:43117": false} {
 		res := do("POST", "/api/open", `{"key":"`+key+`"}`, nil, "Origin", origin)
-		if res.StatusCode != http.StatusOK || len(res.Cookies()) != 1 || res.Cookies()[0].Secure != secure {
-			t.Errorf("opened from %s: %d, %v", origin, res.StatusCode, res.Cookies())
+		if res.StatusCode != http.StatusOK || len(res.Cookies()) != 1 || res.Cookies()[0].Secure != secure || strings.HasPrefix(res.Cookies()[0].Name, "__Host-") != secure {
+			t.Fatalf("opened from %s: %d, %v", origin, res.StatusCode, res.Cookies())
+		}
+		if res := do("GET", "/api/status", "", res.Cookies()); res.StatusCode != http.StatusOK {
+			t.Errorf("then, from %s: %d", origin, res.StatusCode)
 		}
 	}
 	if res := do("POST", "/api/open", `{"key":"`+key+`"}`, nil, "Origin", "https://evil.example"); res.StatusCode != http.StatusForbidden {
@@ -274,6 +277,50 @@ func TestNewKeyEndsOpenConnections(t *testing.T) {
 	}
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("terminal ended with %v", err)
+	}
+}
+
+// A client that reads nothing blocks what is written to it, not its own end.
+func TestNewKeyEndsStalledTerminal(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "page.key")
+	key, err := NewKey(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := newStubController()
+	ctrl.session = newStubSession()
+	s, err := New(ctrl, Options{KeyFile: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.recheck, s.pong = 100*time.Millisecond, 50*time.Millisecond
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	name, value := cookieFor(key)
+	term, _, err := websocket.Dial(ctx, ts.URL+"/ws/sessions/sess-1", &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {name + "=" + value}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = term.CloseNow() }()
+	for blocked := false; !blocked; {
+		select {
+		case ctrl.session.output <- make([]byte, 1<<20):
+		case <-time.After(200 * time.Millisecond):
+			blocked = true
+		}
+	}
+	if _, err := NewKey(file); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * s.recheck)
+	_ = term.Write(ctx, websocket.MessageBinary, []byte("late"))
+	time.Sleep(200 * time.Millisecond)
+	ctrl.session.mu.Lock()
+	defer ctrl.session.mu.Unlock()
+	if len(ctrl.session.written) != 0 {
+		t.Errorf("the old link still types: %q", ctrl.session.written)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -43,8 +44,17 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 			listen := envOr("HAUTH_LISTEN", h.Listen())
 			file := kiosk.KeyFile(e.home)
 			key, err := kiosk.ReadKey(file)
+			wrong := fmt.Errorf("the page on %s does not go by the key of this user. Run this as the user that hauth runs as (sudo -iu agent hauth link), and restart hauth if it was updated since it started", listen)
+			if answer(cmd.Context(), listen, key) == http.StatusUnauthorized {
+				return wrong
+			}
 			if renew {
+				first := errors.Is(err, fs.ErrNotExist)
 				key, err = kiosk.NewKey(file)
+				if err == nil && first && answer(cmd.Context(), listen, "") == http.StatusOK {
+					_ = os.Remove(file) // a hauth of this user would ask for it
+					return wrong
+				}
 			}
 			if errors.Is(err, fs.ErrNotExist) {
 				if local, err := kiosk.IsLoopback(listen); err == nil && !local {
@@ -55,8 +65,8 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if opensWithoutKey(cmd.Context(), listen) {
-				return fmt.Errorf("the page on %s opens without this key. Run this as the user that hauth runs as (sudo -iu agent hauth link), and restart hauth if it was updated since it started", listen)
+			if answer(cmd.Context(), listen, "") == http.StatusOK {
+				return wrong
 			}
 			if at == "" {
 				at = listen
@@ -71,20 +81,23 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 	return cmd
 }
 
-// opensWithoutKey asks the page itself. One that does not answer is not
-// running, or not yet.
-func opensWithoutKey(ctx context.Context, listen string) bool {
+// answer is the status that the page gives to a browser with a key, or without
+// any. One that does not answer, 0, is not running, or not yet.
+func answer(ctx context.Context, listen, key string) int {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	// The part after the # stays here.
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(kiosk.Link(listen, "localhost", ""), "#")+"api/status", nil)
 	if err != nil {
-		return false
+		return 0
+	}
+	if key != "" {
+		kiosk.AddKey(req, key)
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	_ = res.Body.Close()
-	return res.StatusCode == http.StatusOK
+	return res.StatusCode
 }

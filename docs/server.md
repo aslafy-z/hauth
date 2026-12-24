@@ -82,6 +82,7 @@ It only listens on `127.0.0.1:43117`, and has no password there: every account a
     proxy_pass http://127.0.0.1:43117;
     proxy_http_version 1.1;
     proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
   }

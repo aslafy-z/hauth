@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -40,12 +41,41 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 	output, unsubscribe := sess.Subscribe()
 	defer unsubscribe()
 
+	// Apart from what follows, so that a client that reads nothing, and blocks
+	// what is written to it, is out in time too.
+	var out atomic.Bool
+	go func() {
+		defer cancel()
+		recheck := time.NewTicker(s.recheck)
+		defer recheck.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-recheck.C:
+			}
+			if !s.stillIn(r) {
+				out.Store(true)
+				conn.Close(websocket.StatusPolicyViolation, "the access key changed")
+				return
+			}
+			// Proxies close a connection that says nothing for a minute, and
+			// a phone that left does not say so.
+			alive, stop := context.WithTimeout(ctx, s.pong)
+			err := conn.Ping(alive)
+			stop()
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	// Client -> pty.
 	go func() {
 		defer cancel()
 		for {
 			typ, data, err := conn.Read(ctx)
-			if err != nil {
+			if err != nil || out.Load() {
 				return
 			}
 			switch typ {
@@ -62,28 +92,12 @@ func (s *Server) handleSessionWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	recheck := time.NewTicker(s.recheck)
-	defer recheck.Stop()
-
 	// pty -> client: ring replay first (Subscribe guarantees it), then live.
 	for {
 		select {
 		case <-ctx.Done():
 			conn.Close(websocket.StatusNormalClosure, "")
 			return
-		case <-recheck.C:
-			if !s.stillIn(r) {
-				conn.Close(websocket.StatusPolicyViolation, "the access key changed")
-				return
-			}
-			// Proxies close a connection that says nothing for a minute, and
-			// a phone that left does not say so.
-			alive, stop := context.WithTimeout(ctx, 10*time.Second)
-			err := conn.Ping(alive)
-			stop()
-			if err != nil {
-				return
-			}
 		case <-sess.Done():
 			// Drain whatever the subscription still buffers, then close.
 			for {

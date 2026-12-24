@@ -545,6 +545,11 @@ function over(s) {
   return s.state === "succeeded";
 }
 
+// What the sheet shows of a session. The page redraws with each event, whatever
+// it is about: only a change here redraws the sheet, so that the focus, the
+// scroll and an error stay.
+let drawn;
+
 function renderFlow(h, s) {
   s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
@@ -567,6 +572,11 @@ function renderFlow(h, s) {
     }
     return;
   }
+  const terminal = s.tool === "connect" || s.tool === "shell";
+  if (terminal) state.termOpen = true; // it is all there is to see
+  const shows = JSON.stringify([h.name, { ...s, typed: "" }, state.termOpen, dockMedia.matches]);
+  if (drawn && drawn.shows === shows && drawn.mark.isConnected) return;
+  const typing = state.term && state.term.el.contains(document.activeElement);
   sheetBody.textContent = "";
   const finished = s.state !== "running";
 
@@ -651,7 +661,6 @@ function renderFlow(h, s) {
   }
 
   if (finished) {
-    const terminal = s.tool === "connect" || s.tool === "shell";
     const what = terminal ? "It stopped with an error." : s.tool ? "Setup failed." : s.install ? "Could not install." : "Could not sign in.";
     if (s.state === "succeeded") sheetBody.append(el("p", "hint", "Finished. Go back once you have read it."));
     else sheetBody.append(el("div", "outcome bad", s.error ? `${what.replace(/\.$/, "")}: ${s.error}` : state.termOpen ? what : `${what} Show details to see why.`));
@@ -679,9 +688,11 @@ function renderFlow(h, s) {
   }
 
   const tools = el("div", "session-tools");
-  const termBtn = el("button", "linkish", state.termOpen ? "Hide details" : "Show details");
-  termBtn.addEventListener("click", () => toggleTerm());
-  tools.append(termBtn);
+  if (!terminal) {
+    const termBtn = el("button", "linkish", state.termOpen ? "Hide details" : "Show details");
+    termBtn.addEventListener("click", () => toggleTerm());
+    tools.append(termBtn);
+  }
   // A token can have fewer rights than its owner.
   if (s.site && s.method !== "token" && !finished) {
     const other = el("button", "linkish", "Use an access token");
@@ -689,7 +700,7 @@ function renderFlow(h, s) {
     tools.append(other);
   }
   if (!finished) {
-    const cancel = el("button", "linkish", s.tool === "connect" || s.tool === "shell" ? "Close" : "Cancel");
+    const cancel = el("button", "linkish", terminal ? "Close" : "Cancel");
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
     tools.append(cancel);
   }
@@ -705,6 +716,7 @@ function renderFlow(h, s) {
   termHost.id = "term-host";
   termHost.hidden = !state.termOpen || docked;
   sheetBody.append(termHost);
+  drawn = { shows, mark: termHost };
   if (docked) {
     termPanel.textContent = "";
     const host = el("div", "term");
@@ -714,6 +726,7 @@ function renderFlow(h, s) {
     sheetBody.append(keybar());
     mountTerm(s, termHost);
   }
+  if (typing && state.term) state.term.term.focus();
 }
 
 const termPanel = $("#term-panel");
@@ -837,7 +850,7 @@ function dial(t) {
     if (++t.refused === 3 && !connEl.textContent) {
       t.term.write("\r\nThe terminal does not connect. A proxy in front of hauth has to pass WebSockets on.\r\n");
     }
-    setTimeout(() => { if (state.term === t) dial(t); }, 1000);
+    setTimeout(() => { if (state.term === t && t.ws === ws) dial(t); }, 1000);
   };
 }
 
@@ -1031,6 +1044,7 @@ function seedSessions() {
       putSession(h.name, {
         id: h.session_id,
         state: h.session_state,
+        tool: TOOL_OF_METHOD[h.session_method],
         input: h.session_input || "none",
         site: h.session_site,
         method: h.session_method,
@@ -1040,6 +1054,7 @@ function seedSessions() {
         prompt: h.session_prompt,
       });
     } else if (s && s.id === h.session_id) {
+      s.tool = TOOL_OF_METHOD[h.session_method];
       s.site = h.session_site || s.site;
       s.input = h.session_input || s.input;
       s.method = h.session_method || s.method;
