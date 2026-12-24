@@ -104,6 +104,15 @@ func (g *ghAdapter) logins() []common.HostEntry {
 	return Logins(data)
 }
 
+// FilterFile keeps a file without a login out of the store.
+func (g *ghAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
+	return content, len(Logins(content)) > 0
+}
+
+func (g *ghAdapter) MergeHosts(_ string, local, stored []byte, host string) []byte {
+	return common.MergeHosts(local, stored, "", host)
+}
+
 func (g *ghAdapter) Hosts() []string { return common.HostNames(g.logins()) }
 
 var statusAcctRe = regexp.MustCompile(`account (\S+)|Logged in to \S+ as (\S+)`)

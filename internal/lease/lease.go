@@ -1,6 +1,5 @@
-// Package lease applies the refresh-policy rules from the design: Rotating
-// harnesses are refreshed by exactly one instance (the lease holder), Stable
-// harnesses are last-writer-wins, None harnesses never sync.
+// Package lease keeps two instances from signing in to the same harness at once,
+// or from changing a login that another one looks after.
 package lease
 
 import (
@@ -8,7 +7,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/store"
 )
 
@@ -47,19 +45,6 @@ func (m *Manager) EnsureHolder(ctx context.Context, harness string) (held bool, 
 		return false, "", err
 	}
 	return true, m.instance, nil
-}
-
-// ShouldPush reports whether this instance may push harness under policy.
-func (m *Manager) ShouldPush(ctx context.Context, harness string, policy adapter.RefreshPolicy) (bool, error) {
-	switch policy {
-	case adapter.RefreshNone:
-		return false, nil
-	case adapter.RefreshStable:
-		return true, nil
-	default:
-		held, _, err := m.EnsureHolder(ctx, harness)
-		return held, err
-	}
 }
 
 // RunRenewal renews the lease at TTL/3 until ctx is canceled, then releases

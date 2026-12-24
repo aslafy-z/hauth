@@ -2,6 +2,7 @@ package syncer_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -166,6 +167,7 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// As hauth 0.2.0 did.
 	empty, err := bundle.Pack(t.TempDir(), fa.Name(), "else", fa.Paths(), fa.IdentityPaths(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +178,198 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if src, _ := source.Resolve(fa, one.home, one.state); src != adapter.SourceStore || one.readCreds(t, fa) != "v2" {
 		t.Errorf("source %v, login %q", src, one.readCreds(t, fa))
+	}
+}
+
+// settledAdapter has settings beside its login, and any number of tokens.
+type settledAdapter struct{ *fakeAdapter }
+
+func newSettledAdapter(policy adapter.RefreshPolicy) settledAdapter {
+	a := settledAdapter{&fakeAdapter{name: fmt.Sprintf("set%s%d", policy, adapterSeq.Add(1)), policy: policy}}
+	adapter.Register(a)
+	return a
+}
+
+func (a settledAdapter) Paths() []string {
+	return []string{a.IdentityPaths()[0], a.settings()}
+}
+func (a settledAdapter) IdentityPaths() []string { return []string{".config/" + a.name + "/tokens/**"} }
+func (a settledAdapter) settings() string        { return ".config/" + a.name + "/settings" }
+func (a settledAdapter) token(name string) string {
+	return ".config/" + a.name + "/tokens/" + name
+}
+
+func (ws *workspace) write(t *testing.T, rel, content string) {
+	t.Helper()
+	path := filepath.Join(ws.home, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (ws *workspace) read(rel string) string {
+	data, _ := os.ReadFile(filepath.Join(ws.home, rel))
+	return string(data)
+}
+
+func (ws *workspace) push(t *testing.T, name string, want bool) {
+	t.Helper()
+	if pushed, err := ws.sync.PushHarness(context.Background(), name, false); err != nil || pushed != want {
+		t.Errorf("%s: pushed %v, %v", ws.name, pushed, err)
+	}
+}
+
+// A change of the settings does not carry an old login back into the store,
+// not even from the workspace that holds the lease.
+func TestSettingsDoNotBringBackAnOldLogin(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
+		a := newSettledAdapter(policy)
+		st := file.New(t.TempDir())
+		one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+		one.write(t, a.token("t"), "v1")
+		if err := one.sync.Adopt(ctx, a.name); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := one.sync.Leases().EnsureHolder(ctx, a.name); err != nil {
+			t.Fatal(err)
+		}
+		if err := two.sync.RestoreAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		two.write(t, a.token("t"), "v2")
+		two.push(t, a.name, true)
+
+		one.write(t, a.settings(), "changed")
+		one.push(t, a.name, false)
+		if err := one.sync.Follow(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		if got := one.read(a.token("t")); got != "v2" {
+			t.Errorf("%s: one has %q", policy, got)
+		}
+		one.push(t, a.name, true)
+		if err := two.sync.Follow(ctx, a); err != nil || two.read(a.token("t")) != "v2" {
+			t.Errorf("%s: two has %q, %v", policy, two.read(a.token("t")), err)
+		}
+	}
+}
+
+// A sign-out in a terminal, or a file cut short, stays where it happened.
+func TestNoLoginIsNotStored(t *testing.T) {
+	ctx := context.Background()
+	a := newSettledAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one.write(t, a.token("t"), "v1")
+	one.write(t, a.settings(), "s")
+	if err := one.sync.Adopt(ctx, a.name); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(what string) {
+		t.Helper()
+		if b, rev, _, err := st.Get(ctx, "alice", a.name); err != nil || rev != "1" || !b.Manifest.HasLogin() {
+			t.Errorf("%s: rev %s, %v", what, rev, err)
+		}
+	}
+	one.write(t, a.token("t"), "")
+	one.push(t, a.name, false)
+	stored("an empty file")
+	if err := one.sync.Adopt(ctx, a.name); err == nil {
+		t.Error("nothing to adopt, and no error")
+	}
+
+	if err := os.Remove(filepath.Join(one.home, a.token("t"))); err != nil {
+		t.Fatal(err)
+	}
+	one.push(t, a.name, false)
+	stored("no file")
+	stop := one.run(t)
+	eventually(t, "one runs", func() bool {
+		_, _, l, _ := st.Get(ctx, "alice", a.name)
+		return l.Holder == "one"
+	})
+	stop()
+	if got := one.read(a.token("t")); got != "" {
+		t.Errorf("a start brought back %q", got)
+	}
+	if err := one.sync.RestoreAll(ctx); err != nil || one.read(a.token("t")) != "v1" {
+		t.Errorf("asked for, the login does not come back: %v", err)
+	}
+	if err := os.Remove(filepath.Join(one.home, a.token("t"))); err != nil {
+		t.Fatal(err)
+	}
+	stop = one.run(t)
+	eventually(t, "a file lost while hauth was stopped comes back", func() bool { return one.read(a.token("t")) == "v1" })
+	one.write(t, a.token("t"), "")
+	one.push(t, a.name, false)
+	stop()
+	one.run(t)
+	eventually(t, "a file cut short comes back", func() bool { return one.read(a.token("t")) == "v1" })
+}
+
+// A token that replaces another does not leave the old one behind.
+func TestReplacedTokenGoesAway(t *testing.T) {
+	ctx := context.Background()
+	a := newSettledAdapter(adapter.RefreshStable)
+	st := file.New(t.TempDir())
+	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one.write(t, a.token("old"), "1")
+	if err := one.sync.Adopt(ctx, a.name); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(one.home, a.token("old"))); err != nil {
+		t.Fatal(err)
+	}
+	one.write(t, a.token("new"), "2")
+	one.push(t, a.name, true)
+	if err := two.sync.Follow(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if two.read(a.token("old")) != "" || two.read(a.token("new")) != "2" {
+		t.Errorf("old %q, new %q", two.read(a.token("old")), two.read(a.token("new")))
+	}
+	if src, _ := source.Resolve(a, two.home, two.state); src != adapter.SourceStore {
+		t.Errorf("source %v", src)
+	}
+}
+
+// What was deleted from the store does not come back from another workspace,
+// until someone signs in again.
+func TestDeletedStaysDeleted(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one.writeCreds(t, fa, "v1")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.sync.DeleteHarness(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	two.writeCreds(t, fa, "v2")
+	two.push(t, fa.Name(), false)
+	two.writeCreds(t, fa, "v1")
+
+	one.writeCreds(t, fa, "again")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.sync.Follow(ctx, fa); err != nil || two.readCreds(t, fa) != "again" {
+		t.Errorf("two has %q, %v", two.readCreds(t, fa), err)
 	}
 }
 
@@ -226,4 +420,35 @@ func TestLinkedLogin(t *testing.T) {
 	if info, err := os.Lstat(linked.credPath(fa)); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Error("the link is gone")
 	}
+}
+
+// While a sign-in runs, what it writes is not stored before it ends.
+func TestPause(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshStable)
+	st := file.New(t.TempDir())
+	one := newWorkspace(t, st, "one", time.Minute)
+	one.writeCreds(t, fa, "v1")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	stop := one.run(t)
+	defer stop()
+	rev := func() string {
+		_, rev, _, _ := st.Get(ctx, "alice", fa.Name())
+		return rev
+	}
+	resume, again := one.sync.Pause(fa.Name()), one.sync.Pause(fa.Name())
+	for i := range 15 { // the first ones may come before the watch
+		one.writeCreds(t, fa, fmt.Sprint("half", i))
+		time.Sleep(20 * time.Millisecond)
+	}
+	resume()
+	resume()
+	time.Sleep(100 * time.Millisecond)
+	if got := rev(); got != "1" {
+		t.Errorf("stored during a sign-in: rev %s", got)
+	}
+	again()
+	eventually(t, "it is stored", func() bool { return rev() == "2" })
 }

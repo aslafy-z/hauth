@@ -3,6 +3,8 @@
 //
 //	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, lease.json, rev}
 //
+// An empty "deleted" takes their place after a Delete.
+//
 // The revision is a monotonically increasing integer serialized as a string.
 // A per-harness flock serializes read-modify-write cycles between processes;
 // CAS compares the rev file content against the caller's expectation.
@@ -30,6 +32,7 @@ const (
 	leaseFile    = "lease.json"
 	revFile      = "rev"
 	lockFile     = ".lock"
+	deletedFile  = "deleted"
 )
 
 // Store is a file-backed store.Store.
@@ -145,6 +148,9 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 	err := s.withLock(dir, func() error {
 		rev = readRev(dir)
 		if rev == "" {
+			if _, err := os.Lstat(filepath.Join(dir, deletedFile)); err == nil {
+				return store.ErrDeleted
+			}
 			return store.ErrNotFound
 		}
 		manData, err := os.ReadFile(filepath.Join(dir, manifestFile))
@@ -201,6 +207,7 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 	if err != nil {
 		return "", err
 	}
+	_ = os.Remove(filepath.Join(dir, deletedFile))
 	return newRev, nil
 }
 
@@ -303,10 +310,20 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 func (s *Store) Delete(ctx context.Context, user, harness string) error {
 	dir := s.harnessDir(user, harness)
 	return s.withLock(dir, func() error {
-		_, err := os.Lstat(filepath.Join(dir, bundleFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			err = store.ErrNotFound // a lease can be there alone
+		// The revision goes first: without it, there is no bundle.
+		var errs []error
+		found := false
+		for _, name := range []string{revFile, manifestFile, bundleFile, leaseFile} {
+			err := os.Remove(filepath.Join(dir, name))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			errs = append(errs, err)
+			found = found || name == bundleFile // a lease can be there alone
 		}
-		return errors.Join(err, os.RemoveAll(dir))
+		if !found {
+			return errors.Join(append(errs, store.ErrNotFound)...)
+		}
+		return errors.Join(append(errs, writeFileAtomic(filepath.Join(dir, deletedFile), nil))...)
 	})
 }

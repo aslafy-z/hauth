@@ -120,25 +120,28 @@ func TestRotatingTwoWorkspaces(t *testing.T) {
 		t.Fatalf("B after restore: %q", got)
 	}
 
-	// The CLI on A rotates the token; A pushes (acquiring the lease).
+	// The CLI on A rotates the token; A pushes.
 	wsA.writeCreds(t, fa, "token-v2")
 	if pushed, err := wsA.sync.PushHarness(ctx, fa.Name(), false); err != nil || !pushed {
 		t.Fatalf("rotation push on A: pushed=%v err=%v", pushed, err)
 	}
 
-	// B's local copy also rotates, but A holds the lease: B must not push.
+	// B's local copy also changed: nothing says which is the newest.
 	wsB.writeCreds(t, fa, "token-v2b")
 	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || pushed {
-		t.Fatalf("push on B while A holds lease: pushed=%v err=%v", pushed, err)
+		t.Fatalf("push on B of another login: pushed=%v err=%v", pushed, err)
 	}
 	if _, rev, _, _ := st.Get(ctx, "alice", fa.Name()); rev != "2" {
 		t.Fatalf("store rev after blocked push: want 2, got %s", rev)
 	}
 
-	// A stops renewing; after TTL expiry B takes over and pushes.
+	// Later, with A long gone, it is not newer than what A stored.
 	time.Sleep(ttl + 50*time.Millisecond)
-	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || !pushed {
-		t.Fatalf("takeover push on B: pushed=%v err=%v", pushed, err)
+	if pushed, err := wsB.sync.PushHarness(ctx, fa.Name(), false); err != nil || pushed {
+		t.Fatalf("late push on B: pushed=%v err=%v", pushed, err)
+	}
+	if err := wsB.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
 	}
 
 	// A restarts: its record matches its own v2, so the store's v2b wins.
@@ -146,7 +149,7 @@ func TestRotatingTwoWorkspaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := wsA.readCreds(t, fa); got != "token-v2b" {
-		t.Fatalf("A after takeover restore: %q", got)
+		t.Fatalf("A after the restore: %q", got)
 	}
 }
 

@@ -43,7 +43,7 @@ Core concepts:
 - **Adapter**: one per CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
 - **Bundle**: versioned tarball of the adapter's credential files plus a manifest with per-file hashes.
 - **Store**: key-value of `{CLI -> bundle}` per user, with compare-and-swap on a revision.
-- **Lease**: which workspace is right when two change the same login at once, and may sign in to a CLI. The others follow what is stored.
+- **Lease**: which workspace may sign in to a CLI, or out of it, so that two do not do it at once. All of them store the logins their CLIs renew.
 - **Source**: where a CLI's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
 
 ## Quickstart
@@ -95,12 +95,20 @@ agy      logged in (store)                     unknown   [check] [log out] [re-l
 Rules that follow from the source:
 
 - `env`: hauth cannot unset another process's environment, so logout is disabled with the reason shown. Where the env var beats files (gh, glab, claude, codex), "log in anyway" is hidden too.
-- `file-external`: files were not created by hauth. Logout warns; an explicit "adopt into store" action exists, and adoption is never automatic.
+- `file-external`: files were not created by hauth. Logout warns; an explicit "adopt into store" action exists, and hauth never takes over by itself a login it did not store before.
 - Re-login is logout plus the default login method as one action, so a CLI never ends up half logged out.
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them: a login that a CLI renews in one reaches the others within 30 seconds. Only the synced keys of `~/.claude.json` change there, the rest of the file stays. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+
+What workspaces that run at the same time do with a shared store:
+
+- A login that a CLI renews in one reaches the others in about half a minute.
+- When two renew the same login before they saw each other, the first one is stored. The other workspace keeps its own, and the page offers to store that one instead.
+- Signing out on the page signs out for all: no other workspace puts the login back in the store. Each keeps the files it has until its next sign-in. A sign-out in a terminal stays in its workspace.
+- Settings beside the login stay as they are in each workspace: the projects and MCP servers of Claude, the settings of glab. `hosts.yml` of gh is replaced whole.
+- During a sign-in on the page, the files of that CLI are left alone. What another workspace renewed meanwhile is taken at the end.
 
 ## Coder integration
 

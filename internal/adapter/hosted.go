@@ -29,6 +29,14 @@ type Hosted interface {
 	LogoutHost(ctx context.Context, host string) error
 }
 
+// HostMerger is implemented by Hosted adapters that keep the logins to all
+// servers in one file.
+type HostMerger interface {
+	// MergeHosts returns local with the logins of stored to every server but
+	// host.
+	MergeHosts(rel string, local, stored []byte, host string) []byte
+}
+
 // HostStatus is the state of the login to one server.
 type HostStatus struct {
 	Host    string

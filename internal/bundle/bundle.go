@@ -154,13 +154,17 @@ func Pack(home, harness, instance string, paths, identity []string, filter Filte
 				continue
 			}
 		}
+		login := MatchesPattern(rel, identity)
+		if login && len(bytes.TrimSpace(content)) == 0 {
+			continue // cut short by a full disk or a crash
+		}
 		sum := sha256.Sum256(content)
 		entry := FileEntry{
 			Path:     rel,
 			SHA256:   hex.EncodeToString(sum[:]),
 			Mode:     0o600, // credential material: owner-only, always
 			Size:     int64(len(content)),
-			Identity: MatchesPattern(rel, identity),
+			Identity: login,
 		}
 		if entry.Identity && read != nil {
 			sum := sha256.Sum256(read(rel, content))
@@ -250,6 +254,23 @@ func Unpack(b Bundle, home string, merge Merger) error {
 			}
 		}
 		if err := WriteFile(abs, content, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveOld deletes the logins of old that now does not have.
+func RemoveOld(home string, old, now Manifest) error {
+	kept := map[string]bool{}
+	for _, f := range now.Files {
+		kept[f.Path] = true
+	}
+	for _, f := range old.Files {
+		if !f.Identity || kept[f.Path] || !filepath.IsLocal(filepath.FromSlash(f.Path)) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(home, filepath.FromSlash(f.Path))); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}

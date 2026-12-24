@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/bundle"
@@ -15,6 +16,9 @@ import (
 var (
 	// ErrNotFound: no bundle stored for this user/harness.
 	ErrNotFound = errors.New("store: entry not found")
+	// ErrDeleted: the last bundle was deleted, and none was stored since. It is
+	// an ErrNotFound.
+	ErrDeleted = fmt.Errorf("%w: it was deleted", ErrNotFound)
 	// ErrCASConflict: expectRev did not match the current revision.
 	ErrCASConflict = errors.New("store: revision conflict")
 	// ErrLeaseHeld: another instance holds a live lease.
@@ -47,7 +51,8 @@ type Entry struct {
 // exists yet; otherwise expectRev must equal the current revision or
 // ErrCASConflict is returned.
 type Store interface {
-	// Get returns the stored bundle, its revision, and the current lease.
+	// Get returns the stored bundle, its revision, and the current lease, or
+	// ErrNotFound, which is ErrDeleted after a Delete.
 	Get(ctx context.Context, user, harness string) (bundle.Bundle, string, Lease, error)
 
 	// Put stores a bundle under CAS semantics and returns the new revision.

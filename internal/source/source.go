@@ -4,9 +4,11 @@
 package source
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/bundle"
@@ -42,7 +44,27 @@ func SaveRestored(stateDir string, m bundle.Manifest) error {
 	if err != nil {
 		return err
 	}
-	return bundle.WriteFile(restoredPath(stateDir, m.Harness), data, 0o600)
+	if err := bundle.WriteFile(restoredPath(stateDir, m.Harness), data, 0o600); err != nil {
+		return err
+	}
+	_ = os.Remove(signedOutPath(stateDir, m.Harness))
+	return nil
+}
+
+func signedOutPath(stateDir, harness string) string {
+	return filepath.Join(stateDir, harness+".signed-out")
+}
+
+// MarkSignedOut notes that the login went away here by another hand than
+// hauth's, as with the sign-out of the CLI in a terminal.
+func MarkSignedOut(stateDir, harness string) error {
+	return bundle.WriteFile(signedOutPath(stateDir, harness), nil, 0o600)
+}
+
+// SignedOut reports whether MarkSignedOut is the last that happened.
+func SignedOut(stateDir, harness string) bool {
+	_, err := os.Lstat(signedOutPath(stateDir, harness))
+	return err == nil
 }
 
 // LoadRestored returns the last restored manifest for harness, or ok=false.
@@ -62,12 +84,51 @@ func LoadRestored(stateDir, harness string) (bundle.Manifest, bool) {
 // store deletion).
 func ClearRestored(stateDir, harness string) {
 	_ = os.Remove(restoredPath(stateDir, harness))
+	_ = os.Remove(signedOutPath(stateDir, harness))
+}
+
+// holdLogin reports whether one of the files says who is signed in: many CLIs
+// keep theirs after a logout, and a crash can leave an empty one.
+func holdLogin(a adapter.Adapter, home string, rels []string) bool {
+	if h, ok := a.(adapter.Hosted); ok {
+		return len(h.Hosts()) > 0
+	}
+	filter, _ := a.(adapter.FileFilter)
+	for _, rel := range rels {
+		content, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+		if err != nil {
+			return true // not ours to replace
+		}
+		if len(bytes.TrimSpace(content)) == 0 {
+			continue
+		}
+		if filter == nil {
+			return true
+		}
+		if _, ok := filter.FilterFile(rel, content); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// CutShort reports whether a login file is there and empty, as a full disk or a
+// power cut leaves it. Nobody signed out.
+func CutShort(a adapter.Adapter, home string) bool {
+	rels, err := bundle.ExpandGlobs(home, a.IdentityPaths())
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(rels, func(rel string) bool {
+		info, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel)))
+		return err == nil && info.Size() == 0
+	})
 }
 
 // Resolve determines the Source for a harness. Order:
 //
 //  1. env: an env var the CLI honors is set (hauth did not put it there),
-//  2. file-external: identity files exist but do not match what hauth
+//  2. file-external: identity files hold a login but do not match what hauth
 //     restored,
 //  3. store: identity files match the restored manifest,
 //  4. none.
@@ -82,8 +143,7 @@ func Resolve(a adapter.Adapter, home, stateDir string) (adapter.Source, string) 
 	if err != nil || len(local) == 0 {
 		return adapter.SourceNone, "no credentials"
 	}
-	// These CLIs keep their file, with their settings, after a logout.
-	if h, ok := a.(adapter.Hosted); ok && len(h.Hosts()) == 0 {
+	if !holdLogin(a, home, local) {
 		return adapter.SourceNone, "no credentials"
 	}
 	if m, ok := LoadRestored(stateDir, a.Name()); ok {

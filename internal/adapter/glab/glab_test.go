@@ -235,3 +235,20 @@ func TestRenewOthersWithASlowServer(t *testing.T) {
 		}
 	})
 }
+
+// The logins of another machine come without its settings.
+func TestMergeKeepsSettings(t *testing.T) {
+	m := New(testCfg(t)).(adapter.FileMerger)
+	const local = "editor: vim\n# servers\nhosts:\n    gitlab.com:\n        token: old\n\n# last\nhost: gitlab.com\n"
+	const stored = "editor: nano\nhosts:\n    gitlab.com:\n        token: new\n    git.example.com:\n        token: other\nlast_update_check_timestamp: 2026\n"
+	const want = "editor: vim\n# servers\nhosts:\n    gitlab.com:\n        token: new\n    git.example.com:\n        token: other\n# last\nhost: gitlab.com\n"
+	if got := string(m.MergeFile(configPath, []byte(local), []byte(stored))); got != want {
+		t.Errorf("got:\n%s", got)
+	}
+	if got := string(m.MergeFile(configPath, []byte("editor: vim"), []byte(stored))); got != "editor: vim\nhosts:\n    gitlab.com:\n        token: new\n    git.example.com:\n        token: other\n" {
+		t.Errorf("without servers:\n%s", got)
+	}
+	if got := string(m.MergeFile(configPath, []byte(local), []byte("editor: nano\n"))); got != local {
+		t.Errorf("nothing stored:\n%s", got)
+	}
+}

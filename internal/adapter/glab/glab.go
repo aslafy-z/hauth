@@ -131,6 +131,16 @@ func (g *glabAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
 	return content, slices.ContainsFunc(Logins(content), func(e common.HostEntry) bool { return e.Fields["token"] != "" })
 }
 
+// MergeFile takes the servers of what is stored. The settings of this machine
+// stay.
+func (g *glabAdapter) MergeFile(_ string, local, stored []byte) []byte {
+	return common.ReplaceKey(local, stored, "hosts")
+}
+
+func (g *glabAdapter) MergeHosts(_ string, local, stored []byte, host string) []byte {
+	return common.MergeHosts(local, stored, "hosts", host)
+}
+
 // Identity is the logins alone: glab also notes in this file when it last
 // looked for a new version.
 func (g *glabAdapter) Identity(_ string, content []byte) []byte {

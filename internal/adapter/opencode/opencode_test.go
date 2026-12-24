@@ -128,3 +128,23 @@ func TestProbePresence(t *testing.T) {
 		t.Fatalf("source=%v valid=%v", st.Source, st.Valid)
 	}
 }
+
+// Signing out of the last provider leaves an empty object.
+func TestSignedOutFile(t *testing.T) {
+	cfg := common.Config{Home: t.TempDir(), StateDir: t.TempDir()}
+	path := cfg.Abs(authRel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]adapter.Source{
+		"{}": adapter.SourceNone, "": adapter.SourceNone, "{\n}\n": adapter.SourceNone,
+		`{"openai":{"type":"api","key":"x"}}`: adapter.SourceFileExternal,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := New(cfg).Probe(context.Background(), true); err != nil || st.Source != want {
+			t.Errorf("%q: %v, %v", content, st.Source, err)
+		}
+	}
+}

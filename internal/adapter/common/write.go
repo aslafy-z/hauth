@@ -1,10 +1,46 @@
 package common
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 )
+
+// HoldsLogin reports whether a JSON file of a CLI says anything beside the keys
+// given: signing out often leaves an empty object, and a crash a cut file.
+func HoldsLogin(content []byte, beside ...string) bool {
+	var m map[string]any
+	if json.Unmarshal(content, &m) != nil {
+		return false
+	}
+	for k, v := range m {
+		if !slices.Contains(beside, k) && says(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func says(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return false
+	case string:
+		return v != ""
+	case map[string]any:
+		for _, in := range v {
+			if says(in) {
+				return true
+			}
+		}
+		return false
+	case []any:
+		return len(v) > 0
+	}
+	return true
+}
 
 // WriteFile replaces a file in one step that a power cut cannot leave half
 // done.

@@ -297,6 +297,26 @@ func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
 	return nil
 }
 
+// freeze prepares a sign-in to host: the CLI may write back at the end the
+// logins to all servers as it reads them now. They are brought up to date, here
+// and in the store, then left alone until resume is called.
+func (a *App) freeze(ctx context.Context, ad adapter.Adapter, host string) (resume func()) {
+	sy := a.cfg.Syncer
+	if sy == nil {
+		adapter.RenewOthers(ctx, ad, host)
+		return func() {}
+	}
+	if err := sy.Follow(ctx, ad); err != nil {
+		a.cfg.Logf("sync %s before a sign-in: %v", ad.Name(), err)
+	}
+	adapter.RenewOthers(ctx, ad, host)
+	resume = sy.Pause(ad.Name())
+	if _, err := sy.PushHarness(ctx, ad.Name(), false); err != nil {
+		a.cfg.Logf("push %s before a sign-in: %v", ad.Name(), err)
+	}
+	return resume
+}
+
 // StartLogin implements kiosk.Controller. Starting a new session for a
 // harness cancels the previous one. For rotating harnesses backed by a
 // store, the lease is acquired first so the login's result may be pushed.
@@ -312,7 +332,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err := a.ownCredentials(ctx, ad); err != nil {
 		return "", err
 	}
-	adapter.RenewOthers(ctx, ad, m.Site)
+	resume := a.freeze(ctx, ad, m.Site)
 
 	// Adopt as soon as the detector sees success, not only at process
 	// exit: the user must never have to adopt a login that hauth itself ran.
@@ -322,7 +342,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			if a.cfg.Syncer == nil {
 				return
 			}
-			if err := a.cfg.Syncer.Adopt(context.Background(), harness); err != nil {
+			if err := a.cfg.Syncer.AdoptHost(context.Background(), harness, m.Site); err != nil {
 				a.cfg.Logf("push after login %s: %v", harness, err)
 			}
 			a.invalidate(harness)
@@ -334,6 +354,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		time.AfterFunc(2*time.Second, adopt)
 	})
 	if err != nil {
+		resume()
 		return "", err
 	}
 
@@ -349,6 +370,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
+		resume()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
@@ -510,7 +532,7 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		return err
 	}
 	if src == adapter.SourceStore && a.cfg.Syncer != nil {
-		if err := a.cfg.Syncer.Adopt(ctx, harness); err != nil {
+		if err := a.cfg.Syncer.AdoptHost(ctx, harness, host); err != nil {
 			return fmt.Errorf("signed out here, but the store still has it: %w", err)
 		}
 	}
@@ -648,7 +670,7 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 			stop()
 			select {
 			case <-done:
-			case <-time.After(10 * time.Second):
+			case <-time.After(8 * time.Second):
 			}
 		}()
 	} else if noUI && (a.cfg.Remotes == nil || !errors.Is(a.cfg.Remotes.Systemd(ctx), remote.ErrNoSystemd)) {

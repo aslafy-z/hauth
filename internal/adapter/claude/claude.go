@@ -5,12 +5,15 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -197,31 +200,66 @@ func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	return nil
 }
 
-// MergeFile sets the synced keys in the ~/.claude.json of this machine, which
-// also holds its projects and MCP servers.
+// MergeFile keeps what these files hold beside the login: the projects and MCP
+// servers of this machine in ~/.claude.json, its sign-ins to MCP servers in the
+// other one. A ~/.claude.json that cannot be read is left alone: Claude may be
+// writing it.
 func (c *claudeAdapter) MergeFile(rel string, local, stored []byte) []byte {
-	if rel != settingsRel {
-		return stored
-	}
 	var here, from map[string]json.RawMessage
-	if json.Unmarshal(local, &here) != nil || here == nil || json.Unmarshal(stored, &from) != nil {
+	if json.Unmarshal(stored, &from) != nil {
 		return stored
 	}
-	changed := false
-	for _, k := range settingsKeep {
-		if v, ok := from[k]; ok && !sameJSON(here[k], v) {
-			here[k] = v
-			changed = true
+	if json.Unmarshal(local, &here) != nil || here == nil {
+		if rel == settingsRel && len(bytes.TrimSpace(local)) > 0 {
+			return local
+		}
+		return stored
+	}
+	out := maps.Clone(here)
+	if rel == credentialsRel {
+		out = maps.Clone(from)
+		for k, v := range here {
+			if ofMCP(k) {
+				out[k] = v
+			}
+		}
+	} else {
+		for _, k := range settingsKeep {
+			if v, ok := from[k]; ok {
+				out[k] = v
+			}
 		}
 	}
-	if !changed {
+	if maps.EqualFunc(out, here, sameJSON) {
 		return local
 	}
-	data, err := json.MarshalIndent(here, "", "  ")
+	if maps.EqualFunc(out, from, sameJSON) {
+		return stored
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
-		return local
+		return stored
 	}
 	return append(data, '\n')
+}
+
+// ofMCP reports whether a key of the credentials file is about MCP servers,
+// not the login.
+func ofMCP(key string) bool { return strings.HasPrefix(key, "mcp") }
+
+// Identity is the login alone: Claude keeps its sign-ins to MCP servers in the
+// same file.
+func (c *claudeAdapter) Identity(_ string, content []byte) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(content, &m) != nil {
+		return content
+	}
+	maps.DeleteFunc(m, func(k string, _ json.RawMessage) bool { return ofMCP(k) })
+	data, err := json.Marshal(m)
+	if err != nil {
+		return content
+	}
+	return data
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -229,11 +267,11 @@ func sameJSON(a, b json.RawMessage) bool {
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
-// FilterFile keeps only the allowlisted keys of ~/.claude.json; the
-// credentials file passes through unchanged.
+// FilterFile keeps only the allowlisted keys of ~/.claude.json. The credentials
+// file passes through unchanged when it holds a login.
 func (c *claudeAdapter) FilterFile(rel string, content []byte) ([]byte, bool) {
 	if rel != settingsRel {
-		return content, true
+		return content, common.HoldsLogin(c.Identity(rel, content))
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(content, &m); err != nil {

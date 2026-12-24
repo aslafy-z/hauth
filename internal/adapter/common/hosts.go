@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -50,11 +52,7 @@ func HostEntries(data []byte, under string) []HostEntry {
 		switch {
 		case indent == base:
 			inner = -1
-			name := strings.ToLower(unquote(strings.TrimSuffix(text, ":")))
-			if !strings.HasSuffix(text, ":") || !hostKey.MatchString(name) {
-				name = ""
-			}
-			out = append(out, HostEntry{Host: name, Fields: map[string]string{}})
+			out = append(out, HostEntry{Host: hostOf(text), Fields: map[string]string{}})
 		case len(out) == 0:
 		case inner < 0 || indent == inner:
 			inner = indent
@@ -70,6 +68,146 @@ func HostEntries(data []byte, under string) []HostEntry {
 		}
 	}
 	return kept
+}
+
+// hostOf reads the server that a line opens, or "".
+func hostOf(line string) string {
+	name := strings.ToLower(unquote(strings.TrimSuffix(line, ":")))
+	if !strings.HasSuffix(line, ":") || !hostKey.MatchString(name) {
+		return ""
+	}
+	return name
+}
+
+// MergeHosts returns a file as HostEntries reads it with the servers of stored,
+// except host. Servers that only local has stay.
+func MergeHosts(local, stored []byte, under, host string) []byte {
+	i, j, k, l := 0, len(local), 0, len(stored)
+	if under != "" {
+		i, j = keyLines(local, under)
+		k, l = keyLines(stored, under)
+	}
+	if k < 0 {
+		return local
+	}
+	from := map[string][]byte{}
+	_, theirs := hostBlocks(stored[k:l], under != "")
+	for _, b := range theirs {
+		if b.host != "" && b.host != host {
+			from[b.host] = b.lines
+		}
+	}
+	var out bytes.Buffer
+	var head []byte
+	var ours []hostBlock
+	if i < 0 {
+		out.Write(endLine(local))
+		j = len(local)
+	} else {
+		out.Write(local[:i])
+		head, ours = hostBlocks(endLine(local[i:j]), under != "")
+	}
+	pad := ""
+	if under != "" {
+		pad = "    "
+		if len(ours) == 0 {
+			head = []byte(under + ":\n")
+		}
+	}
+	out.Write(head)
+	write := func(lines []byte) {
+		for line := range bytes.Lines(endLine(lines)) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				out.WriteString(pad)
+			}
+			out.Write(line)
+		}
+	}
+	for _, b := range ours {
+		if lines, ok := from[b.host]; ok {
+			write(lines)
+			delete(from, b.host)
+			continue
+		}
+		if string(bytes.TrimSpace(b.lines)) != "{}" { // what is left once signed out
+			write(b.lines)
+		}
+	}
+	for _, b := range theirs {
+		if lines, ok := from[b.host]; ok {
+			write(lines)
+			delete(from, b.host)
+		}
+	}
+	out.Write(local[j:])
+	return out.Bytes()
+}
+
+type hostBlock struct {
+	host  string
+	lines []byte // without the indentation of its first line
+}
+
+// hostBlocks cuts a mapping of servers, and gives apart what comes before the
+// first one: the key above them when they are nested.
+func hostBlocks(data []byte, nested bool) (head []byte, out []hostBlock) {
+	base := -1
+	for line := range bytes.Lines(data) {
+		text := string(bytes.TrimSpace(line))
+		indent := len(line) - len(bytes.TrimLeft(line, " "))
+		plain := text != "" && text[0] != '#'
+		if plain && base < 0 && (indent > 0 || !nested) {
+			base = indent
+		}
+		if base < 0 {
+			head = append(head, line...)
+			continue
+		}
+		if plain && indent == base {
+			out = append(out, hostBlock{host: hostOf(text)})
+		}
+		b := &out[len(out)-1]
+		b.lines = append(b.lines, line[min(base, indent):]...)
+	}
+	return head, out
+}
+
+func endLine(data []byte) []byte {
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		return append(slices.Clone(data), '\n')
+	}
+	return data
+}
+
+// ReplaceKey gives a key at the top of a YAML file the value it has in another.
+func ReplaceKey(in, from []byte, key string) []byte {
+	i, j := keyLines(in, key)
+	k, l := keyLines(from, key)
+	if k < 0 {
+		return in
+	}
+	if i < 0 {
+		in = endLine(in)
+		i, j = len(in), len(in)
+	}
+	return slices.Concat(in[:i], from[k:l], in[j:])
+}
+
+// keyLines is where the lines of a top key start and end, or -1.
+func keyLines(data []byte, key string) (start, end int) {
+	start = -1
+	at := 0
+	for line := range bytes.Lines(data) {
+		top := len(bytes.TrimSpace(line)) > 0 && line[0] != ' '
+		if start >= 0 && top {
+			return start, at
+		}
+		if start < 0 && top && bytes.HasPrefix(line, []byte(key+":")) {
+			start = at
+		}
+		at += len(line)
+	}
+	return start, at
 }
 
 func unquote(s string) string {

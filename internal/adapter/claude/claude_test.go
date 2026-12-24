@@ -13,6 +13,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store/file"
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
@@ -133,10 +134,15 @@ func TestPrepareRemoteLeavesCorruptFileAlone(t *testing.T) {
 
 func TestFilterPassesCredentialsThrough(t *testing.T) {
 	a := New(testCfg(t)).(adapter.FileFilter)
-	in := []byte(`{"claudeAiOauth":{}}`)
+	in := []byte(`{"mcpOAuth":{"a":1},"claudeAiOauth":{"accessToken":"x"}}`)
 	out, ok := a.FilterFile(".claude/.credentials.json", in)
 	if !ok || string(out) != string(in) {
 		t.Fatal("credentials file must pass through unchanged")
+	}
+	for _, in := range []string{"", "{", "{}", `{"claudeAiOauth":{}}`, `{"claudeAiOauth":{"accessToken":""},"mcpOAuth":{"a":1}}`} {
+		if _, ok := a.FilterFile(".claude/.credentials.json", []byte(in)); ok {
+			t.Errorf("%s holds no login", in)
+		}
 	}
 }
 
@@ -264,7 +270,33 @@ func TestRestoreKeepsLocalSettings(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 
-	// A file that Claude could not read either gives way.
+	// The login is replaced, the sign-ins to MCP servers of each stay.
+	write(two.Home, credentialsRel, `{"mcpOAuth":{"two":1},"token":"one"}`)
+	write(one.Home, credentialsRel, `{"mcpOAuth":{"one":1},"token":"renewed"}`)
+	if err := syncOf(one, "one").Adopt(ctx, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncOf(two, "two").RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(two.Home, credentialsRel)); !strings.Contains(string(data), "renewed") || !strings.Contains(string(data), `"two"`) || strings.Contains(string(data), `"one"`) {
+		t.Errorf("credentials: %s", data)
+	}
+	if src, _ := source.Resolve(New(two), two.Home, two.StateDir); src != adapter.SourceStore {
+		t.Errorf("source %v", src)
+	}
+
+	// Half written settings are left alone, empty ones filled.
+	m := New(two).(adapter.FileMerger)
+	if got := m.MergeFile(settingsRel, []byte(`{"projects":`), []byte(`{"userID":"x"}`)); string(got) != `{"projects":` {
+		t.Errorf("half written: %s", got)
+	}
+	// With nothing to keep, the bytes are the stored ones: other bytes would be
+	// a change to store.
+	const stored = `{"claudeAiOauth":{"accessToken":"2"}}`
+	if got := m.MergeFile(credentialsRel, []byte(`{"claudeAiOauth":{"accessToken":"1"}}`), []byte(stored)); string(got) != stored {
+		t.Errorf("rewritten: %s", got)
+	}
 	write(two.Home, settingsRel, "")
 	if err := os.Remove(filepath.Join(two.Home, credentialsRel)); err != nil {
 		t.Fatal(err)

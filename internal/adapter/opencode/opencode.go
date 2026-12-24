@@ -62,6 +62,12 @@ func (o *opencodeAdapter) Methods() []adapter.Method {
 	}
 }
 
+// FilterFile keeps a file without a login out of the store: signing out of the
+// last provider leaves an empty one.
+func (o *opencodeAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
+	return content, common.HoldsLogin(content)
+}
+
 func (o *opencodeAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, error) {
 	src, detail := source.Resolve(o, o.cfg.Home, o.cfg.StateDir)
 	st := adapter.Status{Source: src, Detail: detail, Valid: adapter.ValidityUnknown, CheckedAt: time.Now()}

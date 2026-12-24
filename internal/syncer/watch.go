@@ -174,7 +174,8 @@ func (s *Syncer) Run(ctx context.Context) error {
 	// First what the CLIs renewed since the last stop: it is newer than what is
 	// stored.
 	s.followAll(ctx)
-	if err := s.RestoreAll(ctx); err != nil {
+	stillIn := func(a adapter.Adapter) bool { return !source.SignedOut(s.cfg.StateDir, a.Name()) }
+	if err := s.restoreAll(ctx, stillIn); err != nil {
 		s.logf("restore: %v", err)
 	}
 	var wg sync.WaitGroup
@@ -189,7 +190,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 			continue
 		}
 		if !held {
-			s.logf("lease %s: held by %s, whose login wins if both change it", harness, holder)
+			s.logf("lease %s: held by %s, no sign-in from here", harness, holder)
 			continue
 		}
 		wg.Add(1)
@@ -213,6 +214,9 @@ func (s *Syncer) Run(ctx context.Context) error {
 		}
 	}()
 	err := s.Watch(ctx, func(harness string) {
+		if s.paused(harness) {
+			return
+		}
 		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := s.PushHarness(pctx, harness, false); err != nil {

@@ -45,7 +45,7 @@ HAUTH_STORE=file
 HAUTH_STORE_PATH=/home/coder/.local/share/hauth/store
 ```
 
-To share credentials across all of a user's workspaces, mount per-user shared storage into each workspace and point `HAUTH_STORE_PATH` at it. Workspaces that run at the same time then follow each other: a login that a CLI renews in one reaches the others within 30 seconds.
+To share credentials across all of a user's workspaces, mount per-user shared storage into each workspace and point `HAUTH_STORE_PATH` at it. Workspaces that run at the same time then follow each other: a login that a CLI renews in one reaches the others in about half a minute ([details](workspaces.md#store)).
 
 ## Non-Coder front doors
 

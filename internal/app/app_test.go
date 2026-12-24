@@ -13,6 +13,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/adapter/glab"
+	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
@@ -52,12 +53,21 @@ func TestCheckServesFreshExpensiveFromCache(t *testing.T) {
 
 // glabOf is the glab adapter of whichever machine a test is on: adapters are
 // registered once.
-type glabOf struct{ adapter.Hosted }
+type glabOf struct{ glabAdapter }
+
+type glabAdapter interface {
+	adapter.Hosted
+	adapter.HostMerger
+	adapter.Renewer
+	adapter.FileFilter
+	adapter.FileMerger
+	adapter.IdentityReader
+}
 
 func useGlab(cfg common.Config) {
-	inner := glab.New(cfg).(adapter.Hosted)
+	inner := glab.New(cfg).(glabAdapter)
 	if a, ok := adapter.Get("glab"); ok {
-		a.(*glabOf).Hosted = inner
+		a.(*glabOf).glabAdapter = inner
 		return
 	}
 	adapter.Register(&glabOf{inner})
@@ -157,5 +167,165 @@ func TestLogoutHostLeavesOthersCredentials(t *testing.T) {
 	}
 	if _, _, _, err := st.Get(ctx, "me", "glab"); err != nil {
 		t.Errorf("the store: %v", err)
+	}
+}
+
+// glabMachine is a workspace signed in to gitlab.com as told, with glab's file.
+type glabMachine struct {
+	*App
+	home, file string
+}
+
+func newGlabMachine(t *testing.T, st store.Store, name string, run common.Runner) *glabMachine {
+	t.Helper()
+	cfg := common.Config{Home: t.TempDir(), StateDir: t.TempDir(), Runner: run}
+	s := syncer.New(syncer.Config{Store: st, User: "me", Instance: name, Home: cfg.Home, StateDir: cfg.StateDir,
+		TTL: time.Minute, Poll: 20 * time.Millisecond, Debounce: 10 * time.Millisecond})
+	m := &glabMachine{New(Config{Home: cfg.Home, StateDir: cfg.StateDir, Syncer: s, Logf: t.Logf}), cfg.Home, filepath.Join(cfg.Home, ".config", "glab-cli", "config.yml")}
+	if err := os.MkdirAll(filepath.Dir(m.file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if name == "one" {
+		useGlab(cfg)
+	}
+	return m
+}
+
+func (m *glabMachine) write(t *testing.T, tokens ...string) {
+	t.Helper()
+	content := "hosts:\n"
+	for i := 0; i < len(tokens); i += 2 {
+		content += "    " + tokens[i] + ":\n        token: " + tokens[i+1] + "\n        user: me\n"
+	}
+	if err := os.WriteFile(m.file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (m *glabMachine) has(tokens string) bool {
+	data, _ := os.ReadFile(m.file)
+	var got []string
+	for _, e := range glab.Logins(data) {
+		got = append(got, e.Host+"="+e.Fields["token"])
+	}
+	slices.Sort(got)
+	return strings.Join(got, " ") == tokens
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("not in 10 s: " + what)
+		}
+	}
+}
+
+func noGlabEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"} {
+		t.Setenv(k, "")
+	}
+}
+
+// glab writes back at the end of a sign-in the logins it read at the start. One
+// that another workspace renewed in between stays renewed.
+func TestSignInKeepsWhatIsRenewedMeanwhile(t *testing.T) {
+	noGlabEnv(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "glab"), []byte(`#!/bin/sh
+file="$HOME/.config/glab-cli/config.yml"
+old=$(cat "$file")
+touch "$HOME/started"
+while [ ! -e "$HOME/go" ]; do sleep 0.02; done
+printf '%s\n    git.example.com:\n        token: new\n        user: me\n' "$old" >"$file"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	ctx, cancel := context.WithCancel(context.Background())
+	st := file.New(t.TempDir())
+	ran := func(context.Context, string, ...string) (string, string, int, error) { return "", "", 0, nil }
+	one, two := newGlabMachine(t, st, "one", ran), newGlabMachine(t, st, "two", ran)
+	one.write(t, "gitlab.com", "v1")
+	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- one.cfg.Syncer.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	renew := func(token string) {
+		t.Helper()
+		if err := two.cfg.Syncer.RestoreAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(two.file)
+		if err := os.WriteFile(two.file, []byte(strings.Replace(string(data), "token: v", "token: v"+token, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if pushed, err := two.cfg.Syncer.PushHarness(ctx, "glab", false); err != nil || !pushed {
+			t.Fatalf("renewed: %v, %v", pushed, err)
+		}
+	}
+
+	if _, err := one.StartLogin(ctx, "glab", "git.example.com", "device"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "glab runs", func() bool { _, err := os.Stat(filepath.Join(one.home, "started")); return err == nil })
+	renew("2")
+	time.Sleep(200 * time.Millisecond) // ten looks at the store
+	if !one.has("gitlab.com=v1") {
+		t.Error("the file changed below glab")
+	}
+	if err := os.WriteFile(filepath.Join(one.home, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "both logins are here", func() bool { return one.has("git.example.com=new gitlab.com=v21") })
+	eventually(t, "both are stored", func() bool {
+		return two.cfg.Syncer.RestoreAll(ctx) == nil && two.has("git.example.com=new gitlab.com=v21")
+	})
+	renew("3")
+	eventually(t, "one follows again", func() bool { return one.has("git.example.com=new gitlab.com=v321") })
+}
+
+// The logins that stay are the stored ones when another workspace renewed them.
+func TestLogoutHostKeepsWhatIsRenewed(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	var one *glabMachine
+	one = newGlabMachine(t, st, "one", func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+		if args[1] == "logout" {
+			one.write(t, "gitlab.com", "v1")
+		}
+		return "", "", 0, nil
+	})
+	two := newGlabMachine(t, st, "two", nil)
+	one.write(t, "gitlab.com", "v1", "git.example.com", "x")
+	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.cfg.Syncer.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	two.write(t, "gitlab.com", "v2", "git.example.com", "x")
+	if pushed, err := two.cfg.Syncer.PushHarness(ctx, "glab", false); err != nil || !pushed {
+		t.Fatal(pushed, err)
+	}
+	if err := one.LogoutHost(ctx, "glab", "git.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := two.cfg.Syncer.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !one.has("gitlab.com=v2") || !two.has("gitlab.com=v2") {
+		a, _ := os.ReadFile(one.file)
+		b, _ := os.ReadFile(two.file)
+		t.Errorf("one:\n%s\ntwo:\n%s", a, b)
 	}
 }

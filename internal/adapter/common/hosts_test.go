@@ -30,3 +30,21 @@ func TestHostEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeHosts(t *testing.T) {
+	const local = "editor: vim\nhosts:\n    # the servers\n    a.example.com:\n        token: a1\n    b.example.com:\n        token: b1\n    mine.example.com:\n        token: m\n\nhost: a.example.com\n"
+	const stored = "editor: nano\nhosts:\n  b.example.com:\n    token: b2\n  a.example.com:\n    token: a2\n  c.example.com:\n    token: c2"
+	for name, c := range map[string]struct{ local, stored, under, want string }{
+		"nested": {local, stored, "hosts",
+			"editor: vim\nhosts:\n    # the servers\n    a.example.com:\n        token: a1\n    b.example.com:\n      token: b2\n    mine.example.com:\n        token: m\n\n    c.example.com:\n      token: c2\nhost: a.example.com\n"},
+		"no server here":   {"editor: vim", stored, "hosts", "editor: vim\nhosts:\n    b.example.com:\n      token: b2\n    c.example.com:\n      token: c2\n"},
+		"empty here":       {"hosts: {}\nhost: x\n", "hosts:\n  b.example.com:\n    token: b2\n", "hosts", "hosts:\n    b.example.com:\n      token: b2\nhost: x\n"},
+		"nothing stored":   {local, "editor: nano\n", "hosts", local},
+		"at the top":       {"a.example.com:\n    user: x\nb.example.com:\n    user: old\n    users:\n        old:", "b.example.com:\n    user: new\na.example.com:\n    user: y\n", "", "a.example.com:\n    user: x\nb.example.com:\n    user: new\n"},
+		"signed out there": {"{}\n", "b.example.com:\n    user: new\n", "", "b.example.com:\n    user: new\n"},
+	} {
+		if got := string(MergeHosts([]byte(c.local), []byte(c.stored), c.under, "a.example.com")); got != c.want {
+			t.Errorf("%s:\n%s", name, got)
+		}
+	}
+}

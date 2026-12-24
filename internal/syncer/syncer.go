@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/bundle"
 	"github.com/aslafy-z/hauth/internal/lease"
 	"github.com/aslafy-z/hauth/internal/source"
@@ -56,6 +57,7 @@ type SyncStatus struct {
 type harnessState struct {
 	lastPush time.Time
 	lastErr  string
+	paused   int
 }
 
 // Syncer implements the agent's store side.
@@ -166,9 +168,13 @@ func sameFiles(a, b bundle.Manifest) bool {
 // externally managed local credentials. Per-harness failures are joined, not
 // fatal for the rest.
 func (s *Syncer) RestoreAll(ctx context.Context) error {
+	return s.restoreAll(ctx, func(adapter.Adapter) bool { return true })
+}
+
+func (s *Syncer) restoreAll(ctx context.Context, wanted func(adapter.Adapter) bool) error {
 	var errs []error
 	for _, a := range adapter.All() {
-		if a.Refresh() == adapter.RefreshNone {
+		if a.Refresh() == adapter.RefreshNone || !wanted(a) {
 			continue
 		}
 		if err := s.restoreOne(ctx, a); err != nil {
@@ -195,6 +201,11 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 		// they resolve as store-managed.
 		return source.SaveRestored(s.cfg.StateDir, b.Manifest)
 	}
+	unlock, err := s.lockFiles(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	src, detail := source.Resolve(a, s.cfg.Home, s.cfg.StateDir)
 	switch src {
 	case adapter.SourceEnv, adapter.SourceFileExternal:
@@ -207,11 +218,49 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	if err := bundle.Unpack(b, s.cfg.Home, mergeFor(a)); err != nil {
 		return fmt.Errorf("unpack rev %s: %w", rev, err)
 	}
+	if src == adapter.SourceStore {
+		// Only what was stored before is here: a file that is not stored any
+		// more was replaced by another.
+		known, _ := source.LoadRestored(s.cfg.StateDir, a.Name())
+		if err := bundle.RemoveOld(s.cfg.Home, known, b.Manifest); err != nil {
+			return err
+		}
+	}
 	if err := source.SaveRestored(s.cfg.StateDir, b.Manifest); err != nil {
 		return err
 	}
 	s.logf("restore %s: rev %s from %s", a.Name(), rev, b.Manifest.Instance)
 	return nil
+}
+
+// lockFiles keeps the files of a CLI that hauth itself calls from changing below
+// such a call, which may write back what it read first.
+func (s *Syncer) lockFiles(ctx context.Context, a adapter.Adapter) (unlock func(), err error) {
+	if _, ok := a.(adapter.Hosted); !ok {
+		return func() {}, nil
+	}
+	return common.LockCLI(ctx, s.cfg.Home, a.Name())
+}
+
+// Pause leaves the files of a CLI and what is stored of it apart until resume is
+// called: a CLI that signs in may write back at the end what it read at the
+// start. Adopt and AdoptHost still work.
+func (s *Syncer) Pause(harness string) (resume func()) {
+	st := s.hstate(harness)
+	add := func(n int) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		st.paused += n
+	}
+	add(1)
+	return sync.OnceFunc(func() { add(-1) })
+}
+
+func (s *Syncer) paused(harness string) bool {
+	st := s.hstate(harness)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return st.paused > 0
 }
 
 // Follow brings one harness and the store together, for what no file event
@@ -259,7 +308,7 @@ func (s *Syncer) settled(a adapter.Adapter) bool {
 
 func (s *Syncer) followAll(ctx context.Context) {
 	for _, a := range adapter.All() {
-		if a.Refresh() == adapter.RefreshNone {
+		if a.Refresh() == adapter.RefreshNone || s.paused(a.Name()) {
 			continue
 		}
 		before := s.lastErr(a.Name())
@@ -309,9 +358,9 @@ func (s *Syncer) keepSettings(a adapter.Adapter) error {
 	return nil
 }
 
-// PushHarness packs and pushes one harness. force bypasses the lease and the
-// external-source guard (used by login and Adopt). It returns whether a push
-// happened.
+// PushHarness packs and pushes one harness. force takes what is here whatever
+// is stored and wherever it comes from (used by login and Adopt). It returns
+// whether a push happened.
 func (s *Syncer) PushHarness(ctx context.Context, harness string, force bool) (bool, error) {
 	pushed, err := s.pushHarness(ctx, harness, force)
 	if err != nil {
@@ -344,31 +393,28 @@ func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (b
 	if err != nil {
 		return false, err
 	}
-	if len(b.Manifest.Files) == 0 {
+	if !b.Manifest.HasLogin() {
+		if force {
+			return false, fmt.Errorf("the files of %s hold no login to store", harness)
+		}
+		if src, _ := source.Resolve(a, s.cfg.Home, s.cfg.StateDir); src == adapter.SourceNone && !source.CutShort(a, s.cfg.Home) {
+			return false, source.MarkSignedOut(s.cfg.StateDir, harness)
+		}
 		return false, nil
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		cur, rev, _, err := s.cfg.Store.Get(ctx, s.cfg.User, harness)
 		switch {
+		case errors.Is(err, store.ErrDeleted) && !force:
+			return false, nil // signed out in another workspace
 		case errors.Is(err, store.ErrNotFound):
 			rev = ""
 		case err != nil:
 			return false, err
-		default:
-			if sameFiles(cur.Manifest, b.Manifest) {
-				return false, source.SaveRestored(s.cfg.StateDir, cur.Manifest)
-			}
-		}
-		// What follows from the stored login is the newest there is. Otherwise
-		// another workspace changed it too, and the lease settles it.
-		if !force {
-			allowed, err := s.leases.ShouldPush(ctx, harness, a.Refresh())
-			if err != nil {
-				return false, err
-			}
-			if !allowed && (rev == "" || !known.SameLogin(cur.Manifest)) {
-				return false, nil
-			}
+		case sameFiles(cur.Manifest, b.Manifest):
+			return false, source.SaveRestored(s.cfg.StateDir, cur.Manifest)
+		case !force && !follows(a, known, b.Manifest, cur.Manifest):
+			return false, nil
 		}
 		if _, err := s.cfg.Store.Put(ctx, s.cfg.User, harness, b, rev); err != nil {
 			if errors.Is(err, store.ErrCASConflict) {
@@ -386,6 +432,16 @@ func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (b
 	return false, store.ErrCASConflict
 }
 
+// follows reports whether what is here may take the place of what is stored.
+// It may when it comes from it. When another workspace stored another login
+// meanwhile, that one is newer than what was known here, and nothing says which
+// is the newest of two that both changed: only someone who signs in or adopts
+// decides. Logins that never change by themselves are always someone's doing.
+func follows(a adapter.Adapter, known, here, stored bundle.Manifest) bool {
+	return known.SameLogin(stored) || !stored.HasLogin() ||
+		a.Refresh() == adapter.RefreshStable && !here.SameLogin(known)
+}
+
 // Adopt explicitly takes file-external credentials into the store.
 func (s *Syncer) Adopt(ctx context.Context, harness string) error {
 	pushed, err := s.PushHarness(ctx, harness, true)
@@ -398,6 +454,43 @@ func (s *Syncer) Adopt(ctx context.Context, harness string) error {
 		s.logf("adopt %s: store already current", harness)
 	}
 	return nil
+}
+
+// AdoptHost is Adopt after a sign-in to one server, or a sign-out. The logins to
+// the others are the stored ones when these changed since hauth last looked.
+func (s *Syncer) AdoptHost(ctx context.Context, harness, host string) error {
+	a, _ := adapter.Get(harness)
+	if m, ok := a.(adapter.HostMerger); ok {
+		if err := s.takeOthers(ctx, a, m, host); err != nil {
+			return err
+		}
+	}
+	return s.Adopt(ctx, harness)
+}
+
+func (s *Syncer) takeOthers(ctx context.Context, a adapter.Adapter, m adapter.HostMerger, host string) error {
+	known, ok := source.LoadRestored(s.cfg.StateDir, a.Name())
+	if !ok {
+		return nil
+	}
+	b, _, _, err := s.cfg.Store.Get(ctx, s.cfg.User, a.Name())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if known.SameLogin(b.Manifest) {
+		return nil
+	}
+	unlock, err := s.lockFiles(ctx, a)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return bundle.Unpack(b, s.cfg.Home, func(rel string, local, stored []byte) []byte {
+		return m.MergeHosts(rel, local, stored, host)
+	})
 }
 
 // DeleteHarness removes the stored bundle, forgets the local restored
