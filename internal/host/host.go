@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -166,7 +167,11 @@ func (h *Host) user() string {
 	if u := os.Getenv("USER"); u != "" {
 		return u
 	}
-	return strconv.Itoa(h.cfg.UID)
+	uid := strconv.Itoa(h.cfg.UID)
+	if u, err := user.LookupId(uid); err == nil {
+		return u.Username // `docker exec` and `podman exec` set no USER
+	}
+	return uid
 }
 
 func (h *Host) lingering(ctx context.Context) bool {
@@ -452,11 +457,10 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 	case err != nil:
 		return []Check{{Warn, name, "could not check the login: " + err.Error(), ""}}
 	case st.Source == adapter.SourceNone || st.Valid == adapter.ValidityInvalid:
-		level := Warn
-		if needed {
-			level = Fail
+		if !needed {
+			return []Check{{OK, name, "not signed in, and no agent on this host needs it", ""}}
 		}
-		return []Check{{level, name, "not signed in", "sign in from the page, or: hauth login " + name}}
+		return []Check{{Fail, name, "not signed in", "sign in from the page, or: hauth login " + name}}
 	case !st.LoginEndsAt.IsZero() && time.Until(st.LoginEndsAt) < LoginWarning:
 		return []Check{{Warn, name, "the login ends on " + st.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth login " + name}}
 	}
