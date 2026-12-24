@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 func TestAssets(t *testing.T) {
@@ -44,6 +46,9 @@ func TestAssets(t *testing.T) {
 		if c := get(path, "", "").Code; c == 200 {
 			t.Errorf("%s: %d", path, c)
 		}
+	}
+	if page := get("/", "", "").Body.String(); !strings.Contains(page, ">hauth "+version.Version+"<") {
+		t.Error("the page does not say its version")
 	}
 	if get("/app.js", "gzip;q=0", "").Header().Get("Content-Encoding") != "" {
 		t.Error("compressed for a client that refuses it")

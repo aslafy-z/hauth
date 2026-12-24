@@ -25,6 +25,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 const (
@@ -344,6 +345,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			"sudo -iu agent hauth doctor, or to create that user: hauth setup --as agent")
 		return out
 	}
+	add(OK, "hauth", version.Version, "")
 	err := h.cfg.Remotes.Systemd(ctx)
 	alone := errors.Is(err, remote.ErrNoSystemd)
 	switch {
