@@ -5,11 +5,14 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"html"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 type asset struct {
@@ -29,6 +32,9 @@ func assets(static fs.FS) http.Handler {
 		plain, err := fs.ReadFile(static, name)
 		if err != nil {
 			return err
+		}
+		if name == "index.html" {
+			plain = bytes.Replace(plain, []byte("{{version}}"), []byte(html.EscapeString(version.Version)), 1)
 		}
 		sum := sha256.Sum256(plain)
 		a := asset{name: path.Base(name), etag: hex.EncodeToString(sum[:8]), plain: plain}

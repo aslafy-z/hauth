@@ -121,6 +121,9 @@ main {
   padding: 8px 12px 40px;
 }
 
+footer { display: flex; justify-content: center; gap: 20px; margin-top: 20px; }
+footer a { display: inline-flex; align-items: center; }
+
 .list {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -251,6 +254,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .sheet-head .name {
+  padding: 4px 0;
   font-weight: 650;
   font-size: 18px;
   overflow-wrap: anywhere;
