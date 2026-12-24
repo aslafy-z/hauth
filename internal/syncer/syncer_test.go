@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/bundle"
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
@@ -251,7 +252,7 @@ func TestDeleteHarness(t *testing.T) {
 	if _, err := ws.sync.PushHarness(ctx, fa.Name(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Delete(ctx, "alice", fa.Name()); err != nil {
+	if err := st.Delete(ctx, "alice", fa.Name(), bundle.Manifest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ws.sync.DeleteHarness(ctx, fa.Name()); !errors.Is(err, store.ErrNotFound) {

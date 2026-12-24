@@ -43,6 +43,13 @@ type Record struct {
 	// Replaced has the hashes of the last logins whose place a stored one took
 	// here.
 	Replaced []string `json:"replaced,omitempty"`
+	// Sent has the logins that a sync was about to store, as in Logins, with ""
+	// for one it took out. It is there until that sync has ended: what of it is
+	// stored came from here.
+	Sent map[string]string `json:"sent,omitempty"`
+	// Leaving names the logins that hauth signed out of here, and that the store
+	// has not heard of yet.
+	Leaving []string `json:"leaving,omitempty"`
 }
 
 // SaveRestored records what a sync leaves.
@@ -164,6 +171,19 @@ func managed(a adapter.Adapter, home string, r Record, here map[string]string) b
 		}
 	}
 	return true
+}
+
+// Ours reports whether the login to host that is here is as hauth left it.
+func Ours(a adapter.Adapter, home, stateDir, host string) bool {
+	r, ok := LoadRestored(stateDir, a.Name())
+	if !ok {
+		return false
+	}
+	here, err := LocalLogins(a, home)
+	if err != nil || here[host] == "" {
+		return false
+	}
+	return managed(a, home, r, map[string]string{host: here[host]})
 }
 
 // CutShort reports whether a login file ends too early, as a full disk or a

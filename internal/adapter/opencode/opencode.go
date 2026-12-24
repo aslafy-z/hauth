@@ -153,6 +153,5 @@ func (o *opencodeAdapter) Logout(ctx context.Context, src adapter.Source) error 
 	if err := common.RemoveFiles(o.cfg.Home, o.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(o.cfg.StateDir, o.Name())
 	return nil
 }

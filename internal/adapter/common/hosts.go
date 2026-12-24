@@ -79,8 +79,11 @@ func hostOf(line string) string {
 	return name
 }
 
+// hostSettings are the fields of a server that say nothing of the login to it.
+var hostSettings = []string{"git_protocol", "api_protocol", "ssh_host", "container_registry_domains"}
+
 // HostLogins returns what a file as HostEntries reads it says of the login to
-// each server: its lines, whatever their form. token is the field that has it;
+// each server: its lines but the settings, whatever their form. token is the field that has it;
 // signedIn tells a login whose token is not in the file.
 func HostLogins(data []byte, under, token string, signedIn func(HostEntry) bool) map[string]string {
 	out := map[string]string{}
@@ -100,7 +103,7 @@ func HostLogins(data []byte, under, token string, signedIn func(HostEntry) bool)
 		var lines []string
 		for line := range strings.Lines(string(b.lines)) {
 			line = strings.TrimSpace(line)
-			if k, v, ok := strings.Cut(line, ":"); ok && line[0] != '#' {
+			if k, v, ok := strings.Cut(line, ":"); ok && line[0] != '#' && !slices.Contains(hostSettings, unquote(k)) {
 				lines = append(lines, unquote(k)+":"+fieldValue(v))
 			}
 		}

@@ -162,6 +162,9 @@ type Method struct {
 	// Grace is how long a canceled command gets to clean up after a SIGTERM.
 	// Without it, the command is killed at once.
 	Grace time.Duration
+	// Aside marks a command that signs in to nothing here, as one that prints a
+	// token to use elsewhere.
+	Aside bool
 	// Untrusted commands get a terminal of their own: one that they share with a
 	// shell lets them type into it.
 	Untrusted bool

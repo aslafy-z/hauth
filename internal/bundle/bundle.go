@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -63,6 +64,9 @@ func ExpandGlobs(home string, patterns []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	add := func(abs string) {
+		if strings.HasPrefix(filepath.Base(abs), tmpPrefix) {
+			return // left by a hauth that was killed
+		}
 		info, err := os.Stat(abs)
 		if err != nil || !info.Mode().IsRegular() {
 			return
@@ -243,10 +247,28 @@ func Place(home, rel string, content []byte) error {
 	return WriteFile(abs, content, 0o600)
 }
 
+// Remove deletes a file under home, and the one it links to.
+func Remove(home, rel string) error {
+	abs := filepath.Join(home, filepath.FromSlash(rel))
+	paths := []string{abs}
+	if real, err := filepath.EvalSymlinks(abs); err == nil && real != abs {
+		paths = append(paths, real)
+	}
+	var errs []error
+	for _, path := range paths {
+		if err := os.Remove(path); !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+const tmpPrefix = ".hauth-"
+
 // WriteFile replaces a file in one step: whoever reads it, even after a power
 // cut, finds the old content or the new one.
 func WriteFile(abs string, content []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(abs), ".hauth-*")
+	tmp, err := os.CreateTemp(filepath.Dir(abs), tmpPrefix+"*")
 	if err != nil {
 		return err
 	}

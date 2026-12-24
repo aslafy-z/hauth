@@ -12,6 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -188,7 +190,8 @@ func (s *Syncer) Adopt(ctx context.Context, harness string) error {
 	return err
 }
 
-// SignedOut takes a login out of the store after the sign-out of one server.
+// SignedOut takes a login out of the store after the sign-out of one server. If
+// the store does not answer, that is done as soon as it does.
 func (s *Syncer) SignedOut(ctx context.Context, harness, host string) error {
 	if a, ok := adapter.Get(harness); ok {
 		if here, err := source.LocalLogins(a, s.cfg.Home); err != nil || here[host] != "" {
@@ -196,7 +199,36 @@ func (s *Syncer) SignedOut(ctx context.Context, harness, host string) error {
 		}
 	}
 	_, err := s.decide(ctx, harness, how{mine: func(name, hash string) bool { return name == host && hash == "" }})
-	return err
+	if err != nil {
+		return errors.Join(err, s.leave(harness, func(name string) bool { return name == host }))
+	}
+	return nil
+}
+
+// leave notes logins that are gone from here, and that the store still has.
+func (s *Syncer) leave(harness string, which func(name string) bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	free, err := s.take(ctx, harness)
+	if err != nil {
+		return err
+	}
+	defer free()
+	return s.leaveNow(harness, which)
+}
+
+// leaveNow is leave for who has the turn of this harness.
+func (s *Syncer) leaveNow(harness string, which func(name string) bool) error {
+	r, ok := source.LoadRestored(s.cfg.StateDir, harness)
+	if !ok {
+		return nil
+	}
+	for name := range r.Logins {
+		if which(name) && !slices.Contains(r.Leaving, name) {
+			r.Leaving = append(r.Leaving, name)
+		}
+	}
+	return source.SaveRestored(s.cfg.StateDir, r)
 }
 
 // Held is a CLI that signs in. It may write back at the end the logins that it
@@ -238,9 +270,9 @@ func (h *Held) SignedIn(ctx context.Context, host string) error {
 		if host != "" {
 			return name == host && hash != ""
 		}
-		return hash != "" && (name == "" || hash != h.before[name])
+		return hash != "" && hash != h.before[name]
 	}})
-	if _, managed := source.LoadRestored(h.s.cfg.StateDir, h.harness); err != nil && !managed {
+	if _, managed := source.LoadRestored(h.s.cfg.StateDir, h.harness); err != nil && !errors.Is(err, ErrNoLogin) && !managed {
 		// Stored later, then: hauth got this login, nobody has to adopt it.
 		r := source.Record{Manifest: bundle.Manifest{Harness: h.harness, Logins: map[string]string{}}}
 		return errors.Join(err, source.SaveRestored(h.s.cfg.StateDir, r))
@@ -248,16 +280,31 @@ func (h *Held) SignedIn(ctx context.Context, host string) error {
 	return err
 }
 
-// DeleteHarness removes the stored bundle and forgets the local record. It
-// returns store.ErrNotFound when nothing was stored.
+// DeleteHarness removes the stored bundle and forgets the local record, after a
+// sign-out of everything. It returns store.ErrNotFound when nothing was stored.
+// If the store does not answer, this workspace stays signed out, and the logins
+// it knows of are taken out of the store as soon as it does.
 func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
 	free, err := s.take(ctx, harness)
 	if err != nil {
 		return err
 	}
 	defer free()
-	err = s.cfg.Store.Delete(ctx, s.cfg.User, harness)
+	r, managed := source.LoadRestored(s.cfg.StateDir, harness)
+	gone := slices.Collect(maps.Values(r.Logins))
+	b, _, err := s.cfg.Store.Get(ctx, s.cfg.User, harness)
+	if a, ok := adapter.Get(harness); ok && err == nil {
+		files, _ := bundle.Open(b)
+		gone = slices.AppendSeq(gone, maps.Values(source.Logins(a, files)))
+	}
+	err = s.cfg.Store.Delete(ctx, s.cfg.User, harness, bundle.Manifest{
+		Past:  remember(b.Manifest.Past, gone...),
+		Ended: remember(b.Manifest.Ended, gone...),
+	})
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		if managed {
+			err = errors.Join(err, s.leaveNow(harness, func(string) bool { return true }), source.MarkSignedOut(s.cfg.StateDir, harness))
+		}
 		return err
 	}
 	source.ClearRestored(s.cfg.StateDir, harness)

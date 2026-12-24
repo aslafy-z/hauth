@@ -96,7 +96,7 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 		OnOutput: func(p []byte) { _, _ = out.Write(p) },
 	}
 	var kept *syncer.Held
-	if e.syncer != nil && !noStore {
+	if e.syncer != nil && !noStore && !m.Aside {
 		// A store that does not answer is no reason not to sign in.
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		var err error
@@ -136,7 +136,7 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 	}
 	switch err := kept.SignedIn(context.WithoutCancel(ctx), m.Site); {
 	case errors.Is(err, syncer.ErrNoLogin):
-		fmt.Fprintln(out, "this login stays on this machine: its file has no token to share")
+		fmt.Fprintln(out, "this login stays on this machine: there is no new token in its file")
 	case err != nil:
 		return fmt.Errorf("login succeeded but store push failed: %w", err)
 	default:

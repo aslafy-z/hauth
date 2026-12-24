@@ -3,7 +3,8 @@
 //
 //	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, rev}
 //
-// An empty "deleted" takes their place after a Delete.
+// A "deleted" takes their place after a Delete, with the last revision and
+// manifest.
 //
 // The revision is a monotonically increasing integer serialized as a string.
 // A per-harness flock serializes read-modify-write cycles between processes;
@@ -103,29 +104,48 @@ func readRev(dir string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func writeFileAtomic(abs string, content []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(abs), ".tmp-*")
+// deleted is what a Delete leaves.
+type deleted struct {
+	Rev  string          `json:"rev"`
+	Last bundle.Manifest `json:"last"`
+}
+
+func readDeleted(dir string) (d deleted, ok bool) {
+	data, err := os.ReadFile(filepath.Join(dir, deletedFile))
 	if err != nil {
-		return err
+		return d, false
 	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
+	_ = json.Unmarshal(data, &d)
+	return d, true
+}
+
+// writeFiles replaces files in the order given, once the content of all of them
+// is on the disk.
+func writeFiles(dir string, files ...file) error {
+	for i := range files {
+		tmp, err := os.CreateTemp(dir, ".tmp-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		files[i].tmp = tmp.Name()
+		_, werr := tmp.Write(files[i].content)
+		if err := errors.Join(werr, tmp.Chmod(0o600), tmp.Sync(), tmp.Close()); err != nil {
+			return err
+		}
 	}
-	if _, err := tmp.Write(content); err != nil {
-		tmp.Close()
-		return err
+	for _, f := range files {
+		if err := os.Rename(f.tmp, filepath.Join(dir, f.name)); err != nil {
+			return err
+		}
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, abs)
+	return nil
+}
+
+type file struct {
+	name    string
+	content []byte
+	tmp     string
 }
 
 func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, string, error) {
@@ -137,7 +157,8 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 	err := s.withLock(ctx, dir, func() error {
 		rev = readRev(dir)
 		if rev == "" {
-			if _, err := os.Lstat(filepath.Join(dir, deletedFile)); err == nil {
+			if d, ok := readDeleted(dir); ok {
+				b.Manifest = d.Last
 				return store.ErrDeleted
 			}
 			return store.ErrNotFound
@@ -155,6 +176,9 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrDeleted) {
+		return b, "", err
+	}
 	if err != nil {
 		return bundle.Bundle{}, "", err
 	}
@@ -169,12 +193,19 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 		if cur != expectRev {
 			return store.ErrCASConflict
 		}
+		// The numbers go on after a Delete: whoever read the one before it must
+		// not take the next bundle for that one.
+		last := cur
+		if last == "" {
+			d, _ := readDeleted(dir)
+			last = d.Rev
+		}
 		n := 0
-		if cur != "" {
+		if last != "" {
 			var err error
-			n, err = strconv.Atoi(cur)
+			n, err = strconv.Atoi(last)
 			if err != nil {
-				return fmt.Errorf("corrupt revision %q: %w", cur, err)
+				return fmt.Errorf("corrupt revision %q: %w", last, err)
 			}
 		}
 		newRev = strconv.Itoa(n + 1)
@@ -182,15 +213,9 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(filepath.Join(dir, bundleFile), b.Data); err != nil {
-			return err
-		}
-		if err := writeFileAtomic(filepath.Join(dir, manifestFile), manData); err != nil {
-			return err
-		}
-		// rev last: an interrupted write never yields a rev pointing at
-		// missing or stale content newer than itself.
-		if err := writeFileAtomic(filepath.Join(dir, revFile), []byte(newRev)); err != nil {
+		// Cut off between the first two, a write leaves a bundle that does not
+		// open, until the next one.
+		if err := writeFiles(dir, file{name: bundleFile, content: b.Data}, file{name: manifestFile, content: manData}, file{name: revFile, content: []byte(newRev)}); err != nil {
 			return err
 		}
 		_ = os.Remove(filepath.Join(dir, deletedFile))
@@ -251,23 +276,29 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 	return entries, nil
 }
 
-func (s *Store) Delete(ctx context.Context, user, harness string) error {
+func (s *Store) Delete(ctx context.Context, user, harness string, last bundle.Manifest) error {
 	dir := s.harnessDir(user, harness)
 	return s.withLock(ctx, dir, func() error {
+		rev := readRev(dir)
+		if rev != "" {
+			data, err := json.MarshalIndent(deleted{Rev: rev, Last: last}, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := writeFiles(dir, file{name: deletedFile, content: data}); err != nil {
+				return err
+			}
+		}
 		// The revision goes first: without it, there is no bundle.
 		var errs []error
-		found := false
 		for _, name := range []string{revFile, manifestFile, bundleFile, leaseFile} {
-			err := os.Remove(filepath.Join(dir, name))
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
+			if err := os.Remove(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
 			}
-			errs = append(errs, err)
-			found = found || name == bundleFile // a lease can be there alone
 		}
-		if !found {
-			return errors.Join(append(errs, store.ErrNotFound)...)
+		if rev == "" {
+			errs = append(errs, store.ErrNotFound)
 		}
-		return errors.Join(append(errs, writeFileAtomic(filepath.Join(dir, deletedFile), nil))...)
+		return errors.Join(errs...)
 	})
 }

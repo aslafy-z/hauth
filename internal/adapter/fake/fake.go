@@ -98,6 +98,5 @@ func (f *fakeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(f.cfg.Home, f.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(f.cfg.StateDir, f.Name())
 	return nil
 }

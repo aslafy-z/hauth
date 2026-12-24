@@ -278,7 +278,8 @@ func TestNoRenewalIsLost(t *testing.T) {
 		rnd := rand.New(rand.NewPCG(seed, 1))
 		old := seed%2 == 1 // one more workspace still runs hauth 0.2.0
 		a := newServersAdapter(adapter.RefreshRotating)
-		st := file.New(t.TempDir())
+		inner := file.New(t.TempDir())
+		st := &moving{Store: inner}
 		var all []*workspace
 		for i := range 3 {
 			all = append(all, newWorkspace(t, st, fmt.Sprint("ws", i)))
@@ -306,12 +307,6 @@ func TestNoRenewalIsLost(t *testing.T) {
 		}
 		snapshot := file(newest)
 		var did []string
-		sync := func(ws *workspace) {
-			did = append(did, ws.name+" syncs")
-			if _, err := ws.sync.PushHarness(ctx, a.name, false); err != nil {
-				t.Fatal(err)
-			}
-		}
 		token := 0
 		renew := func(ws *workspace) {
 			server := servers[rnd.IntN(len(servers))]
@@ -322,6 +317,24 @@ func TestNoRenewalIsLost(t *testing.T) {
 				ws.put(t, a, file(has))
 				did = append(did, fmt.Sprintf("%s renews %s=%s", ws.name, server, has[server]))
 			}
+		}
+		// The store fails now and then, or hauth is killed there, or a CLI renews
+		// a login while the one before is being stored.
+		sync := func(ws *workspace, trouble int) {
+			did = append(did, fmt.Sprintf("%s syncs, trouble %d", ws.name, trouble))
+			switch trouble {
+			case 1:
+				st.before = func() error { return errDown }
+			case 2:
+				st.after = func() error { renew(ws); return nil }
+			case 3:
+				st.after = func() error { renew(ws); return errDown }
+			}
+			_, err := ws.sync.PushHarness(ctx, a.name, false)
+			if err != nil && (trouble == 0 || !errors.Is(err, errDown)) {
+				t.Fatal(err)
+			}
+			st.before, st.after = nil, nil
 		}
 		// A CLI that signs in writes the other logins as it read them at the
 		// start. Several workspaces may be at it.
@@ -362,7 +375,11 @@ func TestNoRenewalIsLost(t *testing.T) {
 			}
 			switch what {
 			case 0, 1:
-				sync(ws)
+				trouble := rnd.IntN(8)
+				if old && trouble == 3 {
+					trouble = 0 // 0.2.0 forgets what a killed one had stored
+				}
+				sync(ws, trouble)
 			case 2:
 				renew(ws)
 			case 3:
@@ -379,10 +396,10 @@ func TestNoRenewalIsLost(t *testing.T) {
 					continue
 				}
 				if rnd.IntN(2) == 0 {
-					snapshot = inStore(t, st, a)
+					snapshot = inStore(t, inner, a)
 					did = append(did, "0.2.0 starts with "+snapshot)
 				} else {
-					store020(t, st, a, snapshot)
+					store020(t, inner, a, snapshot)
 					did = append(did, "0.2.0 stores "+snapshot)
 				}
 			}
@@ -394,7 +411,7 @@ func TestNoRenewalIsLost(t *testing.T) {
 		}
 		for range 3 {
 			for _, ws := range all {
-				sync(ws)
+				sync(ws, 0)
 			}
 		}
 		for _, ws := range all {
@@ -833,7 +850,8 @@ func TestFilesThatDoNotMerge(t *testing.T) {
 	time.Sleep(11 * time.Millisecond)
 	for name, here := range map[string]string{"to take": "a=1 b=1", "to store too": "a=1 b=2"} {
 		two.put(t, inner, here)
-		if _, err := two.sync.PushHarness(ctx, a.name, false); err == nil {
+		time.Sleep(11 * time.Millisecond)
+		if err := two.sync.Follow(ctx, a); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 		if got := two.logins(t, inner); got != here || inStore(t, st, inner) != "a=2 b=1" {

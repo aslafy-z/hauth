@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -310,7 +311,10 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err != nil {
 		return "", err
 	}
-	held := a.hold(ctx, ad, m.Site)
+	var held *syncer.Held
+	if !m.Aside {
+		held = a.hold(ctx, ad, m.Site)
+	}
 	release := func() {
 		if held != nil {
 			held.Release()
@@ -342,7 +346,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		<-s.Done()
 		state, code := s.State()
 		a.cfg.Logf("session %s (%s/%s) finished: %s (exit %d)", id, harness, m.ID, state, code)
-		if state == session.StateSucceeded {
+		if state == session.StateSucceeded && !m.Aside {
 			// hauth ran this login itself, so recording and pushing the
 			// result is not silent adoption.
 			signedIn()
@@ -472,24 +476,35 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		// before it is deleted too.
 		defer a.cfg.Syncer.Pause(harness)()
 	}
+	here, _ := source.LocalLogins(ad, a.cfg.Home)
+	maps.DeleteFunc(here, func(host, _ string) bool { return !source.Ours(ad, a.cfg.Home, a.cfg.StateDir, host) })
 	if err := ad.Logout(ctx, src); err != nil {
 		return err
 	}
-	if src == adapter.SourceStore && a.cfg.Syncer != nil {
+	defer func() {
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+	}()
+	if a.cfg.Syncer == nil {
+		source.ClearRestored(a.cfg.StateDir, harness)
+		return nil
+	}
+	if src == adapter.SourceStore {
 		if err := a.cfg.Syncer.DeleteHarness(ctx, harness); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("local logout done, store cleanup failed: %w", err)
+			return fmt.Errorf("signed out here; the store does not answer and still has it for now: %w", err)
 		}
+		return nil
 	}
-	source.ClearRestored(a.cfg.StateDir, harness)
-	if src == adapter.SourceFileExternal && a.cfg.Syncer != nil {
-		// The stored login, if any, is not what was asked for.
-		if err := source.MarkSignedOut(a.cfg.StateDir, harness); err != nil {
-			return err
-		}
+	// The stored logins other than those that were here are not what was asked
+	// for.
+	var errs []error
+	if len(here) == 0 {
+		source.ClearRestored(a.cfg.StateDir, harness)
 	}
-	a.invalidate(harness)
-	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
-	return nil
+	for host := range here {
+		errs = append(errs, a.cfg.Syncer.SignedOut(ctx, harness, host))
+	}
+	return errors.Join(append(errs, source.MarkSignedOut(a.cfg.StateDir, harness))...)
 }
 
 // LogoutHost implements kiosk.Controller. The store follows: it gets the file
@@ -507,16 +522,19 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
+	ours := source.Ours(ad, a.cfg.Home, a.cfg.StateDir, host)
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err
 	}
-	if src == adapter.SourceStore && a.cfg.Syncer != nil {
+	defer func() {
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+	}()
+	if ours && a.cfg.Syncer != nil {
 		if err := a.cfg.Syncer.SignedOut(ctx, harness, host); err != nil {
-			return fmt.Errorf("signed out here, but the store still has it: %w", err)
+			return fmt.Errorf("signed out here; the store does not answer and still has it for now: %w", err)
 		}
 	}
-	a.invalidate(harness)
-	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	return nil
 }
 

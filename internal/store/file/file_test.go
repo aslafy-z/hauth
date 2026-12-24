@@ -86,7 +86,7 @@ func TestListAndDelete(t *testing.T) {
 			t.Fatalf("entry metadata: %+v", e)
 		}
 	}
-	if err := s.Delete(ctx, "alice", "gh"); err != nil {
+	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{Past: []string{"x"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
@@ -96,7 +96,7 @@ func TestListAndDelete(t *testing.T) {
 		t.Fatalf("list after delete: want 1 entry, got %v", entries)
 	}
 	for _, name := range []string{"gh", "never-stored"} {
-		if err := s.Delete(ctx, "alice", name); !errors.Is(err, store.ErrNotFound) {
+		if err := s.Delete(ctx, "alice", name, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("deleting %s, which is not there: want ErrNotFound, got %v", name, err)
 		}
 	}
@@ -116,5 +116,35 @@ func TestLockGivesUp(t *testing.T) {
 	}
 	if _, _, err := s.Get(context.Background(), "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the lock stays: %v", err)
+	}
+}
+
+// A revision is never given twice: whoever read the entry before a Delete cannot
+// write over the one after it.
+func TestRevisionsAfterADelete(t *testing.T) {
+	s := New(t.TempDir())
+	ctx := context.Background()
+	before, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{Past: []string{"x"}}); err != nil {
+		t.Fatal(err)
+	}
+	b, rev, err := s.Get(ctx, "alice", "gh")
+	if !errors.Is(err, store.ErrDeleted) || rev != "" || len(b.Manifest.Past) != 1 {
+		t.Errorf("after a delete: %+v, rev %q, %v", b.Manifest, rev, err)
+	}
+	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
+		t.Error(err)
+	}
+	if b, _, _ := s.Get(ctx, "alice", "gh"); len(b.Manifest.Past) != 1 {
+		t.Error("a second delete forgets what the first one kept")
+	}
+	if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "b"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), before); !errors.Is(err, store.ErrCASConflict) {
+		t.Errorf("a write over what came after the delete: %v", err)
 	}
 }

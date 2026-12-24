@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,9 @@ var settingsKeep = []string{
 	"autoUpdates",
 	"theme",
 }
+
+// settingsOfLogin are those that say whose login it is.
+var settingsOfLogin = []string{"oauthAccount", "userID"}
 
 type claudeAdapter struct {
 	cfg common.Config
@@ -143,6 +147,7 @@ func (c *claudeAdapter) Methods() []adapter.Method {
 			// Control refuses that token; it is for scripts only.
 			ID:      "token",
 			Title:   "Create a token for scripts",
+			Aside:   true,
 			Argv:    []string{"claude", "setup-token"},
 			Detect:  codeDetector,
 			Input:   adapter.InputCode,
@@ -195,13 +200,12 @@ func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(c.cfg.Home, []string{credentialsRel}); err != nil {
 		return err
 	}
-	source.ClearRestored(c.cfg.StateDir, c.Name())
 	return nil
 }
 
-// MergeFile keeps the projects and MCP servers of this machine in
-// ~/.claude.json. One that cannot be read is left alone: Claude may be writing
-// it.
+// MergeFile brings the account of a login into ~/.claude.json, and the settings
+// that this machine does not have. One that cannot be read is left alone: Claude
+// may be writing it.
 func (c *claudeAdapter) MergeFile(_ string, local, stored []byte) []byte {
 	if len(bytes.TrimSpace(local)) == 0 {
 		return stored
@@ -210,7 +214,8 @@ func (c *claudeAdapter) MergeFile(_ string, local, stored []byte) []byte {
 		var from map[string]json.RawMessage
 		_ = json.Unmarshal(stored, &from)
 		for _, k := range settingsKeep {
-			if v, ok := from[k]; ok {
+			v, ok := from[k]
+			if _, has := here[k]; ok && (!has || slices.Contains(settingsOfLogin, k)) {
 				here[k] = v
 			}
 		}

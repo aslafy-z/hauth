@@ -222,3 +222,24 @@ printf 'github.com:\n    user: me\n    users:\n        me:\n' >"$HOME/.config/gh
 		t.Errorf("%v\n%s", err, out)
 	}
 }
+
+// A token made for scripts is shown, and leaves the store and the login alone.
+func TestTokenForScripts(t *testing.T) {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\necho sk-ant-oat01\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	out, err := runIn(t.TempDir(), "login", "claude", "--method", "token")
+	if err != nil || !strings.Contains(out, "sk-ant-oat01") || strings.Contains(out, "store") || strings.Contains(out, "this machine") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}

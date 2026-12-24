@@ -151,6 +151,5 @@ func (c *codexAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(c.cfg.Home, c.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(c.cfg.StateDir, c.Name())
 	return nil
 }

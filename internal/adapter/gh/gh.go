@@ -171,6 +171,5 @@ func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(g.cfg.Home, g.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(g.cfg.StateDir, g.Name())
 	return nil
 }

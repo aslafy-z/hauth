@@ -3,10 +3,14 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/aslafy-z/hauth/internal/adapter/claude"
+	"github.com/aslafy-z/hauth/internal/bundle"
+	"github.com/aslafy-z/hauth/internal/session"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +18,6 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/adapter/glab"
-	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
 	"github.com/aslafy-z/hauth/internal/syncer"
@@ -344,8 +347,9 @@ func TestLogoutWhileSyncing(t *testing.T) {
 	var one *glabMachine
 	one = newGlabMachine(t, st, "one", func(_ context.Context, _ string, args ...string) (string, string, int, error) {
 		if args[1] == "logout" {
-			one.write(t)
-			source.ClearRestored(one.cfg.StateDir, "glab") // as at the end of a sign-out
+			if err := os.WriteFile(one.file, nil, 0o600); err != nil { // as if it got lost
+				t.Error(err)
+			}
 			time.Sleep(20 * time.Millisecond)
 			ad, _ := adapter.Get("glab")
 			if err := one.cfg.Syncer.Follow(ctx, ad); err != nil {
@@ -401,5 +405,200 @@ func TestLogoutOfAnotherLogin(t *testing.T) {
 	}
 	if err := two.cfg.Syncer.RestoreAll(ctx); err != nil || !two.has("gitlab.com=stored") {
 		t.Errorf("two lost its login: %v", err)
+	}
+}
+
+// A login that two workspaces disagree on is no reason to keep another one.
+func TestLogoutHostBesideATie(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	for _, whole := range []bool{false, true} {
+		st := file.New(t.TempDir())
+		left := []string{"gitlab.com", "v3"}
+		var one *glabMachine
+		one = newGlabMachine(t, st, "one", func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+			if args[1] == "logout" {
+				one.write(t, left...)
+			}
+			return "", "", 0, nil
+		})
+		two := newGlabMachine(t, st, "two", nil)
+		one.write(t, "gitlab.com", "v1", "git.example.com", "x")
+		if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+			t.Fatal(err)
+		}
+		follow := func() {
+			t.Helper()
+			ad, _ := adapter.Get("glab")
+			for _, m := range []*glabMachine{two, one} {
+				time.Sleep(11 * time.Millisecond)
+				if err := m.cfg.Syncer.Follow(ctx, ad); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		follow()
+		two.write(t, "gitlab.com", "v2", "git.example.com", "x")
+		one.write(t, "gitlab.com", "v3", "git.example.com", "x")
+		follow()
+		want := "gitlab.com=v3"
+		var err error
+		if whole {
+			left, want = nil, ""
+			err = one.Logout(ctx, "glab")
+		} else {
+			err = one.LogoutHost(ctx, "glab", "git.example.com")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		follow()
+		follow()
+		if !one.has(want) || !two.has("gitlab.com=v2") {
+			a, _ := os.ReadFile(one.file)
+			b, _ := os.ReadFile(two.file)
+			t.Errorf("all of them %v, one:\n%s\ntwo:\n%s", whole, a, b)
+		}
+	}
+}
+
+// noDelete is a store that cannot delete for now.
+type noDelete struct {
+	store.Store
+	down atomic.Bool
+}
+
+func (s *noDelete) Delete(ctx context.Context, user, harness string, last bundle.Manifest) error {
+	if s.down.Load() {
+		return errors.New("stale NFS handle")
+	}
+	return s.Store.Delete(ctx, user, harness, last)
+}
+
+// A sign-out holds here when the store fails, and the store follows later.
+func TestLogoutWithoutStore(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	st := &noDelete{Store: file.New(t.TempDir())}
+	var one *glabMachine
+	one = newGlabMachine(t, st, "one", func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+		if args[1] == "logout" {
+			one.write(t)
+		}
+		return "", "", 0, nil
+	})
+	one.write(t, "gitlab.com", "v1")
+	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	st.down.Store(true)
+	if err := one.Logout(ctx, "glab"); err == nil || !strings.Contains(err.Error(), "still has it for now") {
+		t.Errorf("got %v", err)
+	}
+	ad, _ := adapter.Get("glab")
+	time.Sleep(11 * time.Millisecond)
+	if err := one.cfg.Syncer.Follow(ctx, ad); err == nil || !one.has("") {
+		t.Errorf("signed in again, %v", err)
+	}
+	st.down.Store(false)
+	if err := one.cfg.Syncer.Follow(ctx, ad); err != nil || !one.has("") {
+		t.Errorf("signed in again, %v", err)
+	}
+	if _, _, err := st.Get(ctx, "me", "glab"); !errors.Is(err, store.ErrDeleted) {
+		t.Errorf("the store: %v", err)
+	}
+}
+
+// A sign-in that does not start leaves the logins free to follow the store.
+func TestSignInThatDoesNotStart(t *testing.T) {
+	noGlabEnv(t)
+	t.Setenv("PATH", t.TempDir())
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	ran := func(context.Context, string, ...string) (string, string, int, error) { return "", "", 0, nil }
+	one, two := newGlabMachine(t, st, "one", ran), newGlabMachine(t, st, "two", ran)
+	two.write(t, "gitlab.com", "v1")
+	if err := two.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := one.StartLogin(ctx, "glab", "git.example.com", "device"); err == nil {
+		t.Fatal("started without glab")
+	}
+	two.write(t, "gitlab.com", "v2")
+	if pushed, err := two.cfg.Syncer.PushHarness(ctx, "glab", false); err != nil || !pushed {
+		t.Fatal(pushed, err)
+	}
+	ad, _ := adapter.Get("glab")
+	time.Sleep(11 * time.Millisecond)
+	if err := one.cfg.Syncer.Follow(ctx, ad); err != nil || !one.has("gitlab.com=v2") {
+		t.Errorf("one does not follow: %v", err)
+	}
+}
+
+// A token made for scripts is no sign-in: the login here stays where it is.
+func TestTokenForScripts(t *testing.T) {
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		t.Setenv(k, "")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\necho sk-ant-oat01\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if _, ok := adapter.Get("claude"); !ok {
+		adapter.Register(claude.New(common.Config{Home: home, StateDir: t.TempDir()}))
+	}
+	login := filepath.Join(home, ".claude", ".credentials.json")
+	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(login, []byte(`{"claudeAiOauth":{"refreshToken":"mine"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := file.New(t.TempDir())
+	cfg := Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf}
+	cfg.Syncer = syncer.New(syncer.Config{Store: st, User: "me", Instance: "one", Home: home, StateDir: cfg.StateDir})
+	a := New(cfg)
+	id, err := a.StartLogin(context.Background(), "claude", "", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What another workspace stores comes here meanwhile.
+	ad, _ := adapter.Get("claude")
+	b, err := bundle.Build("claude", "two", map[string][]byte{".claude/.credentials.json": []byte(`{"claudeAiOauth":{"refreshToken":"stored"}}`)}, ad.IdentityPaths())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(context.Background(), "me", "claude", b, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(login); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Syncer.Follow(context.Background(), ad); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(login); !strings.Contains(string(data), "stored") {
+		t.Errorf("the login did not come: %s", data)
+	}
+	if err := os.WriteFile(login, []byte(`{"claudeAiOauth":{"refreshToken":"mine"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.needs.needs = map[string]*lasting{"login claude": {}}
+	if err := os.WriteFile(filepath.Join(home, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the command ends", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		state, _ := a.sessions[id].State()
+		return state == session.StateSucceeded
+	})
+	time.Sleep(100 * time.Millisecond)
+	if _, rev, err := st.Get(context.Background(), "me", "claude"); err != nil || rev != "1" {
+		t.Errorf("the login of this machine is stored: rev %s, %v", rev, err)
+	}
+	if len(a.needs.needs) != 1 {
+		t.Error("the need for a sign-in is forgotten")
 	}
 }

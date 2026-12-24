@@ -36,8 +36,8 @@ type Entry struct {
 // exists yet; otherwise expectRev must equal the current revision or
 // ErrCASConflict is returned.
 type Store interface {
-	// Get returns the stored bundle and its revision, or ErrNotFound, which is
-	// ErrDeleted after a Delete.
+	// Get returns the stored bundle and its revision, or ErrNotFound. After a
+	// Delete that is ErrDeleted, with a bundle that has only the manifest last.
 	Get(ctx context.Context, user, harness string) (bundle.Bundle, string, error)
 
 	// Put stores a bundle under CAS semantics and returns the new revision.
@@ -46,7 +46,7 @@ type Store interface {
 	// List returns entries for all harnesses stored for user.
 	List(ctx context.Context, user string) ([]Entry, error)
 
-	// Delete removes the bundle for user/harness, and returns
+	// Delete removes the bundle for user/harness and keeps last, or returns
 	// ErrNotFound when there was no bundle.
-	Delete(ctx context.Context, user, harness string) error
+	Delete(ctx context.Context, user, harness string, last bundle.Manifest) error
 }

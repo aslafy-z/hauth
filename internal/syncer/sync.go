@@ -25,7 +25,7 @@ type how struct {
 	mine func(name, hash string) bool
 	// starts takes missing files for lost ones: no sign-out was seen.
 	starts bool
-	// restore brings back what is missing here, whatever took it away.
+	// restore brings back each login that is missing here, whatever took it away.
 	restore bool
 	// settings stores the settings too when only they changed.
 	settings bool
@@ -71,20 +71,21 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		return false, nil
 	}
 	c := comparison{a: a, h: h}
+	var broken error
 	b, rev, err := s.cfg.Store.Get(ctx, s.cfg.User, name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		c.empty, c.deleted = true, errors.Is(err, store.ErrDeleted)
+		rev = ""
 	case err != nil:
 		return false, err
 	default:
 		if c.stored, err = bundle.Open(b); err != nil {
-			if h.mine == nil {
-				return false, fmt.Errorf("stored rev %s: %w", rev, err)
-			}
-			c.empty = true // the login of someone who signs in replaces it
+			// The next login that changes replaces it.
+			c.empty, broken = true, fmt.Errorf("stored rev %s: %w", rev, err)
 		}
-		c.old = b.Manifest.Logins == nil
+		maps.DeleteFunc(c.stored, func(rel string, _ []byte) bool { return !bundle.MatchesPattern(rel, a.Paths()) })
+		c.old = !c.empty && b.Manifest.Logins == nil
 	}
 	if c.local, err = bundle.Read(s.cfg.Home, a.Paths()); err != nil {
 		return false, err
@@ -94,24 +95,40 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	if c.record, c.managed = source.LoadRestored(s.cfg.StateDir, name); c.managed && c.record.Logins == nil {
 		c.record.Logins = c.before020(s.cfg.Home, b.Manifest)
 	}
-	c.base = c.record.Logins
-	if h.settled && !maps.Equal(c.here, c.base) && !s.settled(a) {
-		return false, nil
+	for login, hash := range c.record.Sent {
+		// It is stored, or was until someone replaced it.
+		stored := c.there[login] == hash || slices.Contains(b.Manifest.Past, hash)
+		if was := c.record.Logins[login]; stored && was != hash {
+			set(c.record.Logins, login, hash)
+			if was != "" {
+				c.record.Past = remember(c.record.Past, was)
+			}
+		}
+	}
+	c.base = maps.Clone(c.record.Logins)
+	if h.mine == nil && !maps.Equal(c.here, c.base) {
+		if h.settled && !s.settled(a) {
+			return false, nil
+		}
+		if c.managed && c.cutLine() {
+			return false, fmt.Errorf("a login file of %s ends in the middle of a line", name)
+		}
 	}
 
+	if h.restore {
+		maps.DeleteFunc(c.base, func(login, _ string) bool { return c.here[login] == "" })
+	}
 	if len(c.here) > 0 {
 		source.ClearSignedOut(s.cfg.StateDir, name)
-	} else if h.mine == nil {
+	} else if h.mine == nil && !h.restore {
 		switch {
-		case h.restore:
-			c.base = nil
 		case source.SignedOut(s.cfg.StateDir, name):
 			if !c.managed {
 				return false, nil
 			}
 		case h.starts, source.CutShort(a, s.cfg.Home): // the files got lost
 			c.base = nil
-		default:
+		case c.managed:
 			if err := source.MarkSignedOut(s.cfg.StateDir, name); err != nil {
 				return false, err
 			}
@@ -129,14 +146,24 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	if h.mine != nil && !c.decided {
 		return false, ErrNoLogin
 	}
+	if broken != nil && !c.push {
+		return false, broken
+	}
 	m := b.Manifest
 	if next := c.next(); c.push || h.settings && !c.empty && len(c.apart) == 0 && !maps.EqualFunc(next, c.stored, bytes.Equal) {
 		logins := source.Logins(a, next)
 		if !maps.Equal(logins, c.want) {
 			return false, fmt.Errorf("the files of %s cannot be merged with the stored ones", name)
 		}
+		if c.managed && len(c.sent) > 0 {
+			r := c.record
+			r.Harness, r.Sent = name, c.sent
+			if err := source.SaveRestored(s.cfg.StateDir, r); err != nil {
+				return false, err
+			}
+		}
 		if len(logins) == 0 {
-			if err := s.cfg.Store.Delete(ctx, s.cfg.User, name); err != nil && !errors.Is(err, store.ErrNotFound) {
+			if err := s.cfg.Store.Delete(ctx, s.cfg.User, name, bundle.Manifest{Past: c.past, Ended: c.ended}); err != nil && !errors.Is(err, store.ErrNotFound) {
 				return false, err
 			}
 		} else {
@@ -163,7 +190,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		source.ClearSignedOut(s.cfg.StateDir, name)
 		s.logf("restore %s: rev %s from %s", name, rev, b.Manifest.Instance)
 	}
-	if c.managed && maps.Equal(c.agreed, c.record.Logins) || !c.managed && len(c.agreed) == 0 {
+	if c.managed && maps.Equal(c.agreed, c.record.Logins) && c.record.Sent == nil && c.record.Leaving == nil || !c.managed && len(c.agreed) == 0 {
 		return pushed, nil
 	}
 	m.Harness, m.Logins, m.Past, m.Ended = name, c.agreed, c.past, c.ended
@@ -215,7 +242,7 @@ func (s *Syncer) write(ctx context.Context, c *comparison) error {
 	}
 	for rel := range local {
 		if _, stays := next[rel]; !stays {
-			if err := os.Remove(filepath.Join(s.cfg.Home, filepath.FromSlash(rel))); err != nil && !os.IsNotExist(err) {
+			if err := bundle.Remove(s.cfg.Home, rel); err != nil {
 				return err
 			}
 		}
@@ -237,6 +264,7 @@ type comparison struct {
 	old               bool // stored by hauth 0.2.0, which knows files only
 
 	push         bool
+	sent         map[string]string // the logins of here that it is for
 	decided      bool              // there is a login that mine picked
 	want         map[string]string // what is to be stored
 	agreed       map[string]string // what is the same on both sides after that
@@ -255,6 +283,26 @@ func (c *comparison) known() bool {
 		}
 	}
 	return true
+}
+
+func set(logins map[string]string, name, hash string) {
+	if delete(logins, name); hash != "" {
+		logins[name] = hash
+	}
+}
+
+// cutLine reports whether a file of a CLI that writes one line after another
+// stops in the middle of one: a token may be there in part.
+func (c *comparison) cutLine() bool {
+	if _, ok := c.a.(adapter.Hosted); !ok {
+		return false
+	}
+	for _, content := range only(c.a, c.local) {
+		if len(content) > 0 && content[len(content)-1] != '\n' {
+			return true
+		}
+	}
+	return false
 }
 
 // before020 finds what was last the same from the record of hauth 0.2.0, which
@@ -288,7 +336,7 @@ const (
 )
 
 func (c *comparison) compare() {
-	c.want, c.agreed = map[string]string{}, map[string]string{}
+	c.want, c.agreed, c.sent = map[string]string{}, map[string]string{}, map[string]string{}
 	c.replaced = c.record.Replaced
 	var old, ended []string
 	names := map[string]bool{}
@@ -303,7 +351,7 @@ func (c *comparison) compare() {
 		if now == adapter.InKeyring {
 			continue
 		}
-		if c.h.mine != nil && c.h.mine(name, now) {
+		if c.mine(name, now) {
 			c.decided = true
 			signsIn = signsIn || now != ""
 		}
@@ -315,16 +363,11 @@ func (c *comparison) compare() {
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		now, stored, was := c.here[name], c.there[name], c.base[name]
 		v := c.judge(name, now, stored, was)
-		mine := c.h.mine != nil && c.h.mine(name, now)
+		mine := c.mine(name, now) || c.leaving(name, now)
 		if c.empty && (now != "" || !mine) {
 			v = apart
 			if fill && now != "" && now != adapter.InKeyring {
 				v = ours
-			}
-		}
-		keep := func(in map[string]string, hash string) {
-			if hash != "" {
-				in[name] = hash
 			}
 		}
 		for _, hash := range []string{c.record.Logins[name], stored} {
@@ -337,24 +380,27 @@ func (c *comparison) compare() {
 		}
 		switch v {
 		case same, ours:
-			c.push = c.push || v == ours
-			keep(c.want, now)
-			keep(c.agreed, now)
+			if v == ours {
+				c.push = true
+				c.sent[name] = now
+			}
+			set(c.want, name, now)
+			set(c.agreed, name, now)
 		case theirs:
 			c.taken = append(c.taken, name)
 			if now != "" {
 				old = append(old, now)
 				c.replaced = remember(c.replaced, now)
 			}
-			keep(c.want, stored)
-			keep(c.agreed, stored)
+			set(c.want, name, stored)
+			set(c.agreed, name, stored)
 		case apart:
 			c.apart = append(c.apart, name)
-			keep(c.want, stored)
+			set(c.want, name, stored)
 			if c.deleted && now != "" && now != adapter.InKeyring {
 				was = now // the next sign-in elsewhere is for here too
 			}
-			keep(c.agreed, was)
+			set(c.agreed, name, was)
 		}
 	}
 	inUse := func(hash string) bool {
@@ -381,6 +427,14 @@ func remember(hashes []string, more ...string) []string {
 	return out[max(0, len(out)-most):]
 }
 
+// mine reports whether someone just decided on a login here.
+func (c *comparison) mine(name, now string) bool { return c.h.mine != nil && c.h.mine(name, now) }
+
+// leaving reports whether hauth signed out here before, and could not store it.
+func (c *comparison) leaving(name, now string) bool {
+	return now == "" && slices.Contains(c.record.Leaving, name)
+}
+
 func (c *comparison) judge(name, now, stored, was string) verdict {
 	stable := c.a.Refresh() == adapter.RefreshStable
 	switch {
@@ -388,15 +442,21 @@ func (c *comparison) judge(name, now, stored, was string) verdict {
 		return same
 	case now == adapter.InKeyring:
 		return apart
-	case c.h.mine != nil && c.h.mine(name, now):
+	case c.mine(name, now):
 		return ours
+	case c.leaving(name, now) && (stored == was || !stable && !slices.Contains(c.ended, was)):
+		return ours // unless someone signed in since then
 	case now == "" && was == "":
 		return theirs
 	case now == "": // signed out here by hand
 		return apart
 	case stored == was: // only this side changed
-		if slices.Contains(c.record.Replaced, now) && (c.h.mine != nil || !stable && stored != "") {
-			return theirs // a CLI wrote back at its end what it had read at its start
+		// A CLI writes back at its end what it had read at its start.
+		switch back := slices.Contains(c.record.Replaced, now); {
+		case back && c.h.mine != nil, back && !stable && stored != "":
+			return theirs
+		case back && stored == "": // or someone signs in with the same token again
+			return apart
 		}
 		return ours
 	case slices.Contains(c.past, now), !stable && slices.Contains(c.ended, was):

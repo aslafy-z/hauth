@@ -191,6 +191,5 @@ func (g *glabAdapter) Logout(ctx context.Context, src adapter.Source) error {
 			return err
 		}
 	}
-	source.ClearRestored(g.cfg.StateDir, g.Name())
 	return nil
 }

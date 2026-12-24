@@ -103,6 +103,5 @@ func (a *agyAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := os.RemoveAll(tokensDir); err != nil {
 		return err
 	}
-	source.ClearRestored(a.cfg.StateDir, a.Name())
 	return nil
 }
