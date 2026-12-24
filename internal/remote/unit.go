@@ -318,7 +318,8 @@ func AgentUnit(home, self string, env ...string) string {
 	var b strings.Builder
 	b.WriteString("# Written by `hauth setup`. Run it again to change it.\n")
 	b.WriteString("[Unit]\nDescription=hauth\nStartLimitIntervalSec=0\n\n")
-	fmt.Fprintf(&b, "[Service]\nType=exec\nWorkingDirectory=%s\n", escapeValue(home))
+	// Starting lasts until the page listens, so that a start that fails is seen.
+	fmt.Fprintf(&b, "[Service]\nType=notify\nNotifyAccess=main\nWorkingDirectory=%s\n", escapeValue(home))
 	fmt.Fprintf(&b, "Environment=%s\nEnvironment=HAUTH_STORE=none\n", quoteEnv("PATH="+servicePath(home)))
 	for _, e := range env {
 		fmt.Fprintf(&b, "Environment=%s\n", quoteEnv(e))

@@ -126,10 +126,16 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 	if err := h.cfg.Remotes.Refresh(ctx); err != nil {
 		return nil, err
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", agentUnit}, {"restart", agentUnit}} {
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", agentUnit}} {
 		if _, err := h.run(ctx, "systemctl", append([]string{"--user"}, args...)...); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := h.run(ctx, "systemctl", "--user", "restart", agentUnit); err != nil {
+		if why := h.pageError(ctx); why != "" {
+			err = errors.New(why)
+		}
+		return nil, fmt.Errorf("the page does not start: %w", err)
 	}
 	notes := []string{"ok    the page runs on http://" + listen + " and starts with this service: " + agentUnit}
 	if !h.lingering(ctx) {
@@ -161,6 +167,24 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:%s <this host>, then %s", port, net.JoinHostPort(host, port), page))
 	}
 	return append(notes, "next  hauth doctor"), nil
+}
+
+// pageError is what the page said when it last failed, if its log can be read.
+func (h *Host) pageError(ctx context.Context) string {
+	out, err := h.run(ctx, "journalctl", "--user", "--quiet", "--no-pager", "--output=cat", "--lines=20", "_SYSTEMD_USER_UNIT="+agentUnit, "_TRANSPORT=stdout")
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(out, "\n")
+	for _, line := range slices.Backward(lines) {
+		if why, ok := strings.CutPrefix(line, "error: "); ok {
+			if strings.HasSuffix(why, syscall.EADDRINUSE.Error()) {
+				why += ". Another program has that port, take another one: hauth setup --listen 127.0.0.1:43118"
+			}
+			return why
+		}
+	}
+	return ""
 }
 
 func (h *Host) user() string {
@@ -339,7 +363,11 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			add(Fail, "boot", "services stop when you log out", "sudo loginctl enable-linger "+h.user())
 		}
 		if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
-			add(Fail, "page", "not running", "hauth setup")
+			problem := "not running"
+			if why := h.pageError(ctx); why != "" {
+				problem += ": " + why
+			}
+			add(Fail, "page", problem, "hauth setup")
 		} else {
 			add(OK, "page", "running on "+h.Listen(), "")
 		}
