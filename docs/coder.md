@@ -14,13 +14,14 @@ hauth never reads `CODER_*` variables. The template maps Coder identity onto hau
 
 Two complete, importable Kubernetes templates ship on every release for direct upload in Coder's template creation UI: [deploy/coder-template-hauth](../deploy/coder-template-hauth/) (`coder-template-hauth.zip`, hauth only) and [deploy/coder-template-hapi-hauth](../deploy/coder-template-hapi-hauth/) (`coder-template-hapi-hauth.zip`, hauth plus a HAPI hub and runner). The resources below are for adding hauth to an existing template instead.
 
-The `coder_script` and `coder_app` in [deploy/coder-template-hauth/main.tf](../deploy/coder-template-hauth/main.tf) are the resources to lift into an existing template:
+The two `coder_script` and the `coder_app` in [deploy/coder-template-hauth/main.tf](../deploy/coder-template-hauth/main.tf) are the resources to lift into an existing template:
 
-- `coder_script` runs `hauth agent` at workspace start with the mapping above.
+- `coder_script "hauth"` installs or updates hauth at workspace start, unless the image has it, and runs `hauth agent` with the mapping above. `HAUTH_INSTALL` lists the CLIs that the agent installs when they are missing.
+- `coder_script "hauth_stop"` ends it when the workspace stops. hauth then stops its agents, stores the last sign-ins and gives its leases back. Give the pod a `termination_grace_period_seconds` above the timeout of this script.
 - `coder_app` exposes the page as an "Agent Auth" app at `http://localhost:43117` with `share = "owner"`. The page has no auth of its own; owner-only sharing is the access control.
 - An optional `coder_external_auth` example exports `GH_TOKEN`. hauth detects it as an env-managed credential, reports "managed externally" on the gh row, and touches nothing. This is the intended behavior, not a limitation.
 
-Wire `agent_id` to your `coder_agent` resource and make sure the hauth binary is present in the workspace image (the `ghcr.io/aslafy-z/hauth-hapi` image ships it at `/usr/local/bin/hauth`).
+Wire `agent_id` to your `coder_agent` resource. The image needs `bash`, `curl` and `tar`, or hauth itself (the `ghcr.io/aslafy-z/hauth-hapi` image ships it at `/usr/local/bin/hauth`).
 
 ## Agents in a workspace
 

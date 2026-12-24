@@ -45,6 +45,12 @@ variable "github_external_auth_id" {
   default     = "github"
 }
 
+variable "hauth_version" {
+  type        = string
+  description = "Version of hauth to install, for example 0.2.0. Empty for the latest release, looked for at each start of a workspace."
+  default     = ""
+}
+
 provider "kubernetes" {
   config_path = var.use_kubeconfig ? "~/.kube/config" : null
 }
@@ -61,7 +67,7 @@ data "coder_external_auth" "github" {
 data "coder_parameter" "workspace_image" {
   name         = "workspace_image"
   display_name = "Workspace image"
-  description  = "Workspace image to run. Any image with curl and a shell works: hauth is downloaded from its latest release at startup when missing."
+  description  = "Workspace image to run. Any image with bash, curl and tar works: hauth is installed at startup unless the image has it."
   type         = "string"
   mutable      = true
   default      = "codercom/enterprise-base:ubuntu"
@@ -142,7 +148,7 @@ data "coder_parameter" "home_disk_size" {
 data "coder_parameter" "agent_harness" {
   name         = "agent_harness"
   display_name = "Agent harness"
-  description  = "Choose which AI agent harness CLIs hauth installs when the workspace starts. gh is always installed."
+  description  = "Choose which AI agent CLIs hauth installs when the workspace starts, beside gh and glab."
   default      = "all"
   order        = 5
   form_type    = "dropdown"
@@ -218,54 +224,61 @@ resource "coder_script" "hauth" {
     #!/usr/bin/env bash
     set -euo pipefail
 
-    export PATH="$HOME/.local/bin:$PATH"
-    mkdir -p "$HOME/.local/bin"
+    healthy() { curl -fsS http://127.0.0.1:43117/healthz >/dev/null 2>&1; }
+    if healthy; then
+      echo "hauth is already running"
+      exit 0
+    fi
 
-    if ! command -v hauth >/dev/null 2>&1; then
-      arch="$(uname -m)"
-      case "$arch" in
-        x86_64) arch=amd64 ;;
-        aarch64 | arm64) arch=arm64 ;;
-      esac
-      echo "Installing hauth (linux/$arch) from the latest release"
-      url="$(curl -fsSL https://api.github.com/repos/aslafy-z/hauth/releases/latest \
-        | grep -o "https://[^\"]*hauth_[^\"]*_linux_$arch\.tar\.gz" | head -1)"
-      curl -fsSL "$url" | tar -xz -C "$HOME/.local/bin" hauth
+    # A hauth that comes with the image is used as it is.
+    own="$HOME/.local/bin/hauth"
+    export PATH="$HOME/.local/bin:$PATH"
+    if [ "$(command -v hauth || echo "$own")" = "$own" ]; then
+      curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh |
+        HAUTH_BIN_DIR="$HOME/.local/bin" sh ||
+        echo "hauth could not be installed or updated" >&2
     fi
     hauth version
 
-    if [ "$AGENT_HARNESS" != "none" ]; then
-      case "$AGENT_HARNESS" in
-        all) harnesses="gh claude agy codex opencode" ;;
-        *) harnesses="gh $AGENT_HARNESS" ;;
-      esac
-      echo "Installing harness CLIs: $harnesses"
-      # shellcheck disable=SC2086
-      hauth install $harnesses || echo "some harness installs failed; the kiosk can retry them" >&2
+    # Agents only show at the address of the app below, with or without the name
+    # of this agent in it.
+    if [ -n "$${VSCODE_PROXY_URI:-}" ]; then
+      front="$${VSCODE_PROXY_URI#*://*--}"
+      export HAUTH_ALLOWED_ORIGINS="auth--$front,auth--$${front#*--}"
     fi
-
-    if ! curl -fsS http://127.0.0.1:43117/healthz >/dev/null 2>&1; then
-      echo "Starting hauth agent"
-      # Agents only show at the address of the app below, with or without the
-      # name of this agent in it.
-      if [ -n "$${VSCODE_PROXY_URI:-}" ]; then
-        front="$${VSCODE_PROXY_URI#*://*--}"
-        export HAUTH_ALLOWED_ORIGINS="auth--$front,auth--$${front#*--}"
-      fi
-      nohup hauth agent >"$HOME/.hauth-agent.log" 2>&1 &
-    fi
+    nohup hauth agent >"$HOME/.hauth-agent.log" 2>&1 &
+    echo $! >/tmp/hauth-agent.pid
 
     for _ in $(seq 1 30); do
-      if curl -fsS http://127.0.0.1:43117/healthz >/dev/null 2>&1; then
-        echo "hauth agent is ready"
+      if healthy; then
+        echo "hauth is ready; the CLIs that are missing come next, see ~/.hauth-agent.log"
         exit 0
       fi
       sleep 1
     done
 
-    echo "hauth agent did not become ready" >&2
+    echo "hauth did not become ready" >&2
     tail -n 50 "$HOME/.hauth-agent.log" >&2 || true
     exit 1
+  EOT
+}
+
+# hauth stops its agents and stores the last sign-ins before it ends.
+resource "coder_script" "hauth_stop" {
+  agent_id     = coder_agent.main.id
+  display_name = "Stop hauth"
+  icon         = "/icon/terminal.svg"
+  run_on_stop  = true
+  timeout      = 45
+
+  script = <<-EOT
+    #!/usr/bin/env bash
+    pid="$(cat /tmp/hauth-agent.pid 2>/dev/null)" || exit 0
+    kill -TERM "$pid" 2>/dev/null || exit 0
+    # An ended process that nobody collected has no command line.
+    while [ -n "$(tr -d '\0' 2>/dev/null <"/proc/$pid/cmdline")" ]; do
+      sleep 0.5
+    done
   EOT
 }
 
@@ -287,6 +300,8 @@ resource "coder_app" "agent_auth" {
 }
 
 locals {
+  harness = data.coder_parameter.agent_harness.value
+
   # The store lives on the persistent home volume; point HAUTH_STORE_PATH
   # at a shared volume to sync credentials across workspaces.
   store_env = {
@@ -300,7 +315,8 @@ locals {
 
   workspace_env = merge({
     CODER_AGENT_TOKEN = coder_agent.main.token
-    AGENT_HARNESS     = data.coder_parameter.agent_harness.value
+    HAUTH_VERSION     = var.hauth_version
+    HAUTH_INSTALL     = lookup({ none = "", all = "all" }, local.harness, "gh,glab,${local.harness}")
     PATH              = "/home/coder/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
     HAUTH_USER     = data.coder_workspace_owner.me.name
@@ -374,6 +390,9 @@ resource "kubernetes_deployment_v1" "workspace" {
       }
 
       spec {
+        # Time for "Stop hauth" above.
+        termination_grace_period_seconds = 60
+
         security_context {
           run_as_user     = 1000
           fs_group        = 1000

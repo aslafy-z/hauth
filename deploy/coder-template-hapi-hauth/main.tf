@@ -142,7 +142,7 @@ data "coder_parameter" "home_disk_size" {
 data "coder_parameter" "agent_harness" {
   name         = "agent_harness"
   display_name = "Agent harness"
-  description  = "Choose which AI agent harness to install when the workspace starts."
+  description  = "Choose which AI agent harness to install when the workspace starts, beside gh and glab."
   default      = "all"
   order        = 5
   form_type    = "dropdown"
@@ -234,6 +234,25 @@ resource "coder_script" "hapi" {
   script             = "exec /opt/hauth/start-hapi.sh"
   run_on_start       = true
   start_blocks_login = false
+}
+
+# hauth stores the last sign-ins before it ends.
+resource "coder_script" "hauth_stop" {
+  agent_id     = coder_agent.main.id
+  display_name = "Stop hauth"
+  icon         = "/icon/terminal.svg"
+  run_on_stop  = true
+  timeout      = 45
+
+  script = <<-EOT
+    #!/usr/bin/env bash
+    pid="$(cat /tmp/hauth-agent.pid 2>/dev/null)" || exit 0
+    kill -TERM "$pid" 2>/dev/null || exit 0
+    # An ended process that nobody collected has no command line.
+    while [ -n "$(tr -d '\0' 2>/dev/null <"/proc/$pid/cmdline")" ]; do
+      sleep 0.5
+    done
+  EOT
 }
 
 resource "coder_app" "agent_auth" {
@@ -361,6 +380,9 @@ resource "kubernetes_deployment_v1" "workspace" {
       }
 
       spec {
+        # Time for "Stop hauth" above.
+        termination_grace_period_seconds = 60
+
         security_context {
           run_as_user     = 1000
           fs_group        = 1000

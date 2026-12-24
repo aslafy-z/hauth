@@ -62,6 +62,15 @@ main() {
   line=$(grep -E "^[0-9a-f]{64}  hauth_[^ /]+_linux_$arch\\.tar\\.gz\$" "$tmp/checksums.txt") ||
     fail "this release has no build for linux/$arch"
   archive=${line#*  }
+  version=${archive#hauth_}
+  version=${version%"_linux_$arch.tar.gz"}
+  case "$("$bin_dir/hauth" version 2>/dev/null)" in
+    "hauth $version "*)
+      echo "hauth $version is already in $bin_dir"
+      finish "$@"
+      return
+      ;;
+  esac
   fetch "$base/$archive" "$tmp/$archive"
   (cd "$tmp" && echo "$line" | sha256sum -c - >/dev/null) || fail "the download does not match its checksum"
 
@@ -73,6 +82,10 @@ main() {
   mv -f "$bin_dir/.hauth.new" "$bin_dir/hauth"
   echo "installed $("$bin_dir/hauth" version | head -n 1) in $bin_dir"
 
+  finish "$@"
+}
+
+finish() {
   if [ $# -gt 0 ]; then
     "$bin_dir/hauth" setup "$@"
   else

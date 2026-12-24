@@ -33,7 +33,9 @@ hauth's page enforces a same-origin policy on browser requests, so the proxied C
 
 Workspace creation creates a persistent volume claim for `/home/coder` and a Kubernetes Deployment for the running workspace pod. The persistent volume keeps the user's home directory, tool caches, HAPI state, and locally restored credentials across workspace restarts. The Deployment is ephemeral and is recreated when the workspace starts.
 
-At startup, `/opt/hauth/start-hapi.sh` (baked into the image) installs the selected CLIs natively with `hauth install`, starts `hauth agent` on `127.0.0.1:43117`, starts the HAPI hub on `127.0.0.1:3006`, and starts a HAPI runner rooted at `/home/coder/project` under a restart loop (a crashed runner would otherwise leave the hub without a machine and break session creation). The hauth agent restores stored credentials before the CLIs are first used, watches for changes, and pushes them back to the credential store. A CLI that is still missing (for example after switching the selection) can also be installed on demand from the page's Install button or with `hauth install`.
+At startup, `/opt/hauth/start-hapi.sh` (baked into the image) installs `gh`, `glab` and the selected CLIs natively with `hauth install`, starts `hauth agent` on `127.0.0.1:43117`, starts the HAPI hub on `127.0.0.1:3006`, and starts a HAPI runner rooted at `/home/coder/project` under a restart loop (a crashed runner would otherwise leave the hub without a machine and break session creation). The hauth agent restores stored credentials before the CLIs are first used, watches for changes, and pushes them back to the credential store. A CLI that is still missing (for example after switching the selection) can also be installed on demand from the page's Install button or with `hauth install`.
+
+When the workspace stops, a second script tells hauth to end: it stores the last sign-ins and gives its leases back.
 
 ## The Agent Auth app
 
@@ -53,7 +55,7 @@ hauth keeps credential bundles under `/home/coder/.local/share/hauth/store` on t
 |---|---|---|
 | Workspace image | `ghcr.io/aslafy-z/hauth-hapi:latest` | must ship hauth and the startup script |
 | CPU / Memory / Home disk size | 2 cores / 2 GB / 10 GB | pod limits and PVC size |
-| Agent harness | `all` | which CLIs `hauth install` sets up at startup; `none` skips HAPI and hauth |
+| Agent harness | `all` | which CLIs `hauth install` sets up at startup, beside `gh` and `glab`; `none` skips HAPI and hauth |
 | HAPI CLI API token | `token` | passed to HAPI as `CLI_API_TOKEN`; change it for shared or sensitive environments |
 
 Template variables: `namespace` (default `coder-workspaces`), `use_kubeconfig`, `enable_github_external_auth`, `github_external_auth_id`.
