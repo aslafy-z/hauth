@@ -46,7 +46,7 @@ const waitsForLogin = (r) => r.state !== "stopped" && needsLogin(r)
   && (isolated(r) || r.state !== "running" || view(r.harness).source === "none");
 
 // Sessions of agents: which kind each server-side method is.
-const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
+const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell", update: "update" };
 
 // Failed setups that were read on this device, by session, so that they leave
 // the list.
@@ -426,6 +426,7 @@ function renderRemoteSheet() {
       ["Asks you", r.access === "full" ? "Never" : "Before sensitive actions"],
       ["Starts others", r.starts_agents ? "Yes" : ""],
       ["Started by", parentName(r)],
+      ["Claude", r.behind ? `${r.version} at its next start` : r.version || ""],
     ]));
   }
 
@@ -443,6 +444,9 @@ function renderRemoteSheet() {
       menu.append(menuItem("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", async () => ownSite(r, state.returnFocus)));
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
+  }
+  if (r.version) {
+    menu.append(menuItem("Update Claude", r.state === "stopped" ? "For its next start" : r.behind ? "The new version is there: restarts this agent" : "Restarts this agent if there is a newer one", () => remoteSession(r, "update")));
   }
   if (r.state === "retrying" || r.state === "failed") {
     if (r.harness === "claude" && !waiting) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
@@ -503,7 +507,7 @@ async function remoteSession(r, kind, to = {}) {
     input: kind === "login" ? "code" : to.method === "token" ? "token" : "none",
   });
   if (state.remote === "new") state.remote = r.id;
-  if (tool) toggleTerm(true); else renderOpen();
+  if (tool && tool !== "update") toggleTerm(true); else renderOpen();
   setTimeout(refreshRemotes, 900);
 }
 

@@ -222,10 +222,11 @@ func TestFenceCommands(t *testing.T) {
 	m, home, id := newFence(t)
 	registerCLIs(home)
 	for what, get := range map[string]func() ([]string, error){
-		"login": func() ([]string, error) { am, err := m.Login(id, SignIn{}); return am.Argv, err },
-		"shell": func() ([]string, error) { am, err := m.Shell(context.Background(), id); return am.Argv, err },
-		"pair":  func() ([]string, error) { am, err := m.Connect(id); return am.Argv, err },
-		"serve": func() ([]string, error) { j, err := m.job(id); return j.argv, err },
+		"login":  func() ([]string, error) { am, err := m.Login(id, SignIn{}); return am.Argv, err },
+		"shell":  func() ([]string, error) { am, err := m.Shell(context.Background(), id); return am.Argv, err },
+		"pair":   func() ([]string, error) { am, err := m.Connect(id); return am.Argv, err },
+		"update": func() ([]string, error) { am, err := m.Update(id); return am.Argv, err },
+		"serve":  func() ([]string, error) { j, err := m.job(id); return j.argv, err },
 	} {
 		argv, err := get()
 		if err != nil || !slices.Equal(argv[:5], []string{m.cfg.Self, "remote", "fenced", id, "--"}) {

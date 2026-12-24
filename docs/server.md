@@ -175,12 +175,13 @@ hauth remote logs <id>
 hauth remote shell <id>        # a terminal in the sandbox
 hauth remote stop <id>         # until `hauth remote start <id>`, also across reboots
 hauth remote restart <id>
+hauth remote update <id>       # the latest Claude, then a restart if there was a newer one
 hauth remote remove <id>       # the project folder stays; --force if its container or cluster is gone
 ```
 
 An agent whose server ends is started again after 90 seconds, and right after a sign-in. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
 
-An agent keeps the version of Claude it started with. To move to the latest one, open a terminal on an agent that sees only its project and run `claude update`: once is enough for all of those, as they share their home. For agents that see the whole server, run it as hauth's user. Then restart each agent when it has nothing to do.
+An agent keeps the version of Claude it started with. "Update Claude" on the page of an agent, or `hauth remote update <id>`, installs the latest one and restarts this agent if it ran an older one: do it when it has nothing to do. All agents that see only their project share one Claude, and those that see the whole server another; the others get it at their next start, and their page says so. In a cluster, run `claude update` in a terminal of the agent, then restart it.
 
 To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. It says each thing once for as long as it lasts, and again if hauth restarts meanwhile. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
 

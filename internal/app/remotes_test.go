@@ -79,8 +79,10 @@ func TestClaudeIsAnsweredOnce(t *testing.T) {
 func TestLastWords(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "",
-		"cloning\r\n\x1b[31merror: no access\x1b[0m\r\n\r\n": "no access",
-		strings.Repeat("é", 400):                             strings.Repeat("é", 300) + "…",
+		"cloning\r\n\x1b[31merror: no access\x1b[0m\r\n\r\n":                                             "no access",
+		"Error: Failed to install\r\nTelemetrySafeError: no answer\r\nTry running \"claude doctor\"\r\n": "no answer",
+		"one\r\ntwo\r\n":         "two",
+		strings.Repeat("é", 400): strings.Repeat("é", 300) + "…",
 	} {
 		if got := lastWords([]byte(in)); got != want {
 			t.Errorf("%q: %q", in, got)

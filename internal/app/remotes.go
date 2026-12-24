@@ -63,7 +63,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		if art := a.artifacts[slot]; art != nil {
 			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
 		}
-		if sv.Method == "create" && state == session.StateFailed {
+		if (sv.Method == "create" || sv.Method == "update") && state == session.StateFailed {
 			sv.Error = lastWords(s.Ring())
 		}
 		v.Sessions[slot] = sv
@@ -185,12 +185,18 @@ func (a *App) prepareAgain(ctx context.Context, id string) (string, error) {
 	return a.startSetup(ctx, id, s.Method(), nil)
 }
 
-// lastWords is what a command said last, without the marks of an error.
+var errorMark = regexp.MustCompile(`^\w*[eE]rror: `)
+
+// lastWords is the last error of a command, without its marks, or else what it
+// said last: some give advice after the error.
 func lastWords(output []byte) string {
-	last := ""
+	last, isError := "", false
 	for line := range strings.Lines(string(output)) {
-		if line = strings.TrimSpace(session.StripANSI(line)); line != "" {
-			last = strings.TrimPrefix(line, "error: ")
+		line = strings.TrimSpace(session.StripANSI(line))
+		if mark := errorMark.FindString(line); mark != "" {
+			last, isError = line[len(mark):], true
+		} else if line != "" && !isError {
+			last = line
 		}
 	}
 	if r := []rune(last); len(r) > 300 {
@@ -347,6 +353,8 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 		m, err = a.cfg.Remotes.Login(id, to)
 	case "shell":
 		m, err = a.cfg.Remotes.Shell(ctx, id)
+	case "update":
+		m, err = a.cfg.Remotes.Update(id)
 	default:
 		err = fmt.Errorf("unknown session kind %q", kind)
 	}
@@ -354,7 +362,8 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 		return "", err
 	}
 	return a.startTool(ctx, id, m, func(state session.State) {
-		if kind != "shell" && state == session.StateSucceeded {
+		signedIn := kind != "shell" && kind != "update"
+		if signedIn && state == session.StateSucceeded {
 			a.needs.forget(id)
 			a.needs.forget(sandboxes)
 		}
@@ -363,7 +372,17 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 		if err := a.cfg.Remotes.EndTool(end, m); err != nil {
 			a.cfg.Logf("could not remove the container of %s: %v", id, err)
 		}
-		if kind != "shell" {
+		if kind == "update" {
+			if state == session.StateSucceeded {
+				ctx, cancel := detached(context.Background())
+				defer cancel()
+				if err := a.cfg.Remotes.CatchUp(ctx, id); err != nil {
+					a.cfg.Logf("restart %s after the update: %v", id, err)
+				}
+			}
+			a.remotesChanged()
+		}
+		if signedIn {
 			a.wakeRemotes(func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
 		}
 	})

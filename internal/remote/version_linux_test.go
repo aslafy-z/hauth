@@ -1,0 +1,82 @@
+package remote
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestUpdate(t *testing.T) {
+	m, home := newContainer(t, "")
+	versions := filepath.Join(home, ".local/share/claude/versions")
+	mkdir(t, versions)
+	link := filepath.Join(home, ".local/bin/claude")
+	// The update puts a new version in place once, then finds nothing.
+	script := "#!/bin/sh\ncd " + versions + `
+if [ "$1" != update ]; then exec sleep 60; fi
+[ -e 2.1.2 ] || { cp 2.1.1 2.1.2; ln -sfn "$PWD/2.1.2" ` + link + "; }\n"
+	if err := os.WriteFile(filepath.Join(versions, "2.1.1"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	relink := func(to string) {
+		t.Helper()
+		_ = os.Remove(link)
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relink(filepath.Join(versions, "2.1.1"))
+	supervise(t, m)
+	ctx := context.Background()
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it runs", func() bool { return only(t, m).State == StateRunning })
+	before := only(t, m)
+	if before.Version != "2.1.1" || before.Behind {
+		t.Fatalf("just started: %q, behind %v", before.Version, before.Behind)
+	}
+
+	update := func() {
+		t.Helper()
+		am, err := m.Update(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(am.Argv[0], am.Argv[1:]...).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	// Seconds are what systemd counts in, and the clock of files is a bit late.
+	time.Sleep(time.Until(before.Since.Truncate(time.Second).Add(1100 * time.Millisecond)))
+	update()
+	if r := only(t, m); r.Version != "2.1.2" || !r.Behind {
+		t.Fatalf("updated: %q, behind %v", r.Version, r.Behind)
+	}
+	if err := m.CatchUp(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it runs the new one", func() bool {
+		r := only(t, m)
+		return r.State == StateRunning && !r.Behind && r.Since.After(before.Since)
+	})
+
+	now := only(t, m).Since
+	update()
+	if err := m.CatchUp(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := only(t, m); !r.Since.Equal(now) {
+		t.Error("restarted for nothing")
+	}
+
+	relink(filepath.Join(versions, "<b>2.1.3"))
+	if r := only(t, m); r.Version != "" {
+		t.Errorf("version %q", r.Version)
+	}
+}
