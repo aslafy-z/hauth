@@ -75,6 +75,7 @@ type sessionArtifacts struct {
 
 type cachedStatus struct {
 	st        adapter.Status
+	of        string // the logins it is about, as whatIsHere gives them
 	at        time.Time
 	expensive bool
 }
@@ -138,7 +139,8 @@ func (a *App) probe(ctx context.Context, ad adapter.Adapter, cheap bool) adapter
 	if ok && c.expensive {
 		ttl = expensiveStatusTTL
 	}
-	if ok && cheap && time.Since(c.at) < ttl {
+	of := a.whatIsHere(ad)
+	if ok && cheap && c.of == of && time.Since(c.at) < ttl {
 		return c.st
 	}
 	st, err := ad.Probe(ctx, cheap)
@@ -151,9 +153,17 @@ func (a *App) probe(ctx context.Context, ad adapter.Adapter, cheap bool) adapter
 		st.CheckedAt = time.Now()
 	}
 	a.mu.Lock()
-	a.status[name] = cachedStatus{st: st, at: time.Now(), expensive: !cheap}
+	a.status[name] = cachedStatus{st: st, of: of, at: time.Now(), expensive: !cheap}
 	a.mu.Unlock()
 	return st
+}
+
+// whatIsHere changes with the logins of a CLI, or with where they come from. A
+// terminal or another workspace can change them at any time.
+func (a *App) whatIsHere(ad adapter.Adapter) string {
+	src, detail := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
+	logins, err := source.LocalLogins(ad, a.cfg.Home)
+	return fmt.Sprint(src, detail, logins, err)
 }
 
 func (a *App) invalidate(harness string) {
@@ -262,7 +272,7 @@ func (a *App) Check(ctx context.Context, harness string, force bool) (kiosk.Harn
 		a.mu.Lock()
 		c, ok := a.status[harness]
 		a.mu.Unlock()
-		if ok && c.expensive && time.Since(c.at) < expensiveStatusTTL {
+		if ok && c.expensive && c.of == a.whatIsHere(ad) && time.Since(c.at) < expensiveStatusTTL {
 			return a.view(ctx, ad, c.st), nil
 		}
 	}
@@ -663,8 +673,8 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 
 // RunAgent restores from the store, starts the sync loop, and serves the
 // kiosk until ctx is canceled. With noUI, only the sync loop runs. A light
-// poller publishes status_changed when background file changes shift a
-// harness's resolved source.
+// poller publishes status_changed when the logins of a CLI change without the
+// page.
 func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
@@ -736,7 +746,10 @@ func (a *App) endSetups() {
 
 func (a *App) pollStatus(ctx context.Context) {
 	last := map[string]string{}
-	tick := time.NewTicker(30 * time.Second)
+	for _, ad := range adapter.All() {
+		last[ad.Name()] = a.whatIsHere(ad)
+	}
+	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
 	for {
 		select {
@@ -744,13 +757,10 @@ func (a *App) pollStatus(ctx context.Context) {
 			return
 		case <-tick.C:
 			for _, ad := range adapter.All() {
-				src, detail := source.Resolve(ad, a.cfg.Home, a.cfg.StateDir)
-				key := src.String() + "|" + detail
-				if prev, ok := last[ad.Name()]; ok && prev != key {
-					a.invalidate(ad.Name())
+				if now := a.whatIsHere(ad); now != last[ad.Name()] {
+					last[ad.Name()] = now
 					a.publish(kiosk.Event{Type: "status_changed", Harness: ad.Name()})
 				}
-				last[ad.Name()] = key
 			}
 		}
 	}
