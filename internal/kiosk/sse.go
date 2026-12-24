@@ -64,10 +64,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if !s.stillIn(r) {
 				return
 			}
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+			// An event, not a comment: the page counts on hearing it.
+			if !send(Event{Type: "ping"}) {
 				return
 			}
-			flusher.Flush()
 		case ev, ok := <-events:
 			if !ok {
 				return

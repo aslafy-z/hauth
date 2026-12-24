@@ -833,7 +833,7 @@ function dial(t) {
   };
   ws.onclose = (e) => {
     const running = Object.values(state.sessions).some((s) => s.id === t.sid && s.state === "running");
-    if (state.term !== t || !running || e.reason === "session ended") return;
+    if (state.term !== t || t.ws !== ws || !running || e.reason === "session ended") return;
     if (++t.refused === 3 && !connEl.textContent) {
       t.term.write("\r\nThe terminal does not connect. A proxy in front of hauth has to pass WebSockets on.\r\n");
     }
@@ -903,14 +903,24 @@ function session(ev) {
   return putSession(ev.harness, { id: ev.session_id, state: "running", input: "none" });
 }
 
-// The sessions that ran when the stream broke. hauth may have restarted since:
-// they ended with the old one, which could not say so.
-let ranBefore = new Set();
+let stream;
+let heard = 0; // when the stream last said something
 
-async function endLost() {
+// The sessions that ran when the stream broke, or null while it holds.
+let ranBefore = null;
+
+function streamLost() {
+  connEl.className = "conn lost";
+  connEl.textContent = "Offline, reconnecting…";
+  ranBefore = new Set(Object.values(state.sessions).filter((s) => s.state === "running").map((s) => s.id));
+}
+
+// catchUp follows a break: no event said what changed meanwhile. hauth may have
+// restarted, and the sessions of the old one ended with it.
+async function catchUp() {
   const ran = ranBefore;
-  ranBefore = new Set();
-  if (!ran.size) return;
+  ranBefore = null;
+  if (!ran) return;
   await refreshRemotes();
   const known = new Set([...state.statuses.map((h) => h.session_id), ...Object.values(state.remotes.sessions || {}).map((v) => v.id)]);
   for (const s of Object.values(state.sessions)) {
@@ -919,24 +929,40 @@ async function endLost() {
   render();
 }
 
+// hauth says something every 25 seconds. A phone that slept or changed network
+// may hold connections that are dead, and nothing tells it.
+function checkStream() {
+  if (document.hidden || Date.now() - heard < 40000) return;
+  streamLost();
+  connect();
+  const t = state.term;
+  if (!t) return;
+  const dead = t.ws;
+  dial(t);
+  dead.close();
+}
+setInterval(checkStream, 5000);
+document.addEventListener("visibilitychange", checkStream);
+
 function connect() {
-  const es = new EventSource("/events");
+  if (stream) stream.close();
+  heard = Date.now();
+  const es = stream = new EventSource("/events");
   es.onopen = () => { connEl.className = "conn"; connEl.textContent = ""; };
   es.onerror = async () => {
-    connEl.className = "conn lost";
-    connEl.textContent = "Offline, reconnecting…";
-    ranBefore = new Set(Object.values(state.sessions).filter((s) => s.state === "running").map((s) => s.id));
+    streamLost();
     // A proxy that answers for hauth while it restarts ends the stream for good.
-    if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (es === stream) connect(); }, 3000);
     try { letIn(await fetch("/api/status")); } catch { /* offline */ }
   };
   es.onmessage = (e) => {
+    heard = Date.now();
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
     switch (ev.type) {
       case "snapshot":
         liveStatuses(ev.statuses);
-        endLost();
+        catchUp();
         break;
       case "status_changed":
         refreshSoon();

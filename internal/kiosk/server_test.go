@@ -254,6 +254,7 @@ func TestSessionInputUsesSendLineRoute(t *testing.T) {
 
 func TestSSESendsSnapshotFirst(t *testing.T) {
 	s := newTestServer(t, newStubController())
+	s.recheck = 10 * time.Millisecond
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
@@ -284,6 +285,12 @@ func TestSSESendsSnapshotFirst(t *testing.T) {
 	if snap.Type != "snapshot" || len(snap.Statuses) != 1 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
+	for scanner.Scan() {
+		if scanner.Text() == `data: {"type":"ping"}` {
+			return
+		}
+	}
+	t.Error("a quiet stream says nothing")
 }
 
 func TestWebSocketSessionEcho(t *testing.T) {
