@@ -35,7 +35,11 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-html { scrollbar-width: thin; scrollbar-color: var(--faint) transparent; }
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--faint) transparent;
+  scroll-padding-bottom: 84px; /* what has the focus stays above #new-agent */
+}
 
 body {
   min-height: 100dvh;
@@ -639,7 +643,13 @@ body.sheet-open .sheet { transform: translateY(0); }
   font-weight: 600;
 }
 
-#new-agent { margin-top: 12px; }
+/* Within reach of the thumb however long the list is. */
+#new-agent {
+  position: sticky;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  margin-top: 12px;
+  box-shadow: 0 0 0 1px var(--line), 0 6px 20px 4px var(--bg);
+}
 
 /* The one thing to do now. */
 .callout {
