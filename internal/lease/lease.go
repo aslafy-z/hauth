@@ -63,7 +63,8 @@ func (m *Manager) ShouldPush(ctx context.Context, harness string, policy adapter
 }
 
 // RunRenewal renews the lease at TTL/3 until ctx is canceled, then releases
-// it. It returns early if the lease moves to another instance.
+// it. It returns early if the lease moves to another instance; a store that
+// fails is asked again.
 func (m *Manager) RunRenewal(ctx context.Context, harness string) {
 	t := time.NewTicker(m.ttl / 3)
 	defer t.Stop()
@@ -75,7 +76,7 @@ func (m *Manager) RunRenewal(ctx context.Context, harness string) {
 			cancel()
 			return
 		case <-t.C:
-			if _, err := m.st.Renew(ctx, m.user, harness, m.instance, m.ttl); err != nil {
+			if _, err := m.st.Renew(ctx, m.user, harness, m.instance, m.ttl); errors.Is(err, store.ErrLeaseHeld) {
 				return
 			}
 		}

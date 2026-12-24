@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/bundle"
+	"github.com/aslafy-z/hauth/internal/source"
 )
 
 // rescanInterval bounds how long a newly created credential directory can go
@@ -74,7 +76,7 @@ func (s *Syncer) watchDirs() []string {
 }
 
 // Watch reports harnesses whose credential files changed, debounced per
-// harness. It blocks until ctx is done.
+// harness. It blocks until ctx is done and no report runs any more.
 func (s *Syncer) Watch(ctx context.Context, onChange func(harness string)) error {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -95,22 +97,28 @@ func (s *Syncer) Watch(ctx context.Context, onChange func(harness string)) error
 	addAll()
 
 	var mu sync.Mutex
+	var reports sync.WaitGroup
 	timers := map[string]*time.Timer{}
 	defer func() {
 		mu.Lock()
-		defer mu.Unlock()
 		for _, t := range timers {
-			t.Stop()
+			if t.Stop() {
+				reports.Done()
+			}
 		}
+		mu.Unlock()
+		reports.Wait()
 	}()
 	trigger := func(harness string) {
 		mu.Lock()
 		defer mu.Unlock()
-		if t, ok := timers[harness]; ok {
+		if t, ok := timers[harness]; ok && t.Stop() {
 			t.Reset(s.cfg.Debounce)
 			return
 		}
+		reports.Add(1)
 		timers[harness] = time.AfterFunc(s.cfg.Debounce, func() {
+			defer reports.Done()
 			mu.Lock()
 			delete(timers, harness)
 			mu.Unlock()
@@ -159,8 +167,13 @@ func (s *Syncer) Watch(ctx context.Context, onChange func(harness string)) error
 }
 
 // Run is the agent main loop: restore everything, hold leases for Rotating
-// harnesses where possible, and push local changes as they happen.
+// harnesses where possible, push local changes as they happen, and follow
+// those of other workspaces. It returns once the last change here is stored
+// and the leases are given back.
 func (s *Syncer) Run(ctx context.Context) error {
+	// First what the CLIs renewed since the last stop: it is newer than what is
+	// stored.
+	s.followAll(ctx)
 	if err := s.RestoreAll(ctx); err != nil {
 		s.logf("restore: %v", err)
 	}
@@ -176,7 +189,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 			continue
 		}
 		if !held {
-			s.logf("lease %s: held by %s, refresh disabled here", harness, holder)
+			s.logf("lease %s: held by %s, whose login wins if both change it", harness, holder)
 			continue
 		}
 		wg.Add(1)
@@ -185,6 +198,20 @@ func (s *Syncer) Run(ctx context.Context) error {
 			s.leases.RunRenewal(ctx, harness)
 		}()
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tick := time.NewTicker(s.cfg.Poll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				s.followAll(ctx)
+			}
+		}
+	}()
 	err := s.Watch(ctx, func(harness string) {
 		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -192,6 +219,38 @@ func (s *Syncer) Run(ctx context.Context) error {
 			s.logf("push %s: %v", harness, err)
 		}
 	})
+	if err != nil {
+		s.logf("watch the files of the CLIs: %v; looking at them every %s instead", err, s.cfg.Poll)
+		<-ctx.Done()
+	}
 	wg.Wait()
-	return err
+	// The change that a stop interrupts is not looked for again before the
+	// next start.
+	time.Sleep(s.unsettled())
+	last, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.followAll(last)
+	var errs []error
+	for _, a := range adapter.All() {
+		if a.Refresh() == adapter.RefreshRotating {
+			errs = append(errs, s.leases.Release(last, a.Name()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// unsettled is how long to wait for the CLIs to finish writing their files.
+func (s *Syncer) unsettled() time.Duration {
+	for _, a := range adapter.All() {
+		if a.Refresh() == adapter.RefreshNone {
+			continue
+		}
+		if _, ok := source.LoadRestored(s.cfg.StateDir, a.Name()); !ok {
+			continue
+		}
+		if src, _ := source.Resolve(a, s.cfg.Home, s.cfg.StateDir); src == adapter.SourceFileExternal && !s.settled(a) {
+			return s.cfg.Debounce
+		}
+	}
+	return 0
 }

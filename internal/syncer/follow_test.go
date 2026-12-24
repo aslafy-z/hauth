@@ -1,0 +1,229 @@
+package syncer_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/bundle"
+	"github.com/aslafy-z/hauth/internal/source"
+	"github.com/aslafy-z/hauth/internal/store"
+	"github.com/aslafy-z/hauth/internal/store/file"
+)
+
+// run starts the loop of ws and returns what stops it and waits for its end.
+func (ws *workspace) run(t *testing.T) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := ws.sync.Run(ctx); err != nil {
+			t.Errorf("%s: %v", ws.name, err)
+		}
+	}()
+	stop = func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Errorf("%s does not stop", ws.name)
+		}
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("never: %s", what)
+}
+
+func holder(t *testing.T, st store.Store, a *fakeAdapter) string {
+	t.Helper()
+	_, _, l, err := st.Get(context.Background(), "alice", a.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !l.Live(time.Now()) {
+		return ""
+	}
+	return l.Holder
+}
+
+// A login that a CLI renews in one workspace reaches the others, whichever
+// holds the lease: the one they have no longer works.
+func TestWorkspacesFollowEachOther(t *testing.T) {
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one.writeCreds(t, fa, "v1")
+	if err := one.sync.Adopt(context.Background(), fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	one.run(t)
+	eventually(t, "one holds the lease", func() bool { return holder(t, st, fa) == "one" })
+	two.run(t)
+	eventually(t, "two has the login", func() bool { return two.readCreds(t, fa) == "v1" })
+
+	one.writeCreds(t, fa, "v2")
+	eventually(t, "two follows one", func() bool { return two.readCreds(t, fa) == "v2" })
+	two.writeCreds(t, fa, "v3")
+	eventually(t, "one follows two", func() bool { return one.readCreds(t, fa) == "v3" })
+	if h := holder(t, st, fa); h != "one" {
+		t.Errorf("the lease went to %q", h)
+	}
+	for _, ws := range []*workspace{one, two} {
+		eventually(t, ws.name+" knows the login as its own", func() bool {
+			src, _ := source.Resolve(fa, ws.home, ws.state)
+			return src == adapter.SourceStore
+		})
+	}
+}
+
+// What a CLI renewed while hauth was stopped is stored at its next start.
+func TestRenewedWhileStopped(t *testing.T) {
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	ws := newWorkspace(t, st, "one", time.Minute)
+	ws.writeCreds(t, fa, "v1")
+	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	ws.writeCreds(t, fa, "v2")
+	ws.run(t)
+	eventually(t, "the login is known", func() bool {
+		src, _ := source.Resolve(fa, ws.home, ws.state)
+		return src == adapter.SourceStore
+	})
+	if _, rev, _, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" || ws.readCreds(t, fa) != "v2" {
+		t.Errorf("rev %s, here %q", rev, ws.readCreds(t, fa))
+	}
+}
+
+// Stopping stores the last change and gives the lease back.
+func TestStopStoresTheLastChange(t *testing.T) {
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	ws := newWorkspace(t, st, "one", time.Minute)
+	ws.writeCreds(t, fa, "v1")
+	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	stop := ws.run(t)
+	eventually(t, "the lease is held", func() bool { return holder(t, st, fa) == "one" })
+	ws.writeCreds(t, fa, "v2")
+	stop()
+	if _, rev, _, _ := st.Get(context.Background(), "alice", fa.Name()); rev != "2" {
+		t.Errorf("rev %s", rev)
+	}
+	if h := holder(t, st, fa); h != "" {
+		t.Errorf("the lease stays with %q", h)
+	}
+}
+
+// The loop brings back no login that was removed here, touches none that is
+// not hauth's, and does not lose one because another workspace signed out.
+func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one, gone, own := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "gone", time.Minute), newWorkspace(t, st, "own", time.Minute)
+	one.writeCreds(t, fa, "v1")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	own.writeCreds(t, fa, "personal")
+	gone.run(t)
+	own.run(t)
+	eventually(t, "gone has the login", func() bool { return gone.readCreds(t, fa) == "v1" })
+	if err := os.Remove(gone.credPath(fa)); err != nil {
+		t.Fatal(err)
+	}
+	one.writeCreds(t, fa, "v2")
+	if _, err := one.sync.PushHarness(ctx, fa.Name(), false); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := gone.readCreds(t, fa); got != "" {
+		t.Errorf("a removed login came back: %q", got)
+	}
+	if got := own.readCreds(t, fa); got != "personal" {
+		t.Errorf("a login of the user was replaced: %q", got)
+	}
+
+	// Signed out elsewhere: what is stored holds no login any more.
+	one.run(t)
+	_, rev, _, err := st.Get(ctx, "alice", fa.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := bundle.Pack(t.TempDir(), fa.Name(), "else", fa.Paths(), fa.IdentityPaths(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Put(ctx, "alice", fa.Name(), empty, rev); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if src, _ := source.Resolve(fa, one.home, one.state); src != adapter.SourceStore || one.readCreds(t, fa) != "v2" {
+		t.Errorf("source %v, login %q", src, one.readCreds(t, fa))
+	}
+}
+
+// Dotfiles and mounted secrets are links: they are logins like the others.
+func TestLinkedLogin(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one, linked := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "linked", time.Minute)
+	one.writeCreds(t, fa, "stored")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("mounted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(linked.credPath(fa)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, linked.credPath(fa)); err != nil {
+		t.Fatal(err)
+	}
+	if err := linked.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := linked.readCreds(t, fa); got != "mounted" {
+		t.Fatalf("the link was replaced: %q", got)
+	}
+	if src, _ := source.Resolve(fa, linked.home, linked.state); src != adapter.SourceFileExternal {
+		t.Errorf("source %v", src)
+	}
+
+	// Once in the store, its file is written and the link stays.
+	if err := linked.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	one.writeCreds(t, fa, "newer")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := linked.sync.RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "newer" {
+		t.Errorf("the file behind the link: %q", got)
+	}
+	if info, err := os.Lstat(linked.credPath(fa)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the link is gone")
+	}
+}

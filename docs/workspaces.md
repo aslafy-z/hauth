@@ -43,7 +43,7 @@ Core concepts:
 - **Adapter**: one per CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
 - **Bundle**: versioned tarball of the adapter's credential files plus a manifest with per-file hashes.
 - **Store**: key-value of `{CLI -> bundle}` per user, with compare-and-swap on a revision.
-- **Lease**: which workspace is allowed to refresh a CLI right now. Everyone else is read-only for that CLI.
+- **Lease**: which workspace is right when two change the same login at once, and may sign in to a CLI. The others follow what is stored.
 - **Source**: where a CLI's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
 
 ## Quickstart
@@ -100,7 +100,7 @@ Rules that follow from the source:
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them: a login that a CLI renews in one reaches the others within 30 seconds. Only the synced keys of `~/.claude.json` change there, the rest of the file stays. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
 
 ## Coder integration
 

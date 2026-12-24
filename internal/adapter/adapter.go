@@ -72,7 +72,8 @@ const (
 	// restores, last writer wins, push on content change.
 	RefreshStable
 	// RefreshRotating: the CLI rewrites tokens on its own. Exactly one
-	// workspace holds the lease and pushes; others restore once.
+	// workspace holds the lease, which settles who is right when two changed
+	// the same login; the others follow what is stored.
 	RefreshRotating
 )
 
@@ -211,6 +212,12 @@ type Adapter interface {
 // file from the bundle entirely.
 type FileFilter interface {
 	FilterFile(rel string, content []byte) (out []byte, ok bool)
+}
+
+// FileMerger is optionally implemented by adapters that filter a file: it puts
+// what a bundle holds of it into the one that is here.
+type FileMerger interface {
+	MergeFile(rel string, local, stored []byte) []byte
 }
 
 // IdentityReader is optionally implemented by adapters whose identity files

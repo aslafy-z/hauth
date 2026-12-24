@@ -27,7 +27,7 @@ Method by method:
 - An adapter whose identity file also holds things the CLI changes by itself implements `IdentityReader`, which reduces the file to what tells who is signed in.
 - `Methods` are executed in a pty by `internal/session`. Each method carries its own detector.
 - `Probe` with `cheap=true` must not touch the network: resolve the source (via `internal/source.Resolve`), read account info from local files if available, and leave validity `unknown` when only a network call can tell. The expensive probe may run the CLI's own status command.
-- `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) get a single lease-holding workspace that pushes; `Stable` CLIs sync last-writer-wins on content change.
+- `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) are pushed by the workspace that renews them, and a lease settles it when two do at once; `Stable` CLIs sync last-writer-wins on content change.
 - An adapter whose CLI signs in to servers of others too implements `Hosted`: `Methods` then covers the vendor's own site and `MethodsFor` any other. Put the server in the method's `Site`.
 - `Logout` must attempt CLI-native logout first, while the token is still readable, so provider-side revocation happens; then remove local files. Store cleanup is the caller's job.
 
@@ -53,6 +53,8 @@ func (a *Adapter) FilterFile(rel string, content []byte) ([]byte, bool)
 ```
 
 Return the filtered content, or `ok=false` to exclude the file from the bundle. The claude adapter uses this to strip `~/.claude.json` down to onboarding and account keys so project history never reaches the store.
+
+A filtered file is also in use by the CLI on the other machines: implement `FileMerger` too, which puts the stored part in the file that is there. Without it, a restore replaces the whole file.
 
 ## Worked example: the fake adapter
 

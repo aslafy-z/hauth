@@ -68,6 +68,7 @@ func newWorkspace(t *testing.T, st store.Store, name string, ttl time.Duration) 
 		StateDir: ws.state,
 		TTL:      ttl,
 		Debounce: 10 * time.Millisecond,
+		Poll:     20 * time.Millisecond,
 	})
 	return ws
 }

@@ -52,18 +52,22 @@ type Bundle struct {
 // Returning ok=false excludes the file.
 type Filter func(rel string, content []byte) (out []byte, ok bool)
 
+// Merger optionally puts the content of a bundle into the file that is there.
+type Merger func(rel string, local, stored []byte) []byte
+
 // Reader optionally reduces an identity file to what tells who is signed in.
 type Reader func(rel string, content []byte) []byte
 
 // ExpandGlobs resolves credential path globs (relative to home) to existing
-// regular files, returned as sorted slash-separated relative paths.
+// files, returned as sorted slash-separated relative paths. A link to a file
+// counts as one: dotfiles and mounted secrets are often links.
 // Supported forms: literal paths, standard filepath.Glob patterns, and a
 // trailing "/**" for a recursive directory match.
 func ExpandGlobs(home string, patterns []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	add := func(abs string) {
-		info, err := os.Lstat(abs)
+		info, err := os.Stat(abs)
 		if err != nil || !info.Mode().IsRegular() {
 			return
 		}
@@ -187,8 +191,8 @@ func Pack(home, harness, instance string, paths, identity []string, filter Filte
 
 // Unpack restores a bundle under home. Every tar entry must be listed in the
 // manifest; paths must be clean, relative, and free of "..". Files are
-// written 0600 with 0700 parent directories.
-func Unpack(b Bundle, home string) error {
+// written 0600 with 0700 parent directories. merge may be nil.
+func Unpack(b Bundle, home string, merge Merger) error {
 	allowed := map[string]FileEntry{}
 	for _, f := range b.Manifest.Files {
 		allowed[f.Path] = f
@@ -233,14 +237,28 @@ func Unpack(b Bundle, home string) error {
 		if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(abs, content, 0o600); err != nil {
+		// The file behind a link is replaced, not the link.
+		if real, err := filepath.EvalSymlinks(abs); err == nil {
+			abs = real
+		}
+		if local, err := os.ReadFile(abs); err == nil {
+			if merge != nil {
+				content = merge(name, local, content)
+			}
+			if bytes.Equal(content, local) {
+				continue
+			}
+		}
+		if err := WriteFile(abs, content, 0o600); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func writeFileAtomic(abs string, content []byte, mode os.FileMode) error {
+// WriteFile replaces a file in one step: whoever reads it, even after a power
+// cut, finds the old content or the new one.
+func WriteFile(abs string, content []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(abs), ".hauth-*")
 	if err != nil {
 		return err
@@ -252,6 +270,10 @@ func writeFileAtomic(abs string, content []byte, mode os.FileMode) error {
 		return err
 	}
 	if _, err := tmp.Write(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -275,16 +297,36 @@ func HashFile(abs string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// IdentityHash returns a stable hash over the identity files of a manifest,
-// used as a quick equality check between two bundles.
-func (m Manifest) IdentityHash() string {
-	h := sha256.New()
+// HasLogin reports whether the bundle holds a file that says who is signed in.
+func (m Manifest) HasLogin() bool {
 	for _, f := range m.Files {
 		if f.Identity {
-			fmt.Fprintf(h, "%s\x00%s\x00", f.Path, f.SHA256)
+			return true
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return false
+}
+
+// SameLogin reports whether two manifests hold the same login, whatever else
+// their files say.
+func (m Manifest) SameLogin(other Manifest) bool {
+	files := map[string]FileEntry{}
+	for _, f := range other.Files {
+		if f.Identity {
+			files[f.Path] = f
+		}
+	}
+	for _, f := range m.Files {
+		if !f.Identity {
+			continue
+		}
+		o, ok := files[f.Path]
+		if !ok || f.SHA256 != o.SHA256 && (f.IdentitySHA256 == "" || f.IdentitySHA256 != o.IdentitySHA256) {
+			return false
+		}
+		delete(files, f.Path)
+	}
+	return len(files) == 0
 }
 
 // IdentityMatchesLocal reports whether every identity file in the manifest

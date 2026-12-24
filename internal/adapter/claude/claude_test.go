@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/store/file"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 func testCfg(t *testing.T) common.Config {
@@ -213,5 +216,63 @@ func TestProbeUnreadableStatusIsUnknown(t *testing.T) {
 	}
 	if st.Valid != adapter.ValidityUnknown {
 		t.Fatalf("valid=%v", st.Valid)
+	}
+}
+
+// A login that comes from the store leaves the settings of this machine.
+func TestRestoreKeepsLocalSettings(t *testing.T) {
+	ctx := context.Background()
+	write := func(home, rel, content string) {
+		t.Helper()
+		path := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := file.New(t.TempDir())
+	syncOf := func(cfg common.Config, name string) *syncer.Syncer {
+		return syncer.New(syncer.Config{Store: st, User: "alice", Instance: name, Home: cfg.Home, StateDir: cfg.StateDir})
+	}
+	one, two := testCfg(t), testCfg(t)
+	adapter.Register(New(one))
+	write(one.Home, credentialsRel, `{"token":"one"}`)
+	write(one.Home, settingsRel, `{"hasCompletedOnboarding":true,"userID":"one","projects":{"/one":{}}}`)
+	if err := syncOf(one, "one").Adopt(ctx, "claude"); err != nil {
+		t.Fatal(err)
+	}
+	write(two.Home, settingsRel, `{"userID":"old","theme":"dark","mcpServers":{"mine":{}},"projects":{"/two":{"hasTrustDialogAccepted":true}}}`)
+	if err := syncOf(two, "two").RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(two.Home, settingsRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"hasCompletedOnboarding": true, "userID": "one", "theme": "dark",
+		"mcpServers": map[string]any{"mine": map[string]any{}},
+		"projects":   map[string]any{"/two": map[string]any{"hasTrustDialogAccepted": true}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	// A file that Claude could not read either gives way.
+	write(two.Home, settingsRel, "")
+	if err := os.Remove(filepath.Join(two.Home, credentialsRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncOf(two, "two").RestoreAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(two.Home, settingsRel)); !strings.Contains(string(data), "hasCompletedOnboarding") {
+		t.Errorf("settings: %q", data)
 	}
 }

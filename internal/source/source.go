@@ -42,7 +42,7 @@ func SaveRestored(stateDir string, m bundle.Manifest) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(restoredPath(stateDir, m.Harness), data, 0o600)
+	return bundle.WriteFile(restoredPath(stateDir, m.Harness), data, 0o600)
 }
 
 // LoadRestored returns the last restored manifest for harness, or ok=false.

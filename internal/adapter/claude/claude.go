@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"time"
 
@@ -194,6 +195,38 @@ func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	}
 	source.ClearRestored(c.cfg.StateDir, c.Name())
 	return nil
+}
+
+// MergeFile sets the synced keys in the ~/.claude.json of this machine, which
+// also holds its projects and MCP servers.
+func (c *claudeAdapter) MergeFile(rel string, local, stored []byte) []byte {
+	if rel != settingsRel {
+		return stored
+	}
+	var here, from map[string]json.RawMessage
+	if json.Unmarshal(local, &here) != nil || here == nil || json.Unmarshal(stored, &from) != nil {
+		return stored
+	}
+	changed := false
+	for _, k := range settingsKeep {
+		if v, ok := from[k]; ok && !sameJSON(here[k], v) {
+			here[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return local
+	}
+	data, err := json.MarshalIndent(here, "", "  ")
+	if err != nil {
+		return local
+	}
+	return append(data, '\n')
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 // FilterFile keeps only the allowlisted keys of ~/.claude.json; the

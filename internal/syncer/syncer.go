@@ -35,6 +35,9 @@ type Config struct {
 	TTL time.Duration
 	// Debounce delays a push after a file event; <= 0 means 2s.
 	Debounce time.Duration
+	// Poll is how often the store is compared with the files here; <= 0 means
+	// 30s.
+	Poll time.Duration
 	// Logf receives progress lines; nil discards them.
 	Logf func(format string, args ...any)
 }
@@ -68,6 +71,9 @@ type Syncer struct {
 func New(cfg Config) *Syncer {
 	if cfg.Debounce <= 0 {
 		cfg.Debounce = 2 * time.Second
+	}
+	if cfg.Poll <= 0 {
+		cfg.Poll = 30 * time.Second
 	}
 	return &Syncer{
 		cfg:    cfg,
@@ -107,6 +113,13 @@ func (s *Syncer) recordErr(harness string, err error) {
 	}
 }
 
+func (s *Syncer) lastErr(harness string) string {
+	st := s.hstate(harness)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return st.lastErr
+}
+
 func (s *Syncer) recordPush(harness string) {
 	st := s.hstate(harness)
 	s.mu.Lock()
@@ -123,6 +136,13 @@ func filterFor(a adapter.Adapter) bundle.Filter {
 	return func(rel string, content []byte) ([]byte, bool) {
 		return ff.FilterFile(rel, content)
 	}
+}
+
+func mergeFor(a adapter.Adapter) bundle.Merger {
+	if m, ok := a.(adapter.FileMerger); ok {
+		return m.MergeFile
+	}
+	return nil
 }
 
 // sameFiles reports whether two manifests describe identical content.
@@ -167,6 +187,9 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	if err != nil {
 		return err
 	}
+	if !b.Manifest.HasLogin() {
+		return nil // signed out in another workspace
+	}
 	if b.Manifest.IdentityMatchesLocal(s.cfg.Home, a.IdentityPaths(), adapter.ReadIdentity(a)) {
 		// Local files already are the stored bundle; refresh the record so
 		// they resolve as store-managed.
@@ -181,7 +204,7 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	if err := s.keepSettings(a); err != nil {
 		return err
 	}
-	if err := bundle.Unpack(b, s.cfg.Home); err != nil {
+	if err := bundle.Unpack(b, s.cfg.Home, mergeFor(a)); err != nil {
 		return fmt.Errorf("unpack rev %s: %w", rev, err)
 	}
 	if err := source.SaveRestored(s.cfg.StateDir, b.Manifest); err != nil {
@@ -189,6 +212,66 @@ func (s *Syncer) restoreOne(ctx context.Context, a adapter.Adapter) error {
 	}
 	s.logf("restore %s: rev %s from %s", a.Name(), rev, b.Manifest.Instance)
 	return nil
+}
+
+// Follow brings one harness and the store together, for what no file event
+// told: a login that changed in another workspace is taken here, one that
+// changed here while nobody looked is stored. It leaves a login that hauth
+// does not manage, and one that was removed here.
+func (s *Syncer) Follow(ctx context.Context, a adapter.Adapter) error {
+	known, ok := source.LoadRestored(s.cfg.StateDir, a.Name())
+	if !ok {
+		return nil
+	}
+	b, _, _, err := s.cfg.Store.Get(ctx, s.cfg.User, a.Name())
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	src, _ := source.Resolve(a, s.cfg.Home, s.cfg.StateDir)
+	same := known.SameLogin(b.Manifest)
+	switch {
+	case src == adapter.SourceStore && !same:
+		return s.restoreOne(ctx, a)
+	case src == adapter.SourceFileExternal && same && s.settled(a):
+		_, err := s.pushHarness(ctx, a.Name(), false)
+		return err
+	}
+	return nil
+}
+
+// settled reports whether the CLI has finished writing its files.
+func (s *Syncer) settled(a adapter.Adapter) bool {
+	rels, err := bundle.ExpandGlobs(s.cfg.Home, a.IdentityPaths())
+	if err != nil {
+		return false
+	}
+	for _, rel := range rels {
+		info, err := os.Stat(filepath.Join(s.cfg.Home, filepath.FromSlash(rel)))
+		if err != nil || time.Since(info.ModTime()) < s.cfg.Debounce {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Syncer) followAll(ctx context.Context) {
+	for _, a := range adapter.All() {
+		if a.Refresh() == adapter.RefreshNone {
+			continue
+		}
+		before := s.lastErr(a.Name())
+		err := s.Follow(ctx, a)
+		if ctx.Err() != nil {
+			return
+		}
+		s.recordErr(a.Name(), err)
+		if err != nil && err.Error() != before {
+			s.logf("sync %s: %v", a.Name(), err)
+		}
+	}
 }
 
 // keepSettings copies a file that has settings and no login, as the CLIs that
@@ -245,21 +328,15 @@ func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (b
 	if a.Refresh() == adapter.RefreshNone {
 		return false, nil
 	}
+	known, ok := source.LoadRestored(s.cfg.StateDir, harness)
 	if !force {
 		for _, spec := range a.EnvAuth() {
 			if os.Getenv(spec.Var) != "" {
 				return false, nil
 			}
 		}
-		if _, ok := source.LoadRestored(s.cfg.StateDir, harness); !ok {
+		if !ok {
 			// Never adopt external files implicitly.
-			return false, nil
-		}
-		allowed, err := s.leases.ShouldPush(ctx, harness, a.Refresh())
-		if err != nil {
-			return false, err
-		}
-		if !allowed {
 			return false, nil
 		}
 	}
@@ -280,6 +357,17 @@ func (s *Syncer) pushHarness(ctx context.Context, harness string, force bool) (b
 		default:
 			if sameFiles(cur.Manifest, b.Manifest) {
 				return false, source.SaveRestored(s.cfg.StateDir, cur.Manifest)
+			}
+		}
+		// What follows from the stored login is the newest there is. Otherwise
+		// another workspace changed it too, and the lease settles it.
+		if !force {
+			allowed, err := s.leases.ShouldPush(ctx, harness, a.Refresh())
+			if err != nil {
+				return false, err
+			}
+			if !allowed && (rev == "" || !known.SameLogin(cur.Manifest)) {
+				return false, nil
 			}
 		}
 		if _, err := s.cfg.Store.Put(ctx, s.cfg.User, harness, b, rev); err != nil {

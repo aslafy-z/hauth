@@ -637,7 +637,20 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
-		go func() { errCh <- a.cfg.Syncer.Run(ctx) }()
+		sctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			errCh <- a.cfg.Syncer.Run(sctx)
+		}()
+		// Its end stores the last change and gives the leases back.
+		defer func() {
+			stop()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+			}
+		}()
 	} else if noUI && (a.cfg.Remotes == nil || !errors.Is(a.cfg.Remotes.Systemd(ctx), remote.ErrNoSystemd)) {
 		return errors.New("nothing to do: no store, no page, and no agents to keep up")
 	}
