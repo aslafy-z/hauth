@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 ~/.local/bin/hauth setup   # starts the page now and at every boot
 ```
 
-Plan for 4 GB of memory, swap included, and 10 GB of free disk.
+Plan for 4 GB of memory, swap included, and 10 GB of free disk. That is for the agents: hauth itself takes about 20 MB.
 
 hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out then.
 
@@ -193,5 +193,7 @@ rm -rf ~/.local/share/hauth ~/.local/state/hauth
 ```
 
 `~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
+
+[In one container](#in-one-container), `docker rm -f hauth` is enough. `docker volume rm hauth` then deletes the rest, **your projects included**.
 
 To sign the sandboxes out of an account and keep them, open a terminal in one (`hauth remote shell <id>`) and run `claude auth logout`, `gh auth logout` or `glab auth logout`.
