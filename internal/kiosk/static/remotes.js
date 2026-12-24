@@ -365,7 +365,7 @@ function showSheet(id, focusOrigin) {
   state.selected = null;
   state.remote = id;
   if (focusOrigin) state.returnFocus = focusOrigin;
-  document.body.classList.add("sheet-open");
+  setSheetOpen(true);
   $("#sheet-close").focus({ preventScroll: true });
 }
 
