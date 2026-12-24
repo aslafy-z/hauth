@@ -63,7 +63,7 @@ func newRootCmd() *cobra.Command {
 	}{
 		{"This host:", []*cobra.Command{newSetupCmd(f), newLinkCmd(f), newDoctorCmd(f), newAgentCmd(f)}},
 		{"Agents:", []*cobra.Command{newRemoteCmd(f), newAlertsCmd(f)}},
-		{"CLIs and their sign-ins:", []*cobra.Command{newInstallCmd(f), newLoginCmd(f), newStatusCmd(f), newStoreCmd(f)}},
+		{"CLIs and their sign-ins:", []*cobra.Command{newInstallCmd(f), newLoginCmd(f), newLogoutCmd(f), newStatusCmd(f), newStoreCmd(f)}},
 	} {
 		cmd.AddGroup(&cobra.Group{ID: g.title, Title: g.title})
 		for _, c := range g.cmds {

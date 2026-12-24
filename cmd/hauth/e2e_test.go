@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +270,96 @@ func TestForcePush(t *testing.T) {
 	}
 	if out, err := runIn(storeRoot, "store", "push", "gh", "--force"); err == nil {
 		t.Errorf("nothing to store of gh, and no word of it:\n%s", out)
+	}
+}
+
+// hauth logout signs out as the page does: of one server here and in the store.
+func TestLogoutCommand(t *testing.T) {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME"} {
+		t.Setenv(k, "")
+	}
+	home, storeRoot, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	// Like the real one, which would also reach for the keyring of this machine.
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(`#!/bin/sh
+[ "$1 $2 $3" = "auth logout --hostname" ] || exit 1
+echo "$4" >>"$HOME/logouts"
+[ "$4" = git.example.com ] && printf 'github.com:\n    oauth_token: a\n' >"$HOME/.config/gh/hosts.yml"
+exit 0
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("PATH", bin)
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	run := func(args ...string) (string, error) { return runIn(storeRoot, args...) }
+	refused := func(want string, args ...string) {
+		t.Helper()
+		if out, err := run(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: %v\n%s", args, err, out)
+		}
+	}
+	stored := func() []string {
+		t.Helper()
+		b, _, err := file.New(storeRoot).Get(context.Background(), "me", "gh")
+		if err != nil {
+			return nil
+		}
+		return slices.Sorted(maps.Keys(b.Manifest.Logins))
+	}
+
+	refused("gh is not signed in", "logout", "gh")
+	refused("sign out of which CLI", "logout")
+	refused("no CLI is named", "logout", "nope")
+
+	config := filepath.Join(home, ".config", "gh", "hosts.yml")
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("github.com:\n    oauth_token: a\ngit.example.com:\n    oauth_token: b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("store", "adopt", "gh"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	refused("github.com, git.example.com: name one with --host", "logout", "gh")
+	refused("not signed in to other.example.com", "logout", "gh", "--host", "other.example.com")
+	if got := stored(); len(got) != 2 {
+		t.Fatalf("stored %v", got)
+	}
+	if out, err := run("logout", "gh", "--host", "git.example.com"); err != nil || out != "signed out of git.example.com\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := stored(); !slices.Equal(got, []string{"github.com"}) {
+		t.Errorf("stored %v", got)
+	}
+	if out, err := run("logout", "gh"); err != nil || out != "signed out of gh\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := stored(); got != nil {
+		t.Errorf("still stored: %v", got)
+	}
+	if _, err := os.Stat(config); !os.IsNotExist(err) {
+		t.Errorf("the file is still there: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, "logouts")); string(data) != "git.example.com\ngithub.com\n" {
+		t.Errorf("gh was asked to sign out of %q", data)
+	}
+	t.Setenv("GH_TOKEN", "x")
+	refused("environment", "logout", "gh")
+}
+
+// A sign-in to a CLI that is not there says how to get it.
+func TestLoginWithoutTheCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	if out, err := runIn(t.TempDir(), "login", "gh"); err == nil || !strings.Contains(err.Error(), "hauth install gh") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }

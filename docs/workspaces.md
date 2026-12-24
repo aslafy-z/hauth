@@ -64,6 +64,7 @@ Or skip the UI entirely and log in from a terminal:
 ```sh
 hauth login gh
 hauth status
+hauth logout gh
 ```
 
 CLIs that are not present yet can be installed by hauth itself, with no package manager: `hauth install` installs every missing CLI natively (release binaries or the vendor's official install script, into `~/.local/bin`), `hauth agent --install all` does the same in the background at agent start, and the page shows an Install button for each CLI that is missing.
@@ -106,9 +107,9 @@ What workspaces that run at the same time do with a shared store:
 - A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page. Any of them can sign in and out, at the same time too.
 - Each login goes its own way: the one to each server for gh and glab, to each provider for OpenCode. Two workspaces that renew different ones both get both.
 - When two change the same login before they saw each other, an old login does not replace a newer one, and a sign-in that hauth ran, on the page or with `hauth login`, wins over what others renew of the login before it, from the moment it is stored. For gh and Antigravity, whose logins do not change by themselves, the last one to reach the store wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
-- Signing out on the page signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in. What is stored but was not here stays in the store, and does not come here. If the store does not answer, this workspace is signed out at once, and the others as soon as the store is back.
+- Signing out on the page, or with `hauth logout`, signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in. What is stored but was not here stays in the store, and does not come here. If the store does not answer, this workspace is signed out at once, and the others as soon as the store is back.
 - An empty store, a new one or one that got lost, gets the logins of the workspaces again, without those that someone signed out of.
-- A sign-out in a terminal stays in its workspace, and so does a token that a CLI keeps in the keyring of the machine. `hauth store restore` brings back what was signed out this way.
+- A sign-out with the CLI itself (`gh auth logout`) stays in its workspace, and so does a token that a CLI keeps in the keyring of the machine. `hauth store restore` brings back what was signed out this way.
 - A login file that is empty, or JSON cut short, is filled again from the store. One of gh or glab that stops in the middle of a line is left alone, and not stored.
 - Settings beside the login stay as they are in each workspace: the projects and theme of Claude, its MCP servers and plugins with their secrets, the settings of glab. Those that gh and glab have per server come with the next login to it.
 - During a sign-in on the page, the files of that CLI are left alone. What another workspace renewed meanwhile is taken at the end.
