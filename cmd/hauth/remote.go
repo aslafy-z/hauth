@@ -33,7 +33,7 @@ func newRemoteManager(home string) (*remote.Manager, error) {
 func newRemoteCmd(f *rootFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remote",
-		Short: "Keep the vendors' remote control servers running on this host",
+		Short: "Run agents that you reach from the Claude or Codex app",
 		Long: "Runs `claude remote-control`, `codex remote-control` and `opencode serve`\n" +
 			"as systemd user services, restarted when they exit and started at boot,\n" +
 			"so the agents on this host stay reachable from the vendors' own apps.\n" +
@@ -50,7 +50,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	var asJSON bool
 	list := &cobra.Command{
 		Use:   "list",
-		Short: "Show every remote and its state",
+		Short: "Show every agent and its state",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager()
@@ -103,8 +103,8 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	)
 	add := &cobra.Command{
 		Use:   "add <claude|codex|opencode> [folder or repository URL]",
-		Short: "Start a remote now and at every boot",
-		Long: "Claude serves one project folder per remote; an https:// repository is\n" +
+		Short: "Start an agent now and at every boot",
+		Long: "Claude serves one project folder per agent; an https:// repository is\n" +
 			"cloned into ~/projects first. Codex and opencode serve\n" +
 			"the whole host and take no folder. Adding the same one again updates it.",
 		Args: cobra.RangeArgs(1, 2),
@@ -182,8 +182,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		return &cobra.Command{
 			Use:   use + " <id>",
 			Short: short,
-			Args:  cobra.ExactArgs(1),
+			Args:  cobra.MaximumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
+				if len(args) == 0 {
+					return errors.New("which agent? `hauth remote list` shows their ids")
+				}
 				m, err := manager()
 				if err != nil {
 					return err
@@ -194,7 +197,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	}
 
 	force := false
-	remove := byID("remove", "Stop a remote and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
+	remove := byID("remove", "Stop an agent and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
 		return m.Remove(ctx, id, force)
 	})
 	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
@@ -211,17 +214,17 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	signInFlags(login, &to)
 
 	cmd.AddCommand(list, add,
-		byID("stop", "Stop a remote until you start it again", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("stop", "Stop an agent until you start it again", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Stop(ctx, id)
 		}),
-		byID("start", "Start a stopped remote", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("start", "Start a stopped agent", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Start(ctx, id)
 		}),
-		byID("restart", "Restart a remote", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("restart", "Restart an agent", func(ctx context.Context, m *remote.Manager, id string) error {
 			return m.Restart(ctx, id)
 		}),
 		remove,
-		byID("logs", "Print a remote's last output", func(ctx context.Context, m *remote.Manager, id string) error {
+		byID("logs", "Print the last output of an agent", func(ctx context.Context, m *remote.Manager, id string) error {
 			for _, line := range m.Log(ctx, id, 100) {
 				fmt.Println(line)
 			}

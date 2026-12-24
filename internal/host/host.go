@@ -130,7 +130,7 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 			return nil, err
 		}
 	}
-	notes := []string{"ok    the kiosk runs on http://" + listen + " and starts with this service: " + agentUnit}
+	notes := []string{"ok    the page runs on http://" + listen + " and starts with this service: " + agentUnit}
 	if !h.lingering(ctx) {
 		_, _ = h.run(ctx, "loginctl", "enable-linger")
 	}
@@ -334,9 +334,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			add(Fail, "boot", "services stop when you log out", "sudo loginctl enable-linger "+h.user())
 		}
 		if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
-			add(Fail, "kiosk", "not running", "hauth setup")
+			add(Fail, "page", "not running", "hauth setup")
 		} else {
-			add(OK, "kiosk", "running on "+h.Listen(), "")
+			add(OK, "page", "running on "+h.Listen(), "")
 		}
 	}
 	keyed := false
@@ -395,7 +395,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			used[r.Harness] = r.Harness != "opencode"
 		}
 		if r.State == remote.StateRunning {
-			add(OK, "remote "+r.ID, "running", "")
+			add(OK, "agent "+r.ID, "running", "")
 			if !r.LoginEndsAt.IsZero() && time.Until(r.LoginEndsAt) < LoginWarning && !sandboxWarned {
 				sandboxWarned = true
 				add(Warn, "sandboxes", "their login ends on "+r.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth remote login "+r.ID)
@@ -403,22 +403,22 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			continue
 		}
 		if r.State == remote.StateStopped {
-			add(OK, "remote "+r.ID, "stopped; to start it: hauth remote start "+r.ID, "")
+			add(OK, "agent "+r.ID, "stopped; to start it: hauth remote start "+r.ID, "")
 			continue
 		}
 		if r.NeedsLogin {
-			add(Fail, "remote "+r.ID, "waiting for a sign-in", "sign in from the kiosk, or: hauth remote login "+r.ID)
+			add(Fail, "agent "+r.ID, "waiting for a sign-in", "sign in from the page, or: hauth remote login "+r.ID)
 			continue
 		}
 		if r.AsksConsent {
-			add(Fail, "remote "+r.ID, "Claude asks whether you allow Remote Control", "answer on the page, or: hauth remote connect "+r.ID)
+			add(Fail, "agent "+r.ID, "Claude asks whether you allow Remote Control", "answer on the page, or: hauth remote connect "+r.ID)
 			continue
 		}
 		detail := string(r.State)
 		if n := len(r.Log); n > 0 {
 			detail += ": " + r.Log[n-1]
 		}
-		add(Fail, "remote "+r.ID, detail, "hauth remote logs "+r.ID)
+		add(Fail, "agent "+r.ID, detail, "hauth remote logs "+r.ID)
 	}
 	for _, ad := range adapter.All() {
 		out = append(out, h.login(ctx, ad, used[ad.Name()])...)
@@ -456,7 +456,7 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 		if needed {
 			level = Fail
 		}
-		return []Check{{level, name, "not signed in", "sign in from the kiosk, or: hauth login " + name}}
+		return []Check{{level, name, "not signed in", "sign in from the page, or: hauth login " + name}}
 	case !st.LoginEndsAt.IsZero() && time.Until(st.LoginEndsAt) < LoginWarning:
 		return []Check{{Warn, name, "the login ends on " + st.LoginEndsAt.Local().Format("Mon 2 Jan 15:04"), "sign in again before then: hauth login " + name}}
 	}

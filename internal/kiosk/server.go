@@ -303,16 +303,16 @@ func (s *Server) refusal(r *http.Request, agents bool) string {
 	case s.owner == "":
 		direct := isLoopbackHost(host) && !proxied(r)
 		if (s.localOnly || agents) && !direct && !s.allowedHosts[host] {
-			return fmt.Sprintf("open the kiosk through localhost, over SSH for example. Through Tailscale, first run `hauth setup --owner <Tailscale login>`. For another proxy, add %q to HAUTH_ALLOWED_ORIGINS", host)
+			return fmt.Sprintf("open the page through localhost, over SSH for example. Through Tailscale, first run `hauth setup --owner <Tailscale login>`. For another proxy, add %q to HAUTH_ALLOWED_ORIGINS", host)
 		}
 	case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
 		// The host itself, or an SSH tunnel.
 	case !strings.HasSuffix(host, ".ts.net") && !s.allowedHosts[host]:
-		return fmt.Sprintf("%q is not a Tailscale name of this kiosk", host)
+		return fmt.Sprintf("%q is not a Tailscale name of this host", host)
 	case !strings.EqualFold(login, s.owner):
-		return "this kiosk belongs to another user"
+		return "this page belongs to another user"
 	case len(forwarded) == 0 || s.fromThisHost(forwarded):
-		return "on this host, open the kiosk through localhost"
+		return "on this host, open the page through localhost"
 	}
 	return ""
 }

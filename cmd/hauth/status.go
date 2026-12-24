@@ -16,7 +16,7 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 	var check bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show the auth source and validity of every harness",
+		Short: "Show who is signed in to each CLI",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := setup(f, nil); err != nil {
@@ -55,7 +55,7 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 				return enc.Encode(rows)
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "HARNESS\tSOURCE\tVALIDITY\tACCOUNT\tLOGIN ENDS\tDETAIL")
+			fmt.Fprintln(w, "CLI\tSOURCE\tVALIDITY\tACCOUNT\tLOGIN ENDS\tDETAIL")
 			for _, r := range rows {
 				ends := ""
 				if !r.EndsAt.IsZero() {
@@ -67,6 +67,6 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
-	cmd.Flags().BoolVar(&check, "check", false, "run full probes (may make network calls)")
+	cmd.Flags().BoolVar(&check, "check", false, "ask each service too, over the network")
 	return cmd
 }

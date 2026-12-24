@@ -32,8 +32,8 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Install the kiosk as a service on this host",
-		Long: "Makes hauth and its remotes start at boot as systemd user services of\n" +
+		Short: "Start hauth now and at every boot",
+		Long: "Makes hauth and its agents start at boot as systemd user services of\n" +
 			"the current user. Credentials stay where each CLI keeps them: the store\n" +
 			"is off. Safe to run again.\n\n" +
 			"With --as, run by root (an install script, cloud-init), it first\n" +
@@ -61,7 +61,7 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk, e.g. you@example.com; \"none\" drops the one there was")
+	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to open the page, e.g. you@example.com; \"none\" drops the one there was")
 	cmd.Flags().StringVar(&listen, "listen", "", "address and port of the page, e.g. 0.0.0.0:43117 to open it from your network with an access key")
 	cmd.Flags().StringVar(&user, "as", "", "as root: create this user if needed and set hauth up for it")
 	cmd.Flags().BoolVar(&podman, "podman", false, "with --as: also install Podman, for sandboxes")

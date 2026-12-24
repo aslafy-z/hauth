@@ -27,7 +27,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Restore credentials, watch for changes, serve the kiosk",
+		Short: "Serve the page and keep agents up; `hauth setup` runs it for you",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if os.Getpid() == 1 {
@@ -95,11 +95,11 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "kiosk listen address; outside loopback, the page takes the access key of `hauth link`")
-	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run the sync loop without the kiosk")
+	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "address of the page; outside loopback, it asks for the access key of `hauth link`")
+	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run without the page")
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
-	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "harness CLIs to install at start, comma separated, or \"all\"")
-	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk through tailscale serve")
+	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "CLIs to install at start, comma separated, or \"all\"")
+	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to open the page through tailscale serve")
 	cmd.Flags().BoolVar(&local, "local-only", os.Getenv("HAUTH_LOCAL_ONLY") == "true", "refuse requests that do not come through localhost or an allowed origin")
 	return cmd
 }

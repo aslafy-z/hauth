@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -12,29 +13,27 @@ import (
 func newInstallCmd(f *rootFlags) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
-		Use:   "install [harness...]",
-		Short: "Install harness CLIs",
-		Long: "Installs the given harness CLIs (or every missing one when no\n" +
-			"argument is given). Release binaries are downloaded into\n" +
-			"~/.local/bin; harnesses without published binaries use their\n" +
-			"official install script.",
+		Use:   "install [cli...]",
+		Short: "Install Claude Code, Codex and the others",
+		Long: "Installs the CLIs you name, or every missing one, into ~/.local/bin: from\n" +
+			"their published binaries, or with their official install script.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := setup(f, nil); err != nil {
 				return err
 			}
-			names := args
-			if len(names) == 0 {
+			todo := args
+			if len(todo) == 0 {
 				for _, ad := range adapter.All() {
 					name := ad.Name()
 					if installer.Known(name) && (force || !installer.Installed(name)) {
-						names = append(names, name)
+						todo = append(todo, name)
 					}
 				}
 			} else {
-				kept := names[:0]
-				for _, name := range names {
+				kept := todo[:0]
+				for _, name := range todo {
 					if !installer.Known(name) {
-						return fmt.Errorf("no installer for harness %q", name)
+						return fmt.Errorf("hauth cannot install %q, only: %s", name, strings.Join(installer.Names(), ", "))
 					}
 					if !force && installer.Installed(name) {
 						fmt.Fprintf(cmd.OutOrStdout(), "%s already installed\n", name)
@@ -42,16 +41,16 @@ func newInstallCmd(f *rootFlags) *cobra.Command {
 					}
 					kept = append(kept, name)
 				}
-				names = kept
+				todo = kept
 			}
-			if len(names) == 0 {
+			if len(todo) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "nothing to install")
 				return nil
 			}
 			logf := func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			}
-			return installer.InstallAll(cmd.Context(), names, logf)
+			return installer.InstallAll(cmd.Context(), todo, logf)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "reinstall even when the CLI is already present")

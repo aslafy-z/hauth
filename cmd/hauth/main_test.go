@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,28 @@ func TestOpensWithoutKey(t *testing.T) {
 	ts.Close()
 	if opensWithoutKey(t.Context(), listen) {
 		t.Error("nothing listens there")
+	}
+}
+
+func TestHelp(t *testing.T) {
+	run := func(args ...string) string {
+		cmd := newRootCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		return out.String()
+	}
+	if a, b := run("--version"), run("version"); a != b || a == "" {
+		t.Errorf("--version prints %q, version %q", a, b)
+	}
+	if help := run("--help"); !strings.Contains(help, "Agents:") || !strings.Contains(help, "--store-path") {
+		t.Errorf("groups or flags are missing:\n%s", help)
+	}
+	if help := run("remote", "add", "--help"); strings.Contains(help, "--store-path") || !strings.Contains(help, "hauth --help") {
+		t.Errorf("the flags of every command are in the way:\n%s", help)
 	}
 }

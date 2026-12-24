@@ -106,7 +106,7 @@ func TestDoctor(t *testing.T) {
 	for _, c := range h.Doctor(context.Background()) {
 		got[c.Name] = c
 	}
-	for name, want := range map[string]Level{"systemd": OK, "boot": Fail, "kiosk": Fail, "memory": Warn} {
+	for name, want := range map[string]Level{"systemd": OK, "boot": Fail, "page": Fail, "memory": Warn} {
 		if got[name].Level != want {
 			t.Errorf("%s = %+v, want %s", name, got[name], want)
 		}

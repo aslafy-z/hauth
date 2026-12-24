@@ -317,7 +317,7 @@ func parseSpec(unit string) (Spec, bool) {
 func AgentUnit(home, self string, env ...string) string {
 	var b strings.Builder
 	b.WriteString("# Written by `hauth setup`. Run it again to change it.\n")
-	b.WriteString("[Unit]\nDescription=hauth kiosk\nStartLimitIntervalSec=0\n\n")
+	b.WriteString("[Unit]\nDescription=hauth\nStartLimitIntervalSec=0\n\n")
 	fmt.Fprintf(&b, "[Service]\nType=exec\nWorkingDirectory=%s\n", escapeValue(home))
 	fmt.Fprintf(&b, "Environment=%s\nEnvironment=HAUTH_STORE=none\n", quoteEnv("PATH="+servicePath(home)))
 	for _, e := range env {
