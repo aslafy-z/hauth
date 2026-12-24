@@ -688,7 +688,7 @@ func (m *Manager) install(ctx context.Context, harness string, out io.Writer) er
 	if run == nil {
 		run = installer.Install
 	}
-	unlock, err := m.lockFile(ctx, installLock)
+	unlock, err := m.lockFile(ctx, installer.Lock)
 	if err != nil {
 		return err
 	}

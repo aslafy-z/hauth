@@ -424,13 +424,16 @@ func (a *App) pollRemotes(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			a.answerClaude(list)
 			a.openDoors(ctx, list)
+			inCharge := a.cfg.Remotes.RunsAgents() || a.cfg.Remotes.Systemd(ctx) == nil
+			if inCharge {
+				a.answerClaude(list)
+			}
 			if to := a.alerts.Address(); to != alertTo {
 				a.needs.forget("") // another phone knows nothing yet
 				alertTo = to
 			}
-			if alertTo != "" {
+			if inCharge && alertTo != "" { // the hauth that runs the agents tells it
 				for key, n := range a.needs.due(a.withLogins(ctx, list), time.Now()) {
 					a.tell(n, func(arrived bool) { a.needs.settle(key, arrived) })
 				}

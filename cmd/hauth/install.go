@@ -18,7 +18,8 @@ func newInstallCmd(f *rootFlags) *cobra.Command {
 		Long: "Installs the CLIs you name, or every missing one, into ~/.local/bin: from\n" +
 			"their published binaries, or with their official install script.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := setup(f, nil); err != nil {
+			e, err := setup(f, nil)
+			if err != nil {
 				return err
 			}
 			todo := args
@@ -50,7 +51,7 @@ func newInstallCmd(f *rootFlags) *cobra.Command {
 			logf := func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			}
-			return installer.InstallAll(cmd.Context(), todo, logf)
+			return installer.InstallAll(cmd.Context(), e.home, todo, force, logf)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "reinstall even when the CLI is already present")

@@ -62,6 +62,7 @@ HAUTH_STORE=none hauth agent
 ```
 
 - Agents start with it, come back when they end, and stop with it. What you stopped stays stopped.
+- Closing its terminal stops it and its agents. To leave it running, have the machine start it, or use `nohup hauth agent &`.
 - The records are in `~/.config/systemd/user`, as on a server: keep the home directory on a volume.
 - Agents see all that hauth's user can. Those that see only their project need Podman and systemd, so here the container is the wall: put in it only what its agents may reach.
 - `hauth remote` works from any shell of the same user, `docker exec` included.

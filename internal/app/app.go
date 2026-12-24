@@ -644,8 +644,8 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
 		go func() { errCh <- a.cfg.Syncer.Run(ctx) }()
-	} else if noUI {
-		return errors.New("nothing to do: no store configured and no UI requested")
+	} else if noUI && (a.cfg.Remotes == nil || !errors.Is(a.cfg.Remotes.Systemd(ctx), remote.ErrNoSystemd)) {
+		return errors.New("nothing to do: no store, no page, and no agents to keep up")
 	}
 	if !noUI {
 		srv, err := kiosk.New(a, opts)
