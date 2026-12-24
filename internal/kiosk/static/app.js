@@ -405,7 +405,7 @@ function renderDetail(h) {
   head.append(el("span", `status ${shortState(h)[1]}`, h.validity === "invalid" ? "Signed out, or no longer valid" : sourceWording(h)));
   sheetBody.append(head);
 
-  if (!accountsEl.classList.contains("alone")) sheetBody.append(el("p", "hint", "For your terminal, and for agents that see the whole server. Your other agents have their own accounts."));
+  if (!accountsEl.classList.contains("alone") && !state.remotes.one_place) sheetBody.append(el("p", "hint", "For your terminal, and for agents that see the whole server. Your other agents have their own accounts."));
   if (endsSoon(h) && h.source !== "none") sheetBody.append(el("p", "hint", "Sign in again before the date below, or the agents that use this account stop."));
   if (h.login_reason && !h.can_login) sheetBody.append(el("p", "note", h.login_reason));
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));

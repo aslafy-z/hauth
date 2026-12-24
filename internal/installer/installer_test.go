@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -494,7 +495,7 @@ func TestInstalledSeesDamage(t *testing.T) {
 	}{
 		"empty":      {"", false},
 		"cut short":  {"\x7fELF\x02\x01\x01", false},
-		"crashes":    {"#!/bin/sh\nkill -SEGV $$\n", false},
+		"crashes":    {"#!/bin/sh\nulimit -c 0\nkill -SEGV $$\n", false},
 		"no version": {"#!/bin/sh\nexit 1\n", true},
 	} {
 		if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(c.content), 0o755); err != nil {
@@ -510,5 +511,29 @@ func TestInstalledSeesDamage(t *testing.T) {
 		if got := Installed("codex"); got != c.want && name != "crashes" {
 			t.Errorf("codex, %s: installed = %v", name, got)
 		}
+	}
+}
+
+func TestUsePath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", "") // as under cloud-init
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Cleanup(func() { shellLacksPath = false })
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := UsePath(home); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := exec.LookPath("claude"); err != nil || got != filepath.Join(bin, "claude") {
+		t.Errorf("claude found at %q, %v", got, err)
+	}
+	once := os.Getenv("PATH")
+	if err := UsePath(home); err != nil || os.Getenv("PATH") != once {
+		t.Errorf("a second call changed PATH from %q to %q, %v", once, os.Getenv("PATH"), err)
 	}
 }

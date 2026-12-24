@@ -36,7 +36,8 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		Short: "Keep the vendors' remote control servers running on this host",
 		Long: "Runs `claude remote-control`, `codex remote-control` and `opencode serve`\n" +
 			"as systemd user services, restarted when they exit and started at boot,\n" +
-			"so the agents on this host stay reachable from the vendors' own apps.",
+			"so the agents on this host stay reachable from the vendors' own apps.\n" +
+			"Without systemd, `hauth agent` runs them for as long as it runs itself.",
 	}
 	manager := func() (*remote.Manager, error) {
 		e, err := setup(f, nil)

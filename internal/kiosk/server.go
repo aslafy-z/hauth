@@ -253,29 +253,34 @@ func (s *Server) routes() http.Handler {
 // loopback only counts for requests that no proxy marked as its own.
 func (s *Server) checkOwner(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, login, forwarded := hostnameOf(r.Host), r.Header.Get("Tailscale-User-Login"), r.Header.Values("X-Forwarded-For")
-		refusal := ""
-		switch {
-		case s.owner == "":
-			direct := isLoopbackHost(host) && !proxied(r)
-			if (s.localOnly || s.reachesAgents(r)) && !direct && !s.allowedHosts[host] {
-				refusal = fmt.Sprintf("open the kiosk through localhost, over SSH for example. Through Tailscale, first run `hauth setup --owner <Tailscale login>`. For another proxy, add %q to HAUTH_ALLOWED_ORIGINS", host)
-			}
-		case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
-			// The host itself, or an SSH tunnel.
-		case !strings.HasSuffix(host, ".ts.net") && !s.allowedHosts[host]:
-			refusal = fmt.Sprintf("%q is not a Tailscale name of this kiosk", host)
-		case !strings.EqualFold(login, s.owner):
-			refusal = "this kiosk belongs to another user"
-		case len(forwarded) == 0 || s.fromThisHost(forwarded):
-			refusal = "on this host, open the kiosk through localhost"
-		}
-		if refusal != "" {
+		if refusal := s.refusal(r, s.reachesAgents(r)); refusal != "" {
 			writeErr(w, http.StatusForbidden, errors.New(refusal))
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refusal says why a request may not pass, or nothing. agents is set for one
+// that reaches them.
+func (s *Server) refusal(r *http.Request, agents bool) string {
+	host, login, forwarded := hostnameOf(r.Host), r.Header.Get("Tailscale-User-Login"), r.Header.Values("X-Forwarded-For")
+	switch {
+	case s.owner == "":
+		direct := isLoopbackHost(host) && !proxied(r)
+		if (s.localOnly || agents) && !direct && !s.allowedHosts[host] {
+			return fmt.Sprintf("open the kiosk through localhost, over SSH for example. Through Tailscale, first run `hauth setup --owner <Tailscale login>`. For another proxy, add %q to HAUTH_ALLOWED_ORIGINS", host)
+		}
+	case login == "" && len(forwarded) == 0 && isLoopbackHost(host):
+		// The host itself, or an SSH tunnel.
+	case !strings.HasSuffix(host, ".ts.net") && !s.allowedHosts[host]:
+		return fmt.Sprintf("%q is not a Tailscale name of this kiosk", host)
+	case !strings.EqualFold(login, s.owner):
+		return "this kiosk belongs to another user"
+	case len(forwarded) == 0 || s.fromThisHost(forwarded):
+		return "on this host, open the kiosk through localhost"
+	}
+	return ""
 }
 
 // proxied reports whether a request came through a proxy that says so.

@@ -38,6 +38,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	v.Host, _ = os.Hostname()
 	v.Shared = a.cfg.Remotes.SharedLogins()
 	v.Alerts = a.alerts.Address() != ""
+	v.OnePlace = a.cfg.Remotes.RunsAgents()
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}
@@ -372,16 +373,27 @@ func (a *App) wakeRemotes(match func(remote.Remote) bool) {
 	a.remotesChanged()
 }
 
+const pollEvery = 15 * time.Second
+
 // pollRemotes tells open pages when a remote changes state on its own.
 func (a *App) pollRemotes(ctx context.Context) {
-	if a.cfg.Remotes == nil || a.cfg.Remotes.Available(ctx) != nil {
+	if a.cfg.Remotes == nil {
 		return
+	}
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	// Agents can come later: the hauth before this one may still be stopping
+	// them.
+	for a.cfg.Remotes.Available(ctx) != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
 	if err := a.cfg.Remotes.EndTools(ctx); err != nil {
 		a.cfg.Logf("could not remove old terminals: %v", err)
 	}
-	tick := time.NewTicker(15 * time.Second)
-	defer tick.Stop()
 	changed, cancel := a.Subscribe()
 	defer cancel()
 	if list, err := a.cfg.Remotes.List(ctx); err == nil {

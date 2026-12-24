@@ -118,9 +118,12 @@ type HarnessView struct {
 // RemotesView is the state of remote control on this host.
 type RemotesView struct {
 	// Unavailable says why this host cannot supervise remotes; the UI
-	// then hides the whole section.
+	// then only shows the accounts, and this.
 	Unavailable string          `json:"unavailable,omitempty"`
 	Remotes     []remote.Remote `json:"remotes"`
+	// OnePlace is set where agents can only run beside hauth, with all that
+	// its user can see: there is no place to choose.
+	OnePlace bool `json:"one_place,omitempty"`
 	// NoContainer says why containers cannot be used, empty when they can.
 	NoContainer string `json:"no_container,omitempty"`
 	// NoMicroVM is the same for micro-VMs.

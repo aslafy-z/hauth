@@ -2,7 +2,7 @@
 
 Put hauth on a server you own, and drive Claude Code, Codex or opencode on it from your phone or any browser, through the vendors' own apps. hauth starts their official remote control servers, keeps them running, isolates them if you want, and gives you one page to sign in and manage them.
 
-There is no database and nothing else to deploy: one binary, and systemd user services that you can read with `systemctl --user cat 'hauth-*'`.
+There is no database and nothing else to deploy: one binary, and systemd user services that you can read with `systemctl --user cat 'hauth-*'`. [Without systemd](#without-systemd), as in a container, hauth runs the agents itself.
 
 ## Install
 
@@ -24,6 +24,20 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 Plan for 4 GB of memory, swap included, and 10 GB of free disk.
 
 hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay.
+
+### Without systemd
+
+In a container, a cloud workspace or on a system that has no systemd, there is nothing to set up: `hauth agent` serves the page and keeps the agents running itself.
+
+```sh
+HAUTH_STORE=none hauth agent
+```
+
+- Agents start with it, come back when they end, and stop with it. What you stopped stays stopped.
+- The records are in `~/.config/systemd/user`, as on a server: keep the home directory on a volume.
+- Agents see all that hauth's user can. Those that see only their project need Podman and systemd, so here the container is the wall: put in it only what its agents may reach.
+- `hauth remote` works from any shell of the same user, `docker exec` included.
+- When hauth is the first process of a container, it also does what an init has to. Agents get 25 seconds to close their sessions: `docker stop --time 30` leaves them that.
 
 ## Open the page
 
@@ -57,7 +71,7 @@ The first start in a sandbox builds its image, which takes a few minutes. Then s
 
 | Place | On the page | What it can reach | Needs |
 |---|---|---|---|
-| `host` | The whole server | everything your user can | nothing |
+| `host` | The whole server, or no choice where it is the only place | everything your user can | nothing |
 | `container` | Only its project | its project folder and the internet | rootless Podman |
 | `microvm` (experimental) | Only its project, better protected (shown once available) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
 | `kubernetes` (experimental) | Only its project, in a Kubernetes cluster | its own clone in a pod of your cluster, without credentials for the cluster's API | `kubectl` on this host |

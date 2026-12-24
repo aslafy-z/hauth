@@ -354,3 +354,19 @@ func TestSessionCancelWithGrace(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionUnset(t *testing.T) {
+	t.Setenv("HAUTH_TEST_SECRET", "secret")
+	t.Setenv("HAUTH_TEST_SECRET_NOT", "kept")
+	home := t.TempDir()
+	out := filepath.Join(home, "env")
+	s, err := session.Start(context.Background(), "fake", adapter.Method{ID: "x", Unset: []string{"HAUTH_TEST_SECRET"},
+		Argv: []string{"/bin/sh", "-c", `echo "${HAUTH_TEST_SECRET-unset} $HAUTH_TEST_SECRET_NOT" > "$HOME/env"`}}, session.Options{Home: home, StateDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-s.Done()
+	if got, err := os.ReadFile(out); err != nil || string(got) != "unset kept\n" {
+		t.Errorf("the command saw %q, %v", got, err)
+	}
+}

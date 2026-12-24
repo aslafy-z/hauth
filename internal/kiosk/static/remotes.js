@@ -103,6 +103,8 @@ const SEES = {
 const sees = (place) => SEES[place] || SEES.host;
 const asks = (access) => (access === "full" ? "never asks" : "asks first");
 const capital = (t) => t[0].toUpperCase() + t.slice(1);
+// onlyPlace: hauth has one place to run agents in, so naming it says nothing.
+const onlyPlace = (r) => state.remotes.one_place && !isolated(r);
 
 // remoteStatus is the one word that matters, and how much it matters.
 function remoteStatus(r) {
@@ -204,9 +206,14 @@ function agentRow(id, name, about, [word, tone]) {
 
 function renderRemotes() {
   if (!state.remotes.sessions) return; // not loaded yet
-  const available = !state.remotes.unavailable;
+  const { unavailable, one_place: onePlace } = state.remotes;
+  const available = !unavailable;
   remotesEl.hidden = !available;
+  $("#no-agents").hidden = available;
+  $("#no-agents").textContent = available ? "" : `No agents here: ${unavailable}.`;
   accountsEl.classList.toggle("alone", !available);
+  $("#accounts-title").textContent = onePlace ? "Accounts" : "Other accounts on the server";
+  $("#accounts-about").textContent = onePlace ? "For your agents and your terminal" : "For your terminal, and for agents that see the whole server";
   $("#where").textContent = (available && state.remotes.host) || "";
   nextStepEl.textContent = "";
   sharedEl.hidden = true;
@@ -228,7 +235,7 @@ function renderRemotes() {
   for (const { r, status } of agents) {
     // What limits it goes without saying; what does not is worth a word. A
     // broken agent says why.
-    let about = r.harness === "claude" ? capital(`${isolated(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
+    let about = r.harness === "claude" ? capital(`${isolated(r) || onlyPlace(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
     if (r.parent) about += `, started by ${parentName(r)}`;
     if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
     remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, status));
@@ -402,14 +409,14 @@ function renderRemoteSheet() {
     sheetBody.append(actionBtn("Start", "primary wide", () => turn(r, "start")));
   } else {
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
-    sheetBody.append(el("p", "hint", "It starts again by itself every two minutes."),
+    sheetBody.append(el("p", "hint", "It starts again by itself."),
       actionBtn("Try now", "primary wide", () => turn(r, "restart")));
   }
 
   if (r.harness === "claude") {
     sheetBody.append(facts([
       ["Project", r.dir, true],
-      ["Sees", capital(sees(r.place))],
+      ...(onlyPlace(r) ? [] : [["Sees", capital(sees(r.place))]]),
       ["Runs in", r.cluster ? `Cluster ${r.cluster}` : r.place === "microvm" ? "Its own virtual machine" : ""],
       ["Asks you", r.access === "full" ? "Never" : "Before sensitive actions"],
       ["Starts others", r.starts_agents ? "Yes" : ""],
@@ -419,7 +426,7 @@ function renderRemoteSheet() {
 
   const menu = el("div", "menu");
   if (r.harness === "claude" && r.place !== "kubernetes") {
-    menu.append(menuItem("Change its settings", "Name, what it sees, whether it asks you first", async () => renderChangeForm(r)));
+    menu.append(menuItem("Change its settings", onlyPlace(r) ? "Name, whether it asks you first" : "Name, what it sees, whether it asks you first", async () => renderChangeForm(r)));
   }
   if (isolated(r)) {
     menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
@@ -707,12 +714,15 @@ function settingsFields(req, clusters, onChange, canParent = true) {
     namespace.addEventListener("input", () => { req.namespace = namespace.value.trim(); });
     clusterBox.append(field("Cluster", cluster), field("Namespace", namespace));
   };
-  box.append(choice("What can it see?", places, req.place, (v) => {
-    req.place = v;
-    // Each place has its own sensible default.
-    req.access = isolated(req) ? "full" : "ask";
-    drawAccess(); drawCluster(); drawParent(); onChange();
-  }), clusterBox, accessBox);
+  if (!onlyPlace(req)) {
+    box.append(choice("What can it see?", places, req.place, (v) => {
+      req.place = v;
+      // Each place has its own sensible default.
+      req.access = isolated(req) ? "full" : "ask";
+      drawAccess(); drawCluster(); drawParent(); onChange();
+    }), clusterBox);
+  }
+  box.append(accessBox);
   drawAccess(); drawCluster();
   if (canParent) box.append(parentBox);
   return box;
@@ -820,7 +830,7 @@ function renderRemoteForm() {
     const summary = el("button", "summary");
     summary.type = "button";
     const text = el("span");
-    text.append(el("span", "title", `Sees ${sees(req.place)}, ${asks(req.access)}${req.starts_agents ? ", starts others" : ""}`),
+    text.append(el("span", "title", capital(`${onlyPlace(req) ? "" : `sees ${sees(req.place)}, `}${asks(req.access)}${req.starts_agents ? ", starts others" : ""}`)),
       el("span", "about", n > 1 ? `Same settings for all ${n}` : "What it can do"));
     summary.append(text, el("span", "change", "Change"));
     summary.addEventListener("click", () => { settingsOpen = true; show(); });

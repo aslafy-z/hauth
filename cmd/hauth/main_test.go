@@ -30,3 +30,13 @@ func TestFindSession(t *testing.T) {
 		t.Error("the session's own value was replaced")
 	}
 }
+
+// cloud-init runs commands without HOME.
+func TestSetupWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("PATH", os.Getenv("PATH")) // setup changes it
+	e, err := setup(&rootFlags{user: "agent", storeKind: "none"}, nil)
+	if err != nil || e.home == "" {
+		t.Errorf("home %+v, %v", e, err)
+	}
+}

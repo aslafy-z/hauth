@@ -1,11 +1,11 @@
-// Package remote keeps the vendors' own remote control servers running as
-// systemd user services, one per project for Claude and one per host for
-// Codex and opencode.
+// Package remote keeps the vendors' own remote control servers running, one
+// per project for Claude and one per host for Codex and opencode.
 //
-// systemd does the supervision, so sessions survive a hauth restart or
-// upgrade, and the unit files are the only state. Everything reported here
-// comes from systemd properties and exit codes; the vendors' output is shown
-// to the user but never interpreted.
+// On a server, systemd does the supervision, so sessions survive a hauth
+// restart or upgrade. Where there is none, as in a container, `hauth agent`
+// does it itself. Either way the unit files are the only record. States come
+// from the supervisor and exit codes; the vendors' output is shown to the user
+// but never interpreted.
 package remote
 
 import (
@@ -16,12 +16,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -31,12 +33,12 @@ import (
 	"github.com/aslafy-z/hauth/internal/installer"
 )
 
-// State of a remote, derived from its systemd unit.
+// State of a remote, derived from its service.
 type State string
 
 const (
 	StateRunning  State = "running"
-	StateRetrying State = "retrying" // it exited, systemd will start it again
+	StateRetrying State = "retrying" // it exited, and will be started again
 	StateFailed   State = "failed"
 	StateStopped  State = "stopped" // its owner stopped it; it stays so after a reboot
 )
@@ -78,9 +80,15 @@ type Remote struct {
 // Harnesses lists the CLIs hauth can supervise, in display order.
 var Harnesses = []string{"claude", "codex", "opencode"}
 
-// ErrUnavailable means this host has no reachable systemd user manager
-// (containers, macOS, a su shell without a login session).
-var ErrUnavailable = errors.New("remote control needs a systemd user session on this host")
+var (
+	// ErrUnavailable means this host runs systemd, but this shell or service
+	// cannot reach the user's part of it (a su shell without a login session).
+	ErrUnavailable = errors.New("remote control needs a systemd user session on this host")
+	// ErrNoSystemd means hauth runs the agents itself.
+	ErrNoSystemd    = errors.New("there is no systemd here: `hauth agent` runs the agents itself")
+	errNeedsSystemd = errors.New("agents that see only their project need a server with systemd")
+	errNotServed    = errors.New("there is no systemd here, and no `hauth agent` running that would keep agents up: start it first")
+)
 
 // Config wires a Manager.
 type Config struct {
@@ -96,7 +104,12 @@ type Config struct {
 }
 
 // Manager creates, lists, and removes remotes.
-type Manager struct{ cfg Config }
+type Manager struct {
+	cfg Config
+	own atomic.Pointer[supervisor] // set while this process runs the agents
+	// onSystemd is set once systemd answered, not to ask it before each call.
+	onSystemd atomic.Bool
+}
 
 // Home is the home directory the manager works in.
 func (m *Manager) Home() string { return m.cfg.Home }
@@ -128,10 +141,9 @@ func (m *Manager) systemctl(ctx context.Context, args ...string) (string, error)
 
 // Available reports why remotes cannot run here, or nil.
 func (m *Manager) Available(ctx context.Context) error {
-	if _, err := m.systemctl(ctx, "show", "--property=Version"); err != nil {
-		return fmt.Errorf("%w (%v)", ErrUnavailable, err)
-	}
-	return nil
+	m.onSystemd.Store(false)
+	_, err := m.services(ctx)
+	return err
 }
 
 func (m *Manager) specs() (map[string]Spec, error) {
@@ -159,38 +171,23 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 	if err != nil || len(specs) == 0 {
 		return nil, err
 	}
-	ids := make([]string, 0, len(specs))
-	units := []string{}
-	for id := range specs {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		units = append(units, unitName(id))
-	}
-	args := append([]string{"show", "--timestamp=unix",
-		"--property=Id,ActiveState,SubState,StateChangeTimestamp,StatusText"}, units...)
-	out, err := m.systemctl(ctx, args...)
+	run, err := m.services(ctx)
 	if err != nil {
 		return nil, err
 	}
-	props := map[string]map[string]string{}
-	for block := range strings.SplitSeq(strings.TrimSpace(out), "\n\n") {
-		p := map[string]string{}
-		for line := range strings.Lines(block) {
-			k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-			p[k] = v
-		}
-		props[p["Id"]] = p
+	ids := slices.Sorted(maps.Keys(specs))
+	states, err := run.show(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 	signedIn, loginEndsAt := m.sandboxLogin()
 	remotes := make([]Remote, 0, len(ids))
 	for _, id := range ids {
 		s := specs[id]
-		p := props[unitName(id)]
+		p := states[id]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.sandboxed() && !signedIn || p["StatusText"] == statusNeedsLogin,
-			State: stateOf(p["ActiveState"], p["SubState"])}
+			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.sandboxed() && !signedIn || p.Text == statusNeedsLogin,
+			State: stateOf(p.Active, p.Sub), Since: p.Since}
 		if s.sandboxed() && signedIn {
 			r.LoginEndsAt = loginEndsAt
 		}
@@ -200,13 +197,9 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		// The unit of a cluster remote is only active once the agent serves.
 		if s.Place == PlaceKubernetes {
 			r.Cluster = s.Context + "/" + s.Namespace
-			if p["ActiveState"] == "activating" {
+			if p.Active == "activating" {
 				r.State = StateRetrying
 			}
-		}
-		var unix int64
-		if _, err := fmt.Sscanf(p["StateChangeTimestamp"], "@%d", &unix); err == nil {
-			r.Since = time.Unix(unix, 0)
 		}
 		if r.State == StateStopped {
 			r.NeedsLogin = false // it asks for nothing until it is started
@@ -266,7 +259,7 @@ func printable(line string) string {
 // Log returns the server's last output lines, oldest first.
 func (m *Manager) Log(ctx context.Context, id string, n int) []string {
 	var lines []string
-	for line := range strings.Lines(m.journal(ctx, id, fmt.Sprintf("--lines=%d", n))) {
+	for line := range strings.Lines(m.output(ctx, id, time.Time{}, n)) {
 		line = strings.TrimSpace(printable(line))
 		// Codex mixes machine-readable events with its messages, and podman
 		// echoes the name of the container it stops.
@@ -506,6 +499,9 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := m.Available(ctx); err != nil {
 		return "", err
 	}
+	if s.Place != PlaceHost && m.Systemd(ctx) != nil {
+		return "", errNeedsSystemd
+	}
 	if s.Place == PlaceMicroVM {
 		if err := m.MicroVM(); err != nil {
 			return "", err
@@ -567,11 +563,11 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	recorded := err == nil
 	replaces, stopped := recorded && old.sandboxed(), recorded && m.Stopped(ctx, id)
 	if replaces {
-		_, _ = m.systemctl(ctx, "stop", unitName(id))
+		_ = m.do(ctx, verbStop, id)
 		defer func() {
 			if failure != nil && !stopped {
 				// Whatever is on record starts again, with its container.
-				_, _ = m.systemctl(context.WithoutCancel(ctx), "start", "--no-block", unitName(id))
+				_ = m.do(context.WithoutCancel(ctx), verbStart, id)
 			}
 		}()
 	}
@@ -617,12 +613,12 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := common.WriteFile(filepath.Join(m.unitDir(), unitName(id)), []byte(unit), 0o644); err != nil {
 		return "", err
 	}
-	_, err = m.systemctl(ctx, "daemon-reload")
+	err = m.reload(ctx)
 	if err == nil && stopped {
 		return id, nil // new settings are no reason to start it
 	}
 	if err == nil {
-		_, err = m.systemctl(ctx, "enable", unitName(id))
+		err = m.do(ctx, verbEnable, id)
 	}
 	if err != nil {
 		if !recorded { // or the next try would take it for one that was stopped
@@ -630,14 +626,13 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		}
 		return "", err
 	}
-	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
-	return id, err
+	return id, m.do(ctx, verbRestart, id)
 }
 
 // Stopped reports whether the owner stopped a remote.
 func (m *Manager) Stopped(ctx context.Context, id string) bool {
-	out, err := m.systemctl(ctx, "show", "--property=UnitFileState", "--value", unitName(id))
-	return err == nil && strings.TrimSpace(out) == "disabled"
+	s, err := m.services(ctx)
+	return err == nil && s.off(ctx, id)
 }
 
 // Refresh writes the units of all remotes again after an update of hauth, or a
@@ -775,21 +770,21 @@ func (m *Manager) lockFile(ctx context.Context, name string) (unlock func(), err
 
 // Stop stops one remote until Start, also across reboots.
 func (m *Manager) Stop(ctx context.Context, id string) error {
-	if err := m.turn(ctx, id, 0, "disable", "--now"); err != nil {
+	if err := m.turn(ctx, id, 0, verbTurnOff); err != nil {
 		return err
 	}
 	// One that ended badly when told to stop is stopped all the same. There is
 	// nothing to forget about the others, which systemd calls an error.
-	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
+	_ = m.do(ctx, verbForget, id)
 	return nil
 }
 
 // Start starts one that was stopped.
 func (m *Manager) Start(ctx context.Context, id string) error {
-	return m.turn(ctx, id, 1, "enable", "--now", "--no-block")
+	return m.turn(ctx, id, 1, verbTurnOn)
 }
 
-func (m *Manager) turn(ctx context.Context, id string, pods int, verb ...string) error {
+func (m *Manager) turn(ctx context.Context, id string, pods int, v verb) error {
 	unlock, err := m.lock(ctx)
 	if err != nil {
 		return err
@@ -804,8 +799,7 @@ func (m *Manager) turn(ctx context.Context, id string, pods int, verb ...string)
 			return err
 		}
 	}
-	_, err = m.systemctl(ctx, append(verb, unitName(id))...)
-	return err
+	return m.do(ctx, v, id)
 }
 
 // Restart restarts one remote, or starts one that was stopped.
@@ -832,11 +826,10 @@ func (m *Manager) restart(ctx context.Context, id string, evenStopped bool) erro
 			return err
 		}
 	}
-	if _, err := m.systemctl(ctx, "enable", unitName(id)); err != nil {
+	if err := m.do(ctx, verbEnable, id); err != nil {
 		return err
 	}
-	_, err = m.systemctl(ctx, "restart", "--no-block", unitName(id))
-	return err
+	return m.do(ctx, verbRestart, id)
 }
 
 // Remove stops a remote and deletes its unit. The project is untouched. With
@@ -861,7 +854,7 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 		}
 	}
 	if len(left) == 0 || force {
-		if _, err := m.systemctl(ctx, "disable", "--now", unitName(id)); err != nil {
+		if err := m.do(ctx, verbTurnOff, id); err != nil {
 			return err
 		}
 		if s.sandboxed() {
@@ -877,9 +870,9 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 	if err := os.Remove(filepath.Join(m.unitDir(), unitName(id))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	_, err = m.systemctl(ctx, "daemon-reload")
+	err = m.reload(ctx)
 	// Fails when the unit left no trace, which is the goal.
-	_, _ = m.systemctl(ctx, "reset-failed", unitName(id))
+	_ = m.do(ctx, verbForget, id)
 	return errors.Join(append(left, err)...)
 }
 
@@ -922,6 +915,7 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 	switch s.Harness {
 	case "claude":
 		am.Argv = append([]string{bin}, claudeArgs(s)...)
+		am.Unset = claudeUnset
 	case "codex":
 		am.Argv = []string{bin, "remote-control", "pair"}
 	case "opencode":

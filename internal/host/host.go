@@ -84,8 +84,10 @@ func (h *Host) Setup(ctx context.Context, owner string) ([]string, error) {
 	if strings.ContainsAny(owner, " \t\r\n\"\\") {
 		return nil, fmt.Errorf("%q is not a Tailscale login", owner)
 	}
-	if err := h.cfg.Remotes.Available(ctx); err != nil {
+	if err := h.cfg.Remotes.Systemd(ctx); errors.Is(err, remote.ErrUnavailable) {
 		return nil, fmt.Errorf("%w\nopen a session of this user (over SSH, or with sudo -iu) and try again", err)
+	} else if err != nil {
+		return nil, fmt.Errorf("%w\nthere is nothing to set up: have `hauth agent` started with the container or the session", err)
 	}
 	if owner == "" {
 		owner = h.owner() // running setup again keeps the owner
@@ -177,20 +179,29 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			"sudo -iu agent hauth doctor, or to create that user: hauth setup --as agent")
 		return out
 	}
-	if err := h.cfg.Remotes.Available(ctx); err != nil {
+	err := h.cfg.Remotes.Systemd(ctx)
+	alone := errors.Is(err, remote.ErrNoSystemd)
+	switch {
+	case alone:
+		add(OK, "services", "no systemd here: `hauth agent` is running and keeps the agents up", "")
+	case errors.Is(err, remote.ErrUnavailable):
 		add(Fail, "systemd", err.Error(), "open a session of this user: over SSH, or sudo -iu "+h.user())
 		return out
-	}
-	add(OK, "systemd", "user services available", "")
-	if h.lingering(ctx) {
-		add(OK, "boot", "services start without a login", "")
-	} else {
-		add(Fail, "boot", "services stop when you log out", "sudo loginctl enable-linger "+h.user())
-	}
-	if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
-		add(Fail, "kiosk", "not running", "hauth setup")
-	} else {
-		add(OK, "kiosk", "running on "+kiosk.DefaultListen, "")
+	case err != nil:
+		add(Fail, "services", err.Error(), "hauth agent")
+		return out
+	default:
+		add(OK, "systemd", "user services available", "")
+		if h.lingering(ctx) {
+			add(OK, "boot", "services start without a login", "")
+		} else {
+			add(Fail, "boot", "services stop when you log out", "sudo loginctl enable-linger "+h.user())
+		}
+		if _, err := h.run(ctx, "systemctl", "--user", "is-active", agentUnit); err != nil {
+			add(Fail, "kiosk", "not running", "hauth setup")
+		} else {
+			add(OK, "kiosk", "running on "+kiosk.DefaultListen, "")
+		}
 	}
 	if o := h.owner(); o != "" {
 		add(OK, "access", "through Tailscale, only "+o, "")
@@ -212,7 +223,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	if err != nil {
 		add(Fail, "remotes", err.Error(), "")
 	}
-	if err := h.cfg.Remotes.Podman(); err != nil {
+	if alone {
+		add(OK, "sandboxes", "none here: agents see all that this user can", "")
+	} else if err := h.cfg.Remotes.Podman(); err != nil {
 		add(Warn, "sandboxes", err.Error(), "")
 	} else if free, ok := h.mapsUsers(); !ok {
 		add(Fail, "sandboxes", "Podman has no user IDs to give to containers",
@@ -278,7 +291,7 @@ func (h *Host) login(ctx context.Context, ad adapter.Adapter, needed bool) []Che
 	name := ad.Name()
 	if !installer.Installed(name) {
 		if needed {
-			return []Check{{Fail, name, "not installed", "hauth install " + name}}
+			return []Check{{Fail, name, "not installed, or too old", "hauth install " + name}}
 		}
 		return nil
 	}
@@ -364,6 +377,12 @@ func (h *Host) memory() (Check, bool) {
 			ram = kb >> 10
 		case "SwapTotal:":
 			swap = kb >> 10
+		}
+	}
+	// A container may get less than the machine has.
+	if data, err := os.ReadFile(filepath.Join(h.cfg.Root, "/sys/fs/cgroup/memory.max")); err == nil {
+		if limit, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && limit>>20 < ram {
+			ram, swap = limit>>20, 0
 		}
 	}
 	detail := fmt.Sprintf("%d MB of memory, %d MB of swap", ram, swap)

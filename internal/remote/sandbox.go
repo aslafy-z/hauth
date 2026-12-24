@@ -78,6 +78,9 @@ func (m *Manager) sandboxHome() string {
 // Podman reports why containers cannot run here, or nil. Docker is not an
 // alternative: whoever can talk to its daemon is root on the host.
 func (m *Manager) Podman() error {
+	if m.RunsAgents() {
+		return errNeedsSystemd
+	}
 	if _, err := exec.LookPath("podman"); err != nil {
 		return errors.New("containers need Podman: sudo apt install podman")
 	}
@@ -696,8 +699,18 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 	if s.Place == PlaceMicroVM {
 		return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: argv}, nil
 	}
-	if out, err := m.systemctl(ctx, "show", "--property=ActiveState", "--value", unitName(id)); err == nil && strings.TrimSpace(out) == "active" {
+	if m.active(ctx, id) {
 		argv = []string{"podman", "exec", "--interactive", "--tty", containerName(id), "bash"}
 	}
 	return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: argv}, nil
+}
+
+// active reports whether an agent's service is up.
+func (m *Manager) active(ctx context.Context, id string) bool {
+	s, err := m.services(ctx)
+	if err != nil {
+		return false
+	}
+	states, err := s.show(ctx, []string{id})
+	return err == nil && states[id].Active == "active"
 }

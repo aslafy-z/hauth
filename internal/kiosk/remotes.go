@@ -2,13 +2,21 @@ package kiosk
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/remotes", func(w http.ResponseWriter, r *http.Request) {
+		if s.refusal(r, true) != "" {
+			// Its accounts still work, as in a workspace that only uses those.
+			writeJSON(w, http.StatusOK, RemotesView{Remotes: []remote.Remote{}, Sessions: map[string]SessionView{},
+				Unavailable: whyNoAgents(hostnameOf(r.Host))})
+			return
+		}
 		writeJSON(w, http.StatusOK, s.ctrl.Remotes(r.Context()))
 	})
 
@@ -105,4 +113,15 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		s.agentSessions.Store(id, true)
 		writeJSON(w, http.StatusOK, map[string]string{"session_id": id})
 	})
+}
+
+// whyNoAgents says how to have the agents on a page opened at host.
+func whyNoAgents(host string) string {
+	switch {
+	case strings.HasSuffix(host, ".ts.net"):
+		return "start hauth with --owner and your Tailscale login"
+	case isLoopbackHost(host):
+		return "the proxy in front of this page hides its name, have it pass the Host header on"
+	}
+	return fmt.Sprintf("add %q to HAUTH_ALLOWED_ORIGINS", host)
 }

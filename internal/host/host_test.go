@@ -214,3 +214,20 @@ func TestProvision(t *testing.T) {
 		t.Error("accepted without root")
 	}
 }
+
+func TestDoctorSeesTheLimitOfAContainer(t *testing.T) {
+	h, home := newHost(t, &machine{}, 1000)
+	h.cfg.Root = home
+	limit := filepath.Join(home, "sys/fs/cgroup/memory.max")
+	if err := os.MkdirAll(filepath.Dir(limit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for content, want := range map[string]string{"max\n": "976 MB", "536870912\n": "512 MB of memory, 0 MB of swap", "8589934592\n": "976 MB"} {
+		if err := os.WriteFile(limit, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := h.memory(); !ok || !strings.HasPrefix(c.Detail, want) {
+			t.Errorf("limit %q: %+v", content, c)
+		}
+	}
+}

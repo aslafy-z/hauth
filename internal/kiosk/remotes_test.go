@@ -1,11 +1,14 @@
 package kiosk
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 func TestOwnerCheck(t *testing.T) {
@@ -188,5 +191,68 @@ func TestRemoteRoutes(t *testing.T) {
 	}
 	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,stop claude-x,alerts https://ntfy.example.com/x,start claude-x,connect claude-x,allow claude-x,remove claude-x" {
 		t.Errorf("calls = %q", got)
+	}
+}
+
+// A page opened at a name nobody allowed shows accounts, and why no agents.
+func TestAgentsNeedAKnownHostToShow(t *testing.T) {
+	ctrl := newStubController()
+	ctrl.remotes = RemotesView{Remotes: []remote.Remote{{ID: "claude-x"}}, Sessions: map[string]SessionView{}}
+	s := newTestServer(t, ctrl)
+	for _, tc := range []struct{ host, forwarded, says string }{
+		{"localhost", "", "claude-x"},
+		{"box.example.com", "", "HAUTH_ALLOWED_ORIGINS"},
+		{"box.tail.ts.net", "100.64.0.1", "--owner"},
+		{"localhost", "192.0.2.1", "Host header"},
+	} {
+		req := httptest.NewRequest("GET", "/api/remotes", nil)
+		req.Host = tc.host
+		if tc.forwarded != "" {
+			req.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		body := rec.Body.String()
+		// The page takes an answer without sessions for one still to come.
+		if rec.Code != 200 || !strings.Contains(body, tc.says) || !strings.Contains(body, `"sessions":{}`) {
+			t.Errorf("%s: %d %s", tc.host, rec.Code, body)
+		}
+		if tc.says != "claude-x" && strings.Contains(body, "claude-x") {
+			t.Errorf("%s sees an agent: %s", tc.host, body)
+		}
+	}
+}
+
+func TestEventsOfAgentsNeedAKnownHost(t *testing.T) {
+	for host, want := range map[string]string{"box.example.com": "account", "localhost": "changed,agent,shared,account"} {
+		ctrl := newStubController()
+		s := newTestServer(t, ctrl)
+		s.agentSessions.Store("shared-1", true)
+		name := ctrl.Statuses(t.Context())[0].Name
+		go func() {
+			for _, ev := range []Event{
+				{Type: "remotes_changed", URL: "changed"},
+				{Type: "session_url", Harness: "claude-x", SessionID: "connect-1", URL: "agent"},
+				{Type: "session_url", Harness: name, SessionID: "shared-1", URL: "shared"},
+				{Type: "session_url", Harness: name, SessionID: "login-1", URL: "account"},
+			} {
+				ctrl.events <- ev
+			}
+			close(ctrl.events)
+		}()
+		req := httptest.NewRequest("GET", "/events", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		var got []string
+		for line := range strings.Lines(rec.Body.String()) {
+			var ev Event
+			if data, ok := strings.CutPrefix(line, "data: "); ok && json.Unmarshal([]byte(data), &ev) == nil && ev.URL != "" {
+				got = append(got, ev.URL)
+			}
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s received %v, want %s", host, got, want)
+		}
 	}
 }

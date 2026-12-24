@@ -246,6 +246,12 @@ resource "coder_script" "hauth" {
 
     if ! curl -fsS http://127.0.0.1:43117/healthz >/dev/null 2>&1; then
       echo "Starting hauth agent"
+      # Agents only show at the address of the app below, with or without the
+      # name of this agent in it.
+      if [ -n "$${VSCODE_PROXY_URI:-}" ]; then
+        front="$${VSCODE_PROXY_URI#*://*--}"
+        export HAUTH_ALLOWED_ORIGINS="auth--$front,auth--$${front#*--}"
+      fi
       nohup hauth agent >"$HOME/.hauth-agent.log" 2>&1 &
     fi
 

@@ -44,6 +44,8 @@ An agent is assumed hostile as soon as it reads something hostile: a prompt inje
 
 **On the host**: everything the user can, including reading every credential and starting other agents. `ask` relies on the vendor's prompts and on the person reading them.
 
+**Without systemd**, as in a container or a cloud workspace, the host is the only place: what holds hauth is the wall, and its agents reach each other, their logins and hauth itself. `hauth agent` then takes commands on a socket in `~/.local/share/hauth` that only its own user can open, which adds nothing to what that user can already do. Give the container only what its agents may reach, and never the socket of the Docker daemon, which is root on the machine.
+
 **In a container** (rootless Podman, never Docker, whose daemon is root on the host): it runs in its own user namespace and sees three things of the host: its project folder, the sandboxes' shared home, and the hauth binary, read-only. The host's loopback, and so the kiosk, is out of reach, unless `containers.conf` gives containers the host's network.
 
 - The project folder is writable. Whatever a person later runs from it on the host (`npm install`, git hooks, an editor's tasks) runs with their rights. hauth itself never runs git in a folder that a sandbox holds: it clones next to it and moves the result into place.
