@@ -741,6 +741,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 #sheet-body > .k { margin: 24px 0 12px; }
 .picker .row:not(.project) { min-height: 48px; }
 .picker .row.project { grid-template-columns: 22px minmax(0, 1fr) auto; }
+.picker .unticked .row.project { grid-template-columns: minmax(0, 1fr) auto; }
+.picker .unticked .row.project > span:empty { display: none; }
 .picker .row[aria-checked="true"] { background: color-mix(in srgb, var(--brass) 9%, var(--surface)); }
 .picker .when { color: var(--muted); font-size: 13px; }
 .tick, .check input { width: 20px; height: 20px; border: 1.5px solid var(--muted); border-radius: 6px; }

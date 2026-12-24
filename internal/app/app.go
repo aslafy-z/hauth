@@ -366,6 +366,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			// result is not silent adoption. No-op when the success event
 			// already adopted.
 			adopt()
+			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
 		a.invalidate(harness)

@@ -48,6 +48,7 @@ docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 - The volume holds everything: projects, logins, agents and the access key. To update, `docker pull` the image, `docker rm -f hauth`, and run the same command. A folder mounted there instead has to belong to user 1000.
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
+- opencode listens on `127.0.0.1:4096` inside the container. To reach it, run the container with `--network host` in place of `-p`, then give that port an address.
 - What an agent installs with `apt` lasts until the container is made again. To keep it, build your own image from this one.
 
 ### Without systemd

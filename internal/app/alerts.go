@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
@@ -97,15 +99,42 @@ func (w *watch) due(list []remote.Remote, now time.Time) map[string]need {
 	return out
 }
 
+// withLogins marks the agents of this host that fail because their CLI is
+// signed out. Those in a sandbox already know.
+func (a *App) withLogins(ctx context.Context, list []remote.Remote) []remote.Remote {
+	list = slices.Clone(list)
+	for i, r := range list {
+		if r.Sandboxed() || r.Harness == "opencode" || r.State != remote.StateRetrying && r.State != remote.StateFailed {
+			continue
+		}
+		if ad, ok := adapter.Get(r.Harness); ok {
+			st := a.probe(ctx, ad, true)
+			list[i].NeedsLogin = st.Source == adapter.SourceNone || st.Valid == adapter.ValidityInvalid
+		}
+	}
+	return list
+}
+
+var brands = map[string]string{"claude": "Claude", "codex": "Codex"}
+
 func needsOf(list []remote.Remote, now time.Time) map[string]need {
 	out := map[string]need{}
-	var waiting []string // for the one sign-in that sandboxes share
+	waiting := map[string][]string{} // names, by the sign-in they share
+	brand := map[string]string{}
 	for _, r := range list {
 		switch {
 		case r.State == remote.StateStopped:
 		case r.Starting: // or hauth is answering Claude's question
-		case r.NeedsLogin && r.SharesLogin():
-			waiting = append(waiting, r.Name)
+		case r.NeedsLogin && (r.SharesLogin() || !r.Sandboxed()):
+			login, name := sandboxes, r.Name
+			if !r.Sandboxed() {
+				login = r.Harness
+			}
+			if r.Harness == "codex" { // one for all projects, named after it
+				name = brands[r.Harness]
+			}
+			waiting[login] = append(waiting[login], name)
+			brand[login] = brands[r.Harness]
 		case r.NeedsLogin:
 			out["login "+r.ID] = need{r.Name + " needs you", "Sign in on hauth's page.", waitingAlert}
 		case r.AsksConsent:
@@ -117,12 +146,13 @@ func needsOf(list []remote.Remote, now time.Time) map[string]need {
 			out["ends "+day] = need{"Sign in to Claude before " + day, "Your agents stop when the current sign-in ends.", 0}
 		}
 	}
-	if len(waiting) > 0 {
-		title := waiting[0] + " needs you"
-		if len(waiting) > 1 {
-			title = fmt.Sprintf("%d agents need you", len(waiting))
+	for login, names := range waiting {
+		title, text := names[0]+" needs you", "Sign in to "+brand[login]+" on hauth's page"
+		if len(names) > 1 {
+			title = fmt.Sprintf("%d agents need you", len(names))
+			text += ": " + strings.Join(names, ", ")
 		}
-		out["login "+sandboxes] = need{title, "Sign in to Claude on hauth's page: " + strings.Join(waiting, ", ") + ".", waitingAlert}
+		out["login "+login] = need{title, text + ".", waitingAlert}
 	}
 	return out
 }
