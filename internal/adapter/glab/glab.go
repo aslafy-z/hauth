@@ -6,11 +6,9 @@ package glab
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -91,12 +89,15 @@ printf %s "$t" | glab auth login --hostname "$1" --api-protocol https --git-prot
 func Logins(data []byte) []common.HostEntry {
 	var out []common.HostEntry
 	for _, e := range common.HostEntries(data, "hosts") {
-		inKeyring := e.Fields["use_keyring"] == "true" && e.Fields["user"] != ""
-		if e.Fields["token"] != "" || inKeyring {
+		if e.Fields["token"] != "" || inKeyring(e) {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+func inKeyring(e common.HostEntry) bool {
+	return e.Fields["use_keyring"] == "true" && e.Fields["user"] != ""
 }
 
 var defaultHostRe = regexp.MustCompile(`(?m)^host:[ \t]*["']?([^\s"'#]+)`)
@@ -125,26 +126,12 @@ func (g *glabAdapter) logins() []common.HostEntry {
 
 func (g *glabAdapter) Hosts() []string { return common.HostNames(g.logins()) }
 
-// FilterFile keeps a file without any token out of the store: there is no
-// login, or it is in this machine's keyring.
-func (g *glabAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
-	return content, slices.ContainsFunc(Logins(content), func(e common.HostEntry) bool { return e.Fields["token"] != "" })
+func (g *glabAdapter) Logins(_ string, content []byte) map[string]string {
+	return common.HostLogins(content, "hosts", "token", inKeyring)
 }
 
-// MergeFile takes the servers of what is stored. The settings of this machine
-// stay.
-func (g *glabAdapter) MergeFile(_ string, local, stored []byte) []byte {
-	return common.ReplaceKey(local, stored, "hosts")
-}
-
-func (g *glabAdapter) MergeHosts(_ string, local, stored []byte, host string) []byte {
-	return common.MergeHosts(local, stored, "hosts", host)
-}
-
-// Identity is the logins alone: glab also notes in this file when it last
-// looked for a new version.
-func (g *glabAdapter) Identity(_ string, content []byte) []byte {
-	return fmt.Append(nil, Logins(content))
+func (g *glabAdapter) SetLogins(_ string, content, from []byte, names []string) []byte {
+	return common.SetHosts(content, from, "hosts", names)
 }
 
 var statusAcctRe = regexp.MustCompile(`Logged in to \S+ as (\S+)`)

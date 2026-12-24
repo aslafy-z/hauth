@@ -70,10 +70,14 @@ func (c *codexAdapter) Methods() []adapter.Method {
 	}
 }
 
-// FilterFile keeps a file without a login out of the store.
-func (c *codexAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
-	return content, common.HoldsLogin(content, "auth_mode", "last_refresh")
+func (c *codexAdapter) Logins(_ string, content []byte) map[string]string {
+	if !common.HoldsLogin(content, "auth_mode", "last_refresh") {
+		return nil
+	}
+	return map[string]string{"": common.PlainJSON(content)}
 }
+
+func (c *codexAdapter) SetLogins(_ string, _, from []byte, _ []string) []byte { return from }
 
 var emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 

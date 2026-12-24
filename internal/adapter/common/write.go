@@ -3,8 +3,10 @@ package common
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 )
 
@@ -40,6 +42,41 @@ func says(v any) bool {
 		return len(v) > 0
 	}
 	return true
+}
+
+// PlainJSON writes a value in one way, whatever the spaces and the order of the
+// keys. It returns "" for what is no JSON.
+func PlainJSON(data []byte) string {
+	var v any
+	if json.Unmarshal(data, &v) != nil {
+		return ""
+	}
+	out, _ := json.Marshal(v)
+	return string(out)
+}
+
+// EditJSON changes the keys of an object. It returns data itself when that
+// changes nothing, or when data is no object.
+func EditJSON(data []byte, change func(map[string]json.RawMessage)) []byte {
+	var before map[string]json.RawMessage
+	if json.Unmarshal(data, &before) != nil || before == nil {
+		return data
+	}
+	after := maps.Clone(before)
+	change(after)
+	if maps.EqualFunc(before, after, sameJSON) {
+		return data
+	}
+	out, err := json.MarshalIndent(after, "", "  ")
+	if err != nil {
+		return data
+	}
+	return append(out, '\n')
+}
+
+func sameJSON(a, b json.RawMessage) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
 
 // WriteFile replaces a file in one step that a power cut cannot leave half

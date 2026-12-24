@@ -3,13 +3,19 @@
 package file
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-func flock(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_EX)
+// tryLock reports whether it got the lock.
+func tryLock(f *os.File) (bool, error) {
+	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EINTR) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func funlock(f *os.File) {

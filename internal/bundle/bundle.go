@@ -1,7 +1,5 @@
 // Package bundle packs a harness's credential files into a versioned
-// tarball plus a manifest of per-file hashes. The per-file granularity is
-// what source detection is built on: only files marked Identity participate
-// in deciding whether local state matches what the store wrote.
+// tarball plus a manifest of per-file and per-login hashes.
 package bundle
 
 import (
@@ -13,9 +11,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,9 +29,6 @@ type FileEntry struct {
 	Mode     uint32 `json:"mode"`
 	Size     int64  `json:"size"`
 	Identity bool   `json:"identity"`
-	// IdentitySHA256 is the hash of what tells who is signed in, for files
-	// that also hold other things.
-	IdentitySHA256 string `json:"identity_sha256,omitempty"`
 }
 
 // Manifest describes a bundle.
@@ -40,6 +37,15 @@ type Manifest struct {
 	Instance  string      `json:"instance"` // instance that created the bundle
 	CreatedAt time.Time   `json:"created_at"`
 	Files     []FileEntry `json:"files"`
+	// Logins has the hash of each login, by server or provider, or under "" for
+	// a CLI that has only one. hauth 0.2.0 writes none.
+	Logins map[string]string `json:"logins"`
+	// Past has the hashes of the last logins that these replaced, so that an old
+	// one is known for what it is.
+	Past []string `json:"past,omitempty"`
+	// Ended has those of Past that someone replaced by signing in: what renews
+	// one of them does not count any more.
+	Ended []string `json:"ended,omitempty"`
 }
 
 // Bundle is a manifest plus the tar.gz of the files it describes.
@@ -47,16 +53,6 @@ type Bundle struct {
 	Manifest Manifest
 	Data     []byte
 }
-
-// Filter optionally rewrites or excludes a file before it enters a bundle.
-// Returning ok=false excludes the file.
-type Filter func(rel string, content []byte) (out []byte, ok bool)
-
-// Merger optionally puts the content of a bundle into the file that is there.
-type Merger func(rel string, local, stored []byte) []byte
-
-// Reader optionally reduces an identity file to what tells who is signed in.
-type Reader func(rel string, content []byte) []byte
 
 // ExpandGlobs resolves credential path globs (relative to home) to existing
 // files, returned as sorted slash-separated relative paths. A link to a file
@@ -129,48 +125,39 @@ func MatchesPattern(rel string, patterns []string) bool {
 	return false
 }
 
-// Pack builds a bundle from the files matching paths under home. identity
-// patterns mark which files participate in source detection. filter and read
-// may be nil.
-func Pack(home, harness, instance string, paths, identity []string, filter Filter, read Reader) (Bundle, error) {
+// Read returns the files matching paths under home, by relative path.
+func Read(home string, paths []string) (map[string][]byte, error) {
 	rels, err := ExpandGlobs(home, paths)
 	if err != nil {
-		return Bundle{}, err
+		return nil, err
 	}
+	files := map[string][]byte{}
+	for _, rel := range rels {
+		content, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", rel, err)
+		}
+		files[rel] = content
+	}
+	return files, nil
+}
+
+// Build makes a bundle of files. identity patterns mark those that say who is
+// signed in.
+func Build(harness, instance string, files map[string][]byte, identity []string) (Bundle, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	man := Manifest{Harness: harness, Instance: instance, CreatedAt: time.Now().UTC()}
-	for _, rel := range rels {
-		abs := filepath.Join(home, filepath.FromSlash(rel))
-		content, err := os.ReadFile(abs)
-		if err != nil {
-			return Bundle{}, fmt.Errorf("read %s: %w", rel, err)
-		}
-		if filter != nil {
-			var ok bool
-			content, ok = filter(rel, content)
-			if !ok {
-				continue
-			}
-		}
-		login := MatchesPattern(rel, identity)
-		if login && len(bytes.TrimSpace(content)) == 0 {
-			continue // cut short by a full disk or a crash
-		}
-		sum := sha256.Sum256(content)
-		entry := FileEntry{
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		content := files[rel]
+		man.Files = append(man.Files, FileEntry{
 			Path:     rel,
-			SHA256:   hex.EncodeToString(sum[:]),
+			SHA256:   Hash(content),
 			Mode:     0o600, // credential material: owner-only, always
 			Size:     int64(len(content)),
-			Identity: login,
-		}
-		if entry.Identity && read != nil {
-			sum := sha256.Sum256(read(rel, content))
-			entry.IdentitySHA256 = hex.EncodeToString(sum[:])
-		}
-		man.Files = append(man.Files, entry)
+			Identity: MatchesPattern(rel, identity),
+		})
 		hdr := &tar.Header{
 			Name:    rel,
 			Mode:    0o600,
@@ -193,88 +180,67 @@ func Pack(home, harness, instance string, paths, identity []string, filter Filte
 	return Bundle{Manifest: man, Data: buf.Bytes()}, nil
 }
 
-// Unpack restores a bundle under home. Every tar entry must be listed in the
-// manifest; paths must be clean, relative, and free of "..". Files are
-// written 0600 with 0700 parent directories. merge may be nil.
-func Unpack(b Bundle, home string, merge Merger) error {
+// Open returns the files of a bundle. Every tar entry must be listed in the
+// manifest; paths must be clean, relative, and free of "..".
+func Open(b Bundle) (map[string][]byte, error) {
 	allowed := map[string]FileEntry{}
 	for _, f := range b.Manifest.Files {
 		allowed[f.Path] = f
 	}
+	files := map[string][]byte{}
 	gz, err := gzip.NewReader(bytes.NewReader(b.Data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			break
+			return files, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		name := path.Clean(hdr.Name)
 		if path.IsAbs(name) || name == ".." || strings.HasPrefix(name, "../") {
-			return fmt.Errorf("bundle entry escapes home: %q", hdr.Name)
+			return nil, fmt.Errorf("bundle entry escapes home: %q", hdr.Name)
 		}
 		entry, ok := allowed[name]
 		if !ok {
-			return fmt.Errorf("bundle entry not in manifest: %q", name)
+			return nil, fmt.Errorf("bundle entry not in manifest: %q", name)
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("bundle entry %q is not a regular file", name)
+			return nil, fmt.Errorf("bundle entry %q is not a regular file", name)
 		}
 		content, err := io.ReadAll(io.LimitReader(tr, entry.Size+1))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if int64(len(content)) != entry.Size {
-			return fmt.Errorf("bundle entry %q size mismatch", name)
+			return nil, fmt.Errorf("bundle entry %q size mismatch", name)
 		}
-		sum := sha256.Sum256(content)
-		if hex.EncodeToString(sum[:]) != entry.SHA256 {
-			return fmt.Errorf("bundle entry %q hash mismatch", name)
+		if Hash(content) != entry.SHA256 {
+			return nil, fmt.Errorf("bundle entry %q hash mismatch", name)
 		}
-		abs := filepath.Join(home, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
-			return err
-		}
-		// The file behind a link is replaced, not the link.
-		if real, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = real
-		}
-		if local, err := os.ReadFile(abs); err == nil {
-			if merge != nil {
-				content = merge(name, local, content)
-			}
-			if bytes.Equal(content, local) {
-				continue
-			}
-		}
-		if err := WriteFile(abs, content, 0o600); err != nil {
-			return err
-		}
+		files[name] = content
 	}
-	return nil
 }
 
-// RemoveOld deletes the logins of old that now does not have.
-func RemoveOld(home string, old, now Manifest) error {
-	kept := map[string]bool{}
-	for _, f := range now.Files {
-		kept[f.Path] = true
+// Place gives a file under home a content, 0600 with 0700 parent directories.
+// The file behind a link is replaced, not the link.
+func Place(home, rel string, content []byte) error {
+	abs := filepath.Join(home, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
+		return err
 	}
-	for _, f := range old.Files {
-		if !f.Identity || kept[f.Path] || !filepath.IsLocal(filepath.FromSlash(f.Path)) {
-			continue
-		}
-		if err := os.Remove(filepath.Join(home, filepath.FromSlash(f.Path))); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
 	}
-	return nil
+	if local, err := os.ReadFile(abs); err == nil && bytes.Equal(content, local) {
+		return nil
+	}
+	return WriteFile(abs, content, 0o600)
 }
 
 // WriteFile replaces a file in one step: whoever reads it, even after a power
@@ -304,88 +270,8 @@ func WriteFile(abs string, content []byte, mode os.FileMode) error {
 	return os.Rename(tmpName, abs)
 }
 
-// HashFile returns the hex sha256 of a file on disk, or "" if unreadable.
-func HashFile(abs string) string {
-	f, err := os.Open(abs)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// HasLogin reports whether the bundle holds a file that says who is signed in.
-func (m Manifest) HasLogin() bool {
-	for _, f := range m.Files {
-		if f.Identity {
-			return true
-		}
-	}
-	return false
-}
-
-// SameLogin reports whether two manifests hold the same login, whatever else
-// their files say.
-func (m Manifest) SameLogin(other Manifest) bool {
-	files := map[string]FileEntry{}
-	for _, f := range other.Files {
-		if f.Identity {
-			files[f.Path] = f
-		}
-	}
-	for _, f := range m.Files {
-		if !f.Identity {
-			continue
-		}
-		o, ok := files[f.Path]
-		if !ok || f.SHA256 != o.SHA256 && (f.IdentitySHA256 == "" || f.IdentitySHA256 != o.IdentitySHA256) {
-			return false
-		}
-		delete(files, f.Path)
-	}
-	return len(files) == 0
-}
-
-// IdentityMatchesLocal reports whether every identity file in the manifest
-// exists under home with the same hash, and no identity-classified file
-// present on disk contradicts it. identityPatterns are the adapter's
-// IdentityPaths, used to notice identity files that exist locally but are
-// absent from the manifest. read is the one given to Pack.
-func (m Manifest) IdentityMatchesLocal(home string, identityPatterns []string, read Reader) bool {
-	inManifest := map[string]FileEntry{}
-	for _, f := range m.Files {
-		if f.Identity {
-			inManifest[f.Path] = f
-		}
-	}
-	for rel, want := range inManifest {
-		abs := filepath.Join(home, filepath.FromSlash(rel))
-		if HashFile(abs) == want.SHA256 {
-			continue
-		}
-		if read == nil || want.IdentitySHA256 == "" {
-			return false
-		}
-		content, err := os.ReadFile(abs)
-		if err != nil {
-			return false
-		}
-		if sum := sha256.Sum256(read(rel, content)); hex.EncodeToString(sum[:]) != want.IdentitySHA256 {
-			return false
-		}
-	}
-	local, err := ExpandGlobs(home, identityPatterns)
-	if err != nil {
-		return false
-	}
-	for _, rel := range local {
-		if _, ok := inManifest[rel]; !ok {
-			return false
-		}
-	}
-	return true
+// Hash returns the hex sha256 of content.
+func Hash(content []byte) string {
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
 }

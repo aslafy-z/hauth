@@ -166,18 +166,12 @@ func (s *Syncer) Watch(ctx context.Context, onChange func(harness string)) error
 	}
 }
 
-// Run is the agent main loop: restore everything, hold leases for Rotating
-// harnesses where possible, push local changes as they happen, and follow
-// those of other workspaces. It returns once the last change here is stored
+// Run is the agent main loop: bring everything together, hold leases for
+// Rotating harnesses where possible, push local changes as they happen, and
+// follow those of other workspaces. It returns once the last change here is stored
 // and the leases are given back.
 func (s *Syncer) Run(ctx context.Context) error {
-	// First what the CLIs renewed since the last stop: it is newer than what is
-	// stored.
-	s.followAll(ctx)
-	stillIn := func(a adapter.Adapter) bool { return !source.SignedOut(s.cfg.StateDir, a.Name()) }
-	if err := s.restoreAll(ctx, stillIn); err != nil {
-		s.logf("restore: %v", err)
-	}
+	s.syncAll(ctx, how{settled: true, starts: true})
 	var wg sync.WaitGroup
 	for _, a := range adapter.All() {
 		if a.Refresh() != adapter.RefreshRotating {
@@ -209,14 +203,11 @@ func (s *Syncer) Run(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				s.followAll(ctx)
+				s.syncAll(ctx, how{settled: true})
 			}
 		}
 	}()
 	err := s.Watch(ctx, func(harness string) {
-		if s.paused(harness) {
-			return
-		}
 		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := s.PushHarness(pctx, harness, false); err != nil {
@@ -233,7 +224,7 @@ func (s *Syncer) Run(ctx context.Context) error {
 	time.Sleep(s.unsettled())
 	last, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	s.followAll(last)
+	s.syncAll(last, how{settled: true})
 	var errs []error
 	for _, a := range adapter.All() {
 		if a.Refresh() == adapter.RefreshRotating {

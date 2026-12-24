@@ -8,7 +8,7 @@ An adapter teaches hauth one harness CLI: where its credentials live, which env 
 type Adapter interface {
     Name() string
     Paths() []string           // credential globs, relative to $HOME
-    IdentityPaths() []string   // subset whose hashes drive source detection
+    IdentityPaths() []string   // subset that says who is signed in
     EnvAuth() []EnvAuthSpec    // env vars that make the CLI skip login
     EnvOverridesFiles() bool   // does a set env var beat credential files
     Methods() []Method         // ordered login methods; first is default
@@ -24,11 +24,11 @@ Method by method:
 - `IdentityPaths` is the subset that answers "who is logged in". Files the CLI rewrites on its own for non-auth reasons (onboarding flags, UI state) stay out, so they cannot flip a harness from `store` to `file-external` on their own.
 - `EnvAuth` lists env vars most specific first. If any is set, the source is `env` and hauth keeps its hands off.
 - `EnvOverridesFiles` controls whether the kiosk offers "log in anyway" while an env var is set. For gh, glab, claude, and codex the env var wins, so the button would produce a login the CLI then ignores; return true and the kiosk hides it.
-- An adapter whose identity file also holds things the CLI changes by itself implements `IdentityReader`, which reduces the file to what tells who is signed in.
+- `LoginReader` is for an identity file that holds several logins, one beside settings, or nothing but `{}` once signed out: `Logins` tells what each login says, `SetLogins` puts some of them in another file and leaves the rest of it. Workspaces are synced login by login. Without it, the identity files together are one login. `common.HostLogins` and `common.SetHosts` do this for the YAML files of gh and glab, `common.HoldsLogin` and `common.EditJSON` help with JSON.
 - `Methods` are executed in a pty by `internal/session`. Each method carries its own detector.
 - `Probe` with `cheap=true` must not touch the network: resolve the source (via `internal/source.Resolve`), read account info from local files if available, and leave validity `unknown` when only a network call can tell. The expensive probe may run the CLI's own status command.
-- `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) are pushed by the workspace that renews them, unless another one stored a newer login meanwhile; for `Stable` CLIs, whose logins change only when someone signs in, the last sign-in wins.
-- An adapter whose CLI signs in to servers of others too implements `Hosted`: `Methods` then covers the vendor's own site and `MethodsFor` any other. Put the server in the method's `Site`. When one file has the logins to all servers, implement `HostMerger` too.
+- `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) are pushed by the workspace that renews them, unless another one stored its own meanwhile; for `Stable` CLIs, whose logins change only when someone signs in, the last sign-in wins.
+- An adapter whose CLI signs in to servers of others too implements `Hosted`: `Methods` then covers the vendor's own site and `MethodsFor` any other. Put the server in the method's `Site`. When one file has the logins to all servers, implement `LoginReader` too, with the same names.
 - `Logout` must attempt CLI-native logout first, while the token is still readable, so provider-side revocation happens; then remove local files. Store cleanup is the caller's job.
 
 ## Detectors
@@ -53,8 +53,6 @@ func (a *Adapter) FilterFile(rel string, content []byte) ([]byte, bool)
 ```
 
 Return the filtered content, or `ok=false` to exclude the file from the bundle. The claude adapter uses this to strip `~/.claude.json` down to onboarding and account keys so project history never reaches the store.
-
-It must also refuse a file without a login, which many CLIs leave behind when they sign out: `common.HoldsLogin` reads JSON ones.
 
 A filtered file is also in use by the CLI on the other machines: implement `FileMerger` too, which puts the stored part in the file that is there. Without it, a restore replaces the whole file.
 

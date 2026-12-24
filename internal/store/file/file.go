@@ -68,7 +68,7 @@ func (s *Store) harnessDir(user, harness string) string {
 }
 
 // withLock runs fn while holding an exclusive lock on the harness directory.
-func (s *Store) withLock(dir string, fn func() error) error {
+func (s *Store) withLock(ctx context.Context, dir string, fn func() error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -77,8 +77,19 @@ func (s *Store) withLock(dir string, fn func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err := flock(f); err != nil {
-		return err
+	for {
+		ok, err := tryLock(f)
+		if err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("another hauth keeps the store locked: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	defer funlock(f)
 	return fn()
@@ -145,7 +156,7 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 		rev string
 		l   store.Lease
 	)
-	err := s.withLock(dir, func() error {
+	err := s.withLock(ctx, dir, func() error {
 		rev = readRev(dir)
 		if rev == "" {
 			if _, err := os.Lstat(filepath.Join(dir, deletedFile)); err == nil {
@@ -176,7 +187,7 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, expectRev string) (string, error) {
 	dir := s.harnessDir(user, harness)
 	var newRev string
-	err := s.withLock(dir, func() error {
+	err := s.withLock(ctx, dir, func() error {
 		cur := readRev(dir)
 		if cur != expectRev {
 			return store.ErrCASConflict
@@ -202,19 +213,22 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 		}
 		// rev last: an interrupted write never yields a rev pointing at
 		// missing or stale content newer than itself.
-		return writeFileAtomic(filepath.Join(dir, revFile), []byte(newRev))
+		if err := writeFileAtomic(filepath.Join(dir, revFile), []byte(newRev)); err != nil {
+			return err
+		}
+		_ = os.Remove(filepath.Join(dir, deletedFile))
+		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	_ = os.Remove(filepath.Join(dir, deletedFile))
 	return newRev, nil
 }
 
 func (s *Store) Acquire(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
 	dir := s.harnessDir(user, harness)
 	var out store.Lease
-	err := s.withLock(dir, func() error {
+	err := s.withLock(ctx, dir, func() error {
 		cur := readLease(dir)
 		now := time.Now()
 		if cur.Live(now) && cur.Holder != instance {
@@ -230,7 +244,7 @@ func (s *Store) Acquire(ctx context.Context, user, harness, instance string, ttl
 func (s *Store) Renew(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
 	dir := s.harnessDir(user, harness)
 	var out store.Lease
-	err := s.withLock(dir, func() error {
+	err := s.withLock(ctx, dir, func() error {
 		cur := readLease(dir)
 		if cur.Holder != instance {
 			out = cur
@@ -244,7 +258,7 @@ func (s *Store) Renew(ctx context.Context, user, harness, instance string, ttl t
 
 func (s *Store) Release(ctx context.Context, user, harness, instance string) error {
 	dir := s.harnessDir(user, harness)
-	return s.withLock(dir, func() error {
+	return s.withLock(ctx, dir, func() error {
 		cur := readLease(dir)
 		if cur.Holder != instance {
 			return nil
@@ -273,7 +287,7 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 		}
 		dir := filepath.Join(userDir, d.Name())
 		var e store.Entry
-		err := s.withLock(dir, func() error {
+		err := s.withLock(ctx, dir, func() error {
 			rev := readRev(dir)
 			if rev == "" {
 				return store.ErrNotFound
@@ -309,7 +323,7 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 
 func (s *Store) Delete(ctx context.Context, user, harness string) error {
 	dir := s.harnessDir(user, harness)
-	return s.withLock(dir, func() error {
+	return s.withLock(ctx, dir, func() error {
 		// The revision goes first: without it, there is no bundle.
 		var errs []error
 		found := false

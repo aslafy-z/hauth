@@ -140,7 +140,7 @@ func TestFilterPassesCredentialsThrough(t *testing.T) {
 		t.Fatal("credentials file must pass through unchanged")
 	}
 	for _, in := range []string{"", "{", "{}", `{"claudeAiOauth":{}}`, `{"claudeAiOauth":{"accessToken":""},"mcpOAuth":{"a":1}}`} {
-		if _, ok := a.FilterFile(".claude/.credentials.json", []byte(in)); ok {
+		if got := New(testCfg(t)).(adapter.LoginReader).Logins(credentialsRel, []byte(in)); len(got) > 0 {
 			t.Errorf("%s holds no login", in)
 		}
 	}
@@ -286,15 +286,24 @@ func TestRestoreKeepsLocalSettings(t *testing.T) {
 		t.Errorf("source %v", src)
 	}
 
+	// Nobody signed out where the file ends in the middle.
+	whole, _ := os.ReadFile(filepath.Join(two.Home, credentialsRel))
+	write(two.Home, credentialsRel, string(whole[:len(whole)/2]))
+	if _, err := syncOf(two, "two").PushHarness(ctx, "claude", false); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(two.Home, credentialsRel)); !strings.Contains(string(data), "renewed") {
+		t.Errorf("cut short: %s", data)
+	}
+
 	// Half written settings are left alone, empty ones filled.
 	m := New(two).(adapter.FileMerger)
 	if got := m.MergeFile(settingsRel, []byte(`{"projects":`), []byte(`{"userID":"x"}`)); string(got) != `{"projects":` {
 		t.Errorf("half written: %s", got)
 	}
-	// With nothing to keep, the bytes are the stored ones: other bytes would be
-	// a change to store.
+	// With nothing to keep, the bytes are the stored ones.
 	const stored = `{"claudeAiOauth":{"accessToken":"2"}}`
-	if got := m.MergeFile(credentialsRel, []byte(`{"claudeAiOauth":{"accessToken":"1"}}`), []byte(stored)); string(got) != stored {
+	if got := New(two).(adapter.LoginReader).SetLogins(credentialsRel, []byte(`{"claudeAiOauth":{"accessToken":"1"}}`), []byte(stored), []string{""}); string(got) != stored {
 		t.Errorf("rewritten: %s", got)
 	}
 	write(two.Home, settingsRel, "")

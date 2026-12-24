@@ -41,7 +41,7 @@ hauth does not know Coder or any other platform. It sees env vars, files, and a 
 Core concepts:
 
 - **Adapter**: one per CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
-- **Bundle**: versioned tarball of the adapter's credential files plus a manifest with per-file hashes.
+- **Bundle**: versioned tarball of the adapter's credential files plus a manifest with a hash per file and per login.
 - **Store**: key-value of `{CLI -> bundle}` per user, with compare-and-swap on a revision.
 - **Lease**: which workspace may sign in to a CLI, or out of it, so that two do not do it at once. All of them store the logins their CLIs renew.
 - **Source**: where a CLI's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
@@ -82,7 +82,7 @@ CLIs that are not present yet can be installed by hauth itself, with no package 
 
 ## Source detection
 
-Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (credential files exist but hauth did not write them), `store` (files match a restored bundle), `none`. Examples on the page:
+Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (there is a login that hauth neither restored nor stored), `store` (every login here is as hauth left it), `none`. Examples on the page:
 
 ```
 gh       managed externally (env GH_TOKEN)     valid     (log out disabled: env)
@@ -104,11 +104,16 @@ The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) 
 
 What workspaces that run at the same time do with a shared store:
 
-- A login that a CLI renews in one reaches the others in about half a minute.
-- When two renew the same login before they saw each other, the first one is stored. The other workspace keeps its own, and the page offers to store that one instead.
-- Signing out on the page signs out for all: no other workspace puts the login back in the store. Each keeps the files it has until its next sign-in. A sign-out in a terminal stays in its workspace.
-- Settings beside the login stay as they are in each workspace: the projects and MCP servers of Claude, the settings of glab. `hosts.yml` of gh is replaced whole.
+- A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page.
+- Each login goes its own way: the one to each server for gh and glab, to each provider for OpenCode. Two workspaces that renew different ones both get both.
+- When two change the same login before they saw each other, a sign-in on the page wins over a renewal, and an old login never replaces a newer one. For gh and Antigravity, whose logins do not change by themselves, the last change wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
+- Signing out on the page signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in.
+- A sign-out in a terminal stays in its workspace, and so does a token that a CLI keeps in the keyring of the machine.
+- A file that is empty or cut short is filled again from the store.
+- Settings beside the login stay as they are in each workspace: the projects and MCP servers of Claude, the settings of glab. Those that gh and glab have per server come with the login to it.
 - During a sign-in on the page, the files of that CLI are left alone. What another workspace renewed meanwhile is taken at the end.
+
+Update all workspaces of a user together: hauth 0.2.0 stores whole files and may put an old login back, which a newer one then replaces again within half a minute.
 
 ## Coder integration
 

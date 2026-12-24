@@ -6,6 +6,8 @@ package source
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -33,22 +35,26 @@ func restoredPath(stateDir, harness string) string {
 	return filepath.Join(stateDir, harness+".restored.json")
 }
 
-// SaveRestored records the manifest hauth just restored (or pushed) for a
-// harness. The agent calls this after every restore and after every push so
-// the holder's own rotations keep resolving to SourceStore.
-func SaveRestored(stateDir string, m bundle.Manifest) error {
+// Record is what hauth knows of the files of a CLI that it manages here.
+type Record struct {
+	// Manifest describes the last bundle taken or stored. Its Logins are those
+	// that were last the same here and in the store.
+	bundle.Manifest
+	// Replaced has the hashes of the last logins whose place a stored one took
+	// here.
+	Replaced []string `json:"replaced,omitempty"`
+}
+
+// SaveRestored records what a sync leaves.
+func SaveRestored(stateDir string, r Record) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(m, "", "  ")
+	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := bundle.WriteFile(restoredPath(stateDir, m.Harness), data, 0o600); err != nil {
-		return err
-	}
-	_ = os.Remove(signedOutPath(stateDir, m.Harness))
-	return nil
+	return bundle.WriteFile(restoredPath(stateDir, r.Harness), data, 0o600)
 }
 
 func signedOutPath(stateDir, harness string) string {
@@ -58,8 +64,14 @@ func signedOutPath(stateDir, harness string) string {
 // MarkSignedOut notes that the login went away here by another hand than
 // hauth's, as with the sign-out of the CLI in a terminal.
 func MarkSignedOut(stateDir, harness string) error {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
 	return bundle.WriteFile(signedOutPath(stateDir, harness), nil, 0o600)
 }
+
+// ClearSignedOut forgets the mark: someone signed in.
+func ClearSignedOut(stateDir, harness string) { _ = os.Remove(signedOutPath(stateDir, harness)) }
 
 // SignedOut reports whether MarkSignedOut is the last that happened.
 func SignedOut(stateDir, harness string) bool {
@@ -67,15 +79,16 @@ func SignedOut(stateDir, harness string) bool {
 	return err == nil
 }
 
-// LoadRestored returns the last restored manifest for harness, or ok=false.
-func LoadRestored(stateDir, harness string) (bundle.Manifest, bool) {
+// LoadRestored returns the record of harness, or ok=false when hauth does not
+// manage it here.
+func LoadRestored(stateDir, harness string) (Record, bool) {
 	data, err := os.ReadFile(restoredPath(stateDir, harness))
 	if err != nil {
-		return bundle.Manifest{}, false
+		return Record{}, false
 	}
-	var m bundle.Manifest
+	var m Record
 	if err := json.Unmarshal(data, &m); err != nil {
-		return bundle.Manifest{}, false
+		return Record{}, false
 	}
 	return m, true
 }
@@ -84,53 +97,96 @@ func LoadRestored(stateDir, harness string) (bundle.Manifest, bool) {
 // store deletion).
 func ClearRestored(stateDir, harness string) {
 	_ = os.Remove(restoredPath(stateDir, harness))
-	_ = os.Remove(signedOutPath(stateDir, harness))
+	ClearSignedOut(stateDir, harness)
 }
 
-// holdLogin reports whether one of the files says who is signed in: many CLIs
-// keep theirs after a logout, and a crash can leave an empty one.
-func holdLogin(a adapter.Adapter, home string, rels []string) bool {
-	if h, ok := a.(adapter.Hosted); ok {
-		return len(h.Hosts()) > 0
-	}
-	filter, _ := a.(adapter.FileFilter)
-	for _, rel := range rels {
-		content, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
-		if err != nil {
-			return true // not ours to replace
+// Logins returns the hash of each login that some files hold.
+func Logins(a adapter.Adapter, files map[string][]byte) map[string]string {
+	out := map[string]string{}
+	reader, _ := a.(adapter.LoginReader)
+	var whole []byte
+	for _, rel := range slices.Sorted(maps.Keys(files)) {
+		content := files[rel]
+		switch {
+		case !bundle.MatchesPattern(rel, a.IdentityPaths()):
+		case reader != nil:
+			for name, said := range reader.Logins(rel, content) {
+				if said != adapter.InKeyring {
+					said = bundle.Hash([]byte(name + "\n" + said))
+				}
+				out[name] = said
+			}
+		case len(bytes.TrimSpace(content)) > 0:
+			whole = fmt.Appendf(whole, "%s\n%d\n%s", rel, len(content), content)
 		}
-		if len(bytes.TrimSpace(content)) == 0 {
+	}
+	if whole != nil {
+		out[""] = bundle.Hash(whole)
+	}
+	return out
+}
+
+// LocalLogins returns the hash of each login that is here.
+func LocalLogins(a adapter.Adapter, home string) (map[string]string, error) {
+	files, err := bundle.Read(home, a.IdentityPaths())
+	if err != nil {
+		return nil, err
+	}
+	return Logins(a, files), nil
+}
+
+// Matches reports whether the login files here are those of a manifest.
+func Matches(a adapter.Adapter, home string, m bundle.Manifest) bool {
+	files, err := bundle.Read(home, a.IdentityPaths())
+	if err != nil {
+		return false
+	}
+	for _, f := range m.Files {
+		if !f.Identity {
 			continue
 		}
-		if filter == nil {
-			return true
+		if content, ok := files[f.Path]; !ok || bundle.Hash(content) != f.SHA256 {
+			return false
 		}
-		if _, ok := filter.FilterFile(rel, content); ok {
+		delete(files, f.Path)
+	}
+	return len(files) == 0
+}
+
+// managed reports whether every login here is as hauth left it.
+func managed(a adapter.Adapter, home string, r Record, here map[string]string) bool {
+	if r.Logins == nil { // by hauth 0.2.0
+		return Matches(a, home, r.Manifest)
+	}
+	for name, hash := range here {
+		if r.Logins[name] != hash {
+			return false
+		}
+	}
+	return true
+}
+
+// CutShort reports whether a login file ends too early, as a full disk or a
+// power cut leaves it. Nobody signed out.
+func CutShort(a adapter.Adapter, home string) bool {
+	files, err := bundle.Read(home, a.IdentityPaths())
+	if err != nil {
+		return false
+	}
+	for _, content := range files {
+		text := bytes.TrimSpace(content)
+		if len(text) == 0 || text[0] == '{' && !json.Valid(text) {
 			return true
 		}
 	}
 	return false
 }
 
-// CutShort reports whether a login file is there and empty, as a full disk or a
-// power cut leaves it. Nobody signed out.
-func CutShort(a adapter.Adapter, home string) bool {
-	rels, err := bundle.ExpandGlobs(home, a.IdentityPaths())
-	if err != nil {
-		return false
-	}
-	return slices.ContainsFunc(rels, func(rel string) bool {
-		info, err := os.Stat(filepath.Join(home, filepath.FromSlash(rel)))
-		return err == nil && info.Size() == 0
-	})
-}
-
 // Resolve determines the Source for a harness. Order:
 //
 //  1. env: an env var the CLI honors is set (hauth did not put it there),
-//  2. file-external: identity files hold a login but do not match what hauth
-//     restored,
-//  3. store: identity files match the restored manifest,
+//  2. file-external: there is a login that hauth did not restore or store,
+//  3. store: all of them are in the record of hauth,
 //  4. none.
 func Resolve(a adapter.Adapter, home, stateDir string) (adapter.Source, string) {
 	for _, spec := range a.EnvAuth() {
@@ -138,18 +194,15 @@ func Resolve(a adapter.Adapter, home, stateDir string) (adapter.Source, string) 
 			return adapter.SourceEnv, "env " + spec.Var
 		}
 	}
-	identity := a.IdentityPaths()
-	local, err := bundle.ExpandGlobs(home, identity)
-	if err != nil || len(local) == 0 {
+	here, err := LocalLogins(a, home)
+	if err != nil {
+		return adapter.SourceFileExternal, "files that cannot be read" // not ours to replace
+	}
+	if len(here) == 0 {
 		return adapter.SourceNone, "no credentials"
 	}
-	if !holdLogin(a, home, local) {
-		return adapter.SourceNone, "no credentials"
-	}
-	if m, ok := LoadRestored(stateDir, a.Name()); ok {
-		if m.IdentityMatchesLocal(home, identity, adapter.ReadIdentity(a)) {
-			return adapter.SourceStore, "files match store bundle"
-		}
+	if r, ok := LoadRestored(stateDir, a.Name()); ok && managed(a, home, r, here) {
+		return adapter.SourceStore, "files match store bundle"
 	}
 	return adapter.SourceFileExternal, "files present, not written by hauth"
 }

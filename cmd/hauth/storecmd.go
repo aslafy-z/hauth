@@ -114,7 +114,7 @@ func newStorePushCmd(f *rootFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "push even when the lease or source rules would skip it")
+	cmd.Flags().BoolVar(&force, "force", false, "store the sign-ins of this host in the place of the stored ones, wherever they come from")
 	return cmd
 }
 

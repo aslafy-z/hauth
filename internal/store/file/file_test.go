@@ -3,8 +3,6 @@ package file
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,16 +12,8 @@ import (
 
 func testBundle(t *testing.T, harness, content string) bundle.Bundle {
 	t.Helper()
-	home := t.TempDir()
-	rel := filepath.Join(".config", harness, "creds.json")
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, rel)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, rel), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pattern := ".config/" + harness + "/creds.json"
-	b, err := bundle.Pack(home, harness, "ws-test", []string{pattern}, []string{pattern}, nil, nil)
+	rel := ".config/" + harness + "/creds.json"
+	b, err := bundle.Build(harness, "ws-test", map[string][]byte{rel: []byte(content)}, []string{rel})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,5 +137,22 @@ func TestListAndDelete(t *testing.T) {
 		if err := s.Delete(ctx, "alice", name); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("deleting %s, which is not there: want ErrNotFound, got %v", name, err)
 		}
+	}
+}
+
+// Another process may hang with the lock: whoever waits gives up in time.
+func TestLockGivesUp(t *testing.T) {
+	s := New(t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := s.withLock(ctx, s.harnessDir("alice", "gh"), func() error {
+		_, _, _, err := New(s.root).Get(ctx, "alice", "gh")
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+	if _, _, _, err := s.Get(context.Background(), "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the lock stays: %v", err)
 	}
 }

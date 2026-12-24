@@ -13,6 +13,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 // run starts the loop of ws and returns what stops it and waits for its end.
@@ -168,14 +169,17 @@ func TestFollowingLeavesOtherLoginsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	// As hauth 0.2.0 did.
-	empty, err := bundle.Pack(t.TempDir(), fa.Name(), "else", fa.Paths(), fa.IdentityPaths(), nil, nil)
+	empty, err := bundle.Build(fa.Name(), "else", nil, fa.IdentityPaths())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Put(ctx, "alice", fa.Name(), empty, rev); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	eventually(t, "the login is stored again", func() bool {
+		b, _, _, err := st.Get(ctx, "alice", fa.Name())
+		return err == nil && len(b.Manifest.Files) == 1
+	})
 	if src, _ := source.Resolve(fa, one.home, one.state); src != adapter.SourceStore || one.readCreds(t, fa) != "v2" {
 		t.Errorf("source %v, login %q", src, one.readCreds(t, fa))
 	}
@@ -243,75 +247,81 @@ func TestSettingsDoNotBringBackAnOldLogin(t *testing.T) {
 		two.write(t, a.token("t"), "v2")
 		two.push(t, a.name, true)
 
+		// The newer login comes here with the same sync.
 		one.write(t, a.settings(), "changed")
-		one.push(t, a.name, false)
-		if err := one.sync.Follow(ctx, a); err != nil {
-			t.Fatal(err)
-		}
+		one.push(t, a.name, true)
 		if got := one.read(a.token("t")); got != "v2" {
 			t.Errorf("%s: one has %q", policy, got)
 		}
-		one.push(t, a.name, true)
 		if err := two.sync.Follow(ctx, a); err != nil || two.read(a.token("t")) != "v2" {
 			t.Errorf("%s: two has %q, %v", policy, two.read(a.token("t")), err)
 		}
 	}
 }
 
-// A sign-out in a terminal, or a file cut short, stays where it happened.
+// A sign-out in a terminal stays where it happened. A file cut short is none.
 func TestNoLoginIsNotStored(t *testing.T) {
 	ctx := context.Background()
 	a := newSettledAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
-	one, two := newWorkspace(t, st, "one", time.Minute), newWorkspace(t, st, "two", time.Minute)
+	one := newWorkspace(t, st, "one", time.Minute)
 	one.write(t, a.token("t"), "v1")
 	one.write(t, a.settings(), "s")
 	if err := one.sync.Adopt(ctx, a.name); err != nil {
 		t.Fatal(err)
 	}
-	if err := two.sync.RestoreAll(ctx); err != nil {
-		t.Fatal(err)
-	}
 	stored := func(what string) {
 		t.Helper()
-		if b, rev, _, err := st.Get(ctx, "alice", a.name); err != nil || rev != "1" || !b.Manifest.HasLogin() {
+		if b, rev, _, err := st.Get(ctx, "alice", a.name); err != nil || rev != "1" || len(b.Manifest.Logins) != 1 {
 			t.Errorf("%s: rev %s, %v", what, rev, err)
 		}
 	}
-	one.write(t, a.token("t"), "")
-	one.push(t, a.name, false)
-	stored("an empty file")
-	if err := one.sync.Adopt(ctx, a.name); err == nil {
-		t.Error("nothing to adopt, and no error")
+	for _, cut := range []string{"", " \n"} {
+		one.write(t, a.token("t"), cut)
+		if err := one.sync.Adopt(ctx, a.name); err == nil {
+			t.Error("nothing to adopt, and no error")
+		}
+		one.push(t, a.name, false)
+		stored("a file cut short")
+		if got := one.read(a.token("t")); got != "v1" {
+			t.Errorf("a file cut short does not come back: %q", got)
+		}
 	}
+}
 
-	if err := os.Remove(filepath.Join(one.home, a.token("t"))); err != nil {
+// A login that goes away while hauth looks on was signed out.
+func TestSignedOutByHand(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	one := newWorkspace(t, st, "one", time.Minute)
+	one.writeCreds(t, fa, "v1")
+	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
 	}
-	one.push(t, a.name, false)
-	stored("no file")
+	remove := func() {
+		t.Helper()
+		if err := os.Remove(one.credPath(fa)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove()
+	one.push(t, fa.Name(), false)
+	if _, rev, _, err := st.Get(ctx, "alice", fa.Name()); err != nil || rev != "1" {
+		t.Errorf("the store follows: rev %s, %v", rev, err)
+	}
 	stop := one.run(t)
-	eventually(t, "one runs", func() bool {
-		_, _, l, _ := st.Get(ctx, "alice", a.name)
-		return l.Holder == "one"
-	})
+	eventually(t, "one runs", func() bool { return holder(t, st, fa) == "one" })
 	stop()
-	if got := one.read(a.token("t")); got != "" {
+	if got := one.readCreds(t, fa); got != "" {
 		t.Errorf("a start brought back %q", got)
 	}
-	if err := one.sync.RestoreAll(ctx); err != nil || one.read(a.token("t")) != "v1" {
+	if err := one.sync.RestoreAll(ctx); err != nil || one.readCreds(t, fa) != "v1" {
 		t.Errorf("asked for, the login does not come back: %v", err)
 	}
-	if err := os.Remove(filepath.Join(one.home, a.token("t"))); err != nil {
-		t.Fatal(err)
-	}
-	stop = one.run(t)
-	eventually(t, "a file lost while hauth was stopped comes back", func() bool { return one.read(a.token("t")) == "v1" })
-	one.write(t, a.token("t"), "")
-	one.push(t, a.name, false)
-	stop()
+	remove()
 	one.run(t)
-	eventually(t, "a file cut short comes back", func() bool { return one.read(a.token("t")) == "v1" })
+	eventually(t, "a file lost while hauth was stopped comes back", func() bool { return one.readCreds(t, fa) == "v1" })
 }
 
 // A token that replaces another does not leave the old one behind.
@@ -362,7 +372,6 @@ func TestDeletedStaysDeleted(t *testing.T) {
 	}
 	two.writeCreds(t, fa, "v2")
 	two.push(t, fa.Name(), false)
-	two.writeCreds(t, fa, "v1")
 
 	one.writeCreds(t, fa, "again")
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
@@ -438,17 +447,23 @@ func TestPause(t *testing.T) {
 		_, rev, _, _ := st.Get(ctx, "alice", fa.Name())
 		return rev
 	}
-	resume, again := one.sync.Pause(fa.Name()), one.sync.Pause(fa.Name())
+	held := make([]*syncer.Held, 2) // a second sign-in takes the place of the first
+	for i := range held {
+		var err error
+		if held[i], err = one.sync.Hold(ctx, fa.Name()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := range 15 { // the first ones may come before the watch
 		one.writeCreds(t, fa, fmt.Sprint("half", i))
 		time.Sleep(20 * time.Millisecond)
 	}
-	resume()
-	resume()
+	held[0].Release()
+	held[0].Release()
 	time.Sleep(100 * time.Millisecond)
 	if got := rev(); got != "1" {
 		t.Errorf("stored during a sign-in: rev %s", got)
 	}
-	again()
+	held[1].Release()
 	eventually(t, "it is stored", func() bool { return rev() == "2" })
 }

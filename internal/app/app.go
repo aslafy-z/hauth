@@ -297,24 +297,27 @@ func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
 	return nil
 }
 
-// freeze prepares a sign-in to host: the CLI may write back at the end the
-// logins to all servers as it reads them now. They are brought up to date, here
-// and in the store, then left alone until resume is called.
-func (a *App) freeze(ctx context.Context, ad adapter.Adapter, host string) (resume func()) {
+// hold prepares a sign-in to host: the CLI may write back at the end the logins
+// to all servers as it reads them now. They are brought up to date, here and in
+// the store, then left alone until the end. It returns nil without a store.
+func (a *App) hold(ctx context.Context, ad adapter.Adapter, host string) *syncer.Held {
 	sy := a.cfg.Syncer
 	if sy == nil {
 		adapter.RenewOthers(ctx, ad, host)
-		return func() {}
+		return nil
 	}
+	// A store that does not answer is no reason not to sign in.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	if err := sy.Follow(ctx, ad); err != nil {
 		a.cfg.Logf("sync %s before a sign-in: %v", ad.Name(), err)
 	}
 	adapter.RenewOthers(ctx, ad, host)
-	resume = sy.Pause(ad.Name())
-	if _, err := sy.PushHarness(ctx, ad.Name(), false); err != nil {
-		a.cfg.Logf("push %s before a sign-in: %v", ad.Name(), err)
+	held, err := sy.Hold(ctx, ad.Name())
+	if err != nil {
+		a.cfg.Logf("sync %s before a sign-in: %v", ad.Name(), err)
 	}
-	return resume
+	return held
 }
 
 // StartLogin implements kiosk.Controller. Starting a new session for a
@@ -332,29 +335,31 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err := a.ownCredentials(ctx, ad); err != nil {
 		return "", err
 	}
-	resume := a.freeze(ctx, ad, m.Site)
+	held := a.hold(ctx, ad, m.Site)
+	release := func() {
+		if held != nil {
+			held.Release()
+		}
+	}
 
-	// Adopt as soon as the detector sees success, not only at process
-	// exit: the user must never have to adopt a login that hauth itself ran.
-	var adoptOnce sync.Once
-	adopt := func() {
-		adoptOnce.Do(func() {
-			if a.cfg.Syncer == nil {
-				return
-			}
-			if err := a.cfg.Syncer.AdoptHost(context.Background(), harness, m.Site); err != nil {
-				a.cfg.Logf("push after login %s: %v", harness, err)
-			}
-			a.invalidate(harness)
-			a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
-		})
+	// As soon as the detector sees success, and again at process exit, since
+	// the CLI may write its files until then.
+	signedIn := func() {
+		if held == nil {
+			return
+		}
+		if err := held.SignedIn(context.Background(), m.Site); err != nil {
+			a.cfg.Logf("push after login %s: %v", harness, err)
+		}
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}
 	id, s, err := a.begin(ctx, harness, m, func() {
 		// Give the CLI a moment to finish writing credential files.
-		time.AfterFunc(2*time.Second, adopt)
+		time.AfterFunc(2*time.Second, signedIn)
 	})
 	if err != nil {
-		resume()
+		release()
 		return "", err
 	}
 
@@ -364,13 +369,12 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		a.cfg.Logf("session %s (%s/%s) finished: %s (exit %d)", id, harness, m.ID, state, code)
 		if state == session.StateSucceeded {
 			// hauth ran this login itself, so recording and pushing the
-			// result is not silent adoption. No-op when the success event
-			// already adopted.
-			adopt()
+			// result is not silent adoption.
+			signedIn()
 			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
-		resume()
+		release()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
@@ -494,6 +498,11 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 			return err
 		}
 	}
+	if a.cfg.Syncer != nil {
+		// Once the files are gone, the stored login must not take their place
+		// before it is deleted too.
+		defer a.cfg.Syncer.Pause(harness)()
+	}
 	if err := ad.Logout(ctx, src); err != nil {
 		return err
 	}
@@ -503,6 +512,12 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		}
 	}
 	source.ClearRestored(a.cfg.StateDir, harness)
+	if src == adapter.SourceFileExternal && a.cfg.Syncer != nil {
+		// The stored login, if any, is not what was asked for.
+		if err := source.MarkSignedOut(a.cfg.StateDir, harness); err != nil {
+			return err
+		}
+	}
 	a.invalidate(harness)
 	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	return nil
@@ -532,7 +547,7 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		return err
 	}
 	if src == adapter.SourceStore && a.cfg.Syncer != nil {
-		if err := a.cfg.Syncer.AdoptHost(ctx, harness, host); err != nil {
+		if err := a.cfg.Syncer.SignedOut(ctx, harness, host); err != nil {
 			return fmt.Errorf("signed out here, but the store still has it: %w", err)
 		}
 	}

@@ -57,7 +57,7 @@ func HostEntries(data []byte, under string) []HostEntry {
 		case inner < 0 || indent == inner:
 			inner = indent
 			if k, v, ok := strings.Cut(text, ":"); ok {
-				out[len(out)-1].Fields[k] = unquote(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "!!null ")))
+				out[len(out)-1].Fields[k] = fieldValue(v)
 			}
 		}
 	}
@@ -79,33 +79,52 @@ func hostOf(line string) string {
 	return name
 }
 
-// MergeHosts returns a file as HostEntries reads it with the servers of stored,
-// except host. Servers that only local has stay.
-func MergeHosts(local, stored []byte, under, host string) []byte {
-	i, j, k, l := 0, len(local), 0, len(stored)
-	if under != "" {
-		i, j = keyLines(local, under)
-		k, l = keyLines(stored, under)
-	}
-	if k < 0 {
-		return local
-	}
-	from := map[string][]byte{}
-	_, theirs := hostBlocks(stored[k:l], under != "")
-	for _, b := range theirs {
-		if b.host != "" && b.host != host {
-			from[b.host] = b.lines
+// HostLogins returns what a file as HostEntries reads it says of the login to
+// each server: its lines, whatever their form. token is the field that has it;
+// signedIn tells a login whose token is not in the file.
+func HostLogins(data []byte, under, token string, signedIn func(HostEntry) bool) map[string]string {
+	out := map[string]string{}
+	for _, e := range HostEntries(data, under) {
+		switch {
+		case e.Fields[token] != "":
+			out[e.Host] = ""
+		case signedIn(e):
+			out[e.Host] = adapter.InKeyring
 		}
 	}
-	var out bytes.Buffer
+	_, blocks := hostBlocks(section(data, under), under != "")
+	for _, b := range blocks {
+		if said, ok := out[b.host]; !ok || said == adapter.InKeyring {
+			continue
+		}
+		var lines []string
+		for line := range strings.Lines(string(b.lines)) {
+			line = strings.TrimSpace(line)
+			if k, v, ok := strings.Cut(line, ":"); ok && line[0] != '#' {
+				lines = append(lines, unquote(k)+":"+fieldValue(v))
+			}
+		}
+		out[b.host] = strings.Join(lines, "\n")
+	}
+	return out
+}
+
+// SetHosts returns a file with the named servers as from has them, and without
+// those that it does not have. What is beside them stays.
+func SetHosts(data, from []byte, under string, names []string) []byte {
+	theirs := map[string][]byte{}
+	_, blocks := hostBlocks(section(from, under), under != "")
+	for _, b := range blocks {
+		theirs[b.host] = b.lines
+	}
+	i, j := keyLines(data, under)
 	var head []byte
 	var ours []hostBlock
 	if i < 0 {
-		out.Write(endLine(local))
-		j = len(local)
+		data = endLine(data)
+		i, j = len(data), len(data)
 	} else {
-		out.Write(local[:i])
-		head, ours = hostBlocks(endLine(local[i:j]), under != "")
+		head, ours = hostBlocks(endLine(data[i:j]), under != "")
 	}
 	pad := ""
 	if under != "" {
@@ -114,7 +133,7 @@ func MergeHosts(local, stored []byte, under, host string) []byte {
 			head = []byte(under + ":\n")
 		}
 	}
-	out.Write(head)
+	out := bytes.NewBuffer(slices.Concat(data[:i], head))
 	write := func(lines []byte) {
 		for line := range bytes.Lines(endLine(lines)) {
 			if len(bytes.TrimSpace(line)) > 0 {
@@ -123,23 +142,25 @@ func MergeHosts(local, stored []byte, under, host string) []byte {
 			out.Write(line)
 		}
 	}
+	done := map[string]bool{}
 	for _, b := range ours {
-		if lines, ok := from[b.host]; ok {
-			write(lines)
-			delete(from, b.host)
-			continue
-		}
-		if string(bytes.TrimSpace(b.lines)) != "{}" { // what is left once signed out
+		lines, there := theirs[b.host]
+		switch {
+		case b.host != "" && slices.Contains(names, b.host):
+			if there && !done[b.host] {
+				write(lines)
+			}
+			done[b.host] = true
+		case string(bytes.TrimSpace(b.lines)) != "{}": // what is left once signed out
 			write(b.lines)
 		}
 	}
-	for _, b := range theirs {
-		if lines, ok := from[b.host]; ok {
+	for _, name := range names {
+		if lines, there := theirs[name]; there && !done[name] {
 			write(lines)
-			delete(from, b.host)
 		}
 	}
-	out.Write(local[j:])
+	out.Write(data[j:])
 	return out.Bytes()
 }
 
@@ -179,35 +200,43 @@ func endLine(data []byte) []byte {
 	return data
 }
 
-// ReplaceKey gives a key at the top of a YAML file the value it has in another.
-func ReplaceKey(in, from []byte, key string) []byte {
-	i, j := keyLines(in, key)
-	k, l := keyLines(from, key)
-	if k < 0 {
-		return in
-	}
+// section is the part of a file that has the servers.
+func section(data []byte, under string) []byte {
+	i, j := keyLines(data, under)
 	if i < 0 {
-		in = endLine(in)
-		i, j = len(in), len(in)
+		return nil
 	}
-	return slices.Concat(in[:i], from[k:l], in[j:])
+	return data[i:j]
 }
 
-// keyLines is where the lines of a top key start and end, or -1.
+// keyLines is where the lines of a top key start and end, or -1. Without a key,
+// it is the whole file. Comments and empty lines before the next key are its.
 func keyLines(data []byte, key string) (start, end int) {
+	if key == "" {
+		return 0, len(data)
+	}
 	start = -1
 	at := 0
 	for line := range bytes.Lines(data) {
-		top := len(bytes.TrimSpace(line)) > 0 && line[0] != ' '
-		if start >= 0 && top {
-			return start, at
+		text := bytes.TrimSpace(line)
+		plain := len(text) > 0 && text[0] != '#'
+		if start >= 0 && plain && line[0] != ' ' {
+			return start, end
 		}
-		if start < 0 && top && bytes.HasPrefix(line, []byte(key+":")) {
+		if start < 0 && bytes.HasPrefix(line, []byte(key+":")) {
 			start = at
 		}
 		at += len(line)
+		if plain {
+			end = at
+		}
 	}
-	return start, at
+	return start, end
+}
+
+// fieldValue is a plain value, whatever way it is written.
+func fieldValue(v string) string {
+	return unquote(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "!!null ")))
 }
 
 func unquote(s string) string {

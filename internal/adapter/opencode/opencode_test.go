@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,5 +147,30 @@ func TestSignedOutFile(t *testing.T) {
 		if st, err := New(cfg).Probe(context.Background(), true); err != nil || st.Source != want {
 			t.Errorf("%q: %v, %v", content, st.Source, err)
 		}
+	}
+}
+
+// Each provider is a login of its own.
+func TestProviders(t *testing.T) {
+	r := New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}).(adapter.LoginReader)
+	const local = `{"anthropic":{"type":"oauth","refresh":"a1"},"openai":{"type":"api","key":"o1"},"empty":{}}`
+	const other = `{ "openai": {"key":"o2","type":"api"}, "groq": {"type":"api","key":"g"} }`
+	here, there := r.Logins(authRel, []byte(local)), r.Logins(authRel, []byte(other))
+	if len(here) != 2 || len(there) != 2 {
+		t.Fatalf("%q, %q", here, there)
+	}
+	if got := r.Logins(authRel, []byte(`{"openai":{"type":"api","key":"o2"}}`)); got["openai"] != there["openai"] {
+		t.Error("the order of the keys makes another login")
+	}
+	got := r.Logins(authRel, r.SetLogins(authRel, []byte(local), []byte(other), []string{"openai", "groq", "anthropic"}))
+	if !maps.Equal(got, there) {
+		t.Errorf("all: %q", got)
+	}
+	got = r.Logins(authRel, r.SetLogins(authRel, []byte(local), []byte(other), []string{"openai"}))
+	if got["openai"] != there["openai"] || got["anthropic"] != here["anthropic"] || len(got) != 2 {
+		t.Errorf("one: %q", got)
+	}
+	if got := r.SetLogins(authRel, []byte("{"), []byte(other), []string{"groq"}); r.Logins(authRel, got)["groq"] == "" {
+		t.Errorf("into a cut file: %s", got)
 	}
 }

@@ -104,13 +104,12 @@ func (g *ghAdapter) logins() []common.HostEntry {
 	return Logins(data)
 }
 
-// FilterFile keeps a file without a login out of the store.
-func (g *ghAdapter) FilterFile(_ string, content []byte) ([]byte, bool) {
-	return content, len(Logins(content)) > 0
+func (g *ghAdapter) Logins(_ string, content []byte) map[string]string {
+	return common.HostLogins(content, "", "oauth_token", func(e common.HostEntry) bool { return e.Fields["user"] != "" })
 }
 
-func (g *ghAdapter) MergeHosts(_ string, local, stored []byte, host string) []byte {
-	return common.MergeHosts(local, stored, "", host)
+func (g *ghAdapter) SetLogins(_ string, content, from []byte, names []string) []byte {
+	return common.SetHosts(content, from, "", names)
 }
 
 func (g *ghAdapter) Hosts() []string { return common.HostNames(g.logins()) }

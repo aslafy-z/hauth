@@ -220,20 +220,23 @@ type FileMerger interface {
 	MergeFile(rel string, local, stored []byte) []byte
 }
 
-// IdentityReader is optionally implemented by adapters whose identity files
-// also hold things the CLI changes by itself. It reduces a file to what tells
-// who is signed in.
-type IdentityReader interface {
-	Identity(rel string, content []byte) []byte
+// LoginReader is optionally implemented by adapters whose identity files hold
+// several logins, or a login beside other things. Without it, the identity files
+// together are one login.
+type LoginReader interface {
+	// Logins returns what a file says of each login, by server or provider, or
+	// under "" when the CLI has only one. There is none when nobody is signed
+	// in, whatever the CLI leaves in the file.
+	Logins(rel string, content []byte) map[string]string
+
+	// SetLogins returns content with the named logins as from has them, and
+	// without those that it does not have.
+	SetLogins(rel string, content, from []byte, names []string) []byte
 }
 
-// ReadIdentity returns the IdentityReader of a, or nil.
-func ReadIdentity(a Adapter) func(rel string, content []byte) []byte {
-	if r, ok := a.(IdentityReader); ok {
-		return r.Identity
-	}
-	return nil
-}
+// InKeyring is what LoginReader says of a login whose token is in the keyring of
+// this machine: it cannot be stored, nor replaced by a stored one.
+const InKeyring = "in the keyring"
 
 // Env returns the ordered env var names from EnvAuth.
 func EnvVars(a Adapter) []string {

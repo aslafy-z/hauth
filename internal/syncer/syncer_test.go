@@ -1,12 +1,12 @@
 package syncer_test
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -304,10 +304,12 @@ func TestWatchPushesOnChange(t *testing.T) {
 // notedAdapter keeps notes in the file that says who is signed in, after "#".
 type notedAdapter struct{ *fakeAdapter }
 
-func (notedAdapter) Identity(_ string, content []byte) []byte {
-	login, _, _ := bytes.Cut(content, []byte("#"))
-	return login
+func (notedAdapter) Logins(_ string, content []byte) map[string]string {
+	login, _, _ := strings.Cut(string(content), "#")
+	return map[string]string{"": login}
 }
+
+func (notedAdapter) SetLogins(_ string, _, from []byte, _ []string) []byte { return from }
 
 func TestNotesAreNotAnotherLogin(t *testing.T) {
 	ctx := context.Background()
