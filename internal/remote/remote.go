@@ -86,7 +86,7 @@ var (
 	ErrUnavailable = errors.New("remote control needs a systemd user session on this host")
 	// ErrNoSystemd means hauth runs the agents itself.
 	ErrNoSystemd    = errors.New("there is no systemd here: `hauth agent` runs the agents itself")
-	errNeedsSystemd = errors.New("agents that see only their project need a server with systemd")
+	errNeedsSystemd = errors.New("containers and clusters need a server with systemd")
 	errNotServed    = errors.New("there is no systemd here, and no `hauth agent` running that would keep agents up: start it first")
 )
 
@@ -101,6 +101,9 @@ type Config struct {
 	Stream func(ctx context.Context, out io.Writer, stdin, name string, args ...string) error
 	// Install puts a vendor's CLI on this host; replaced in tests.
 	Install func(ctx context.Context, harness string, logf func(string, ...any)) error
+	// PageLocked reports why any program of this machine could open the page,
+	// or nil. Without it, no agent runs in a fence.
+	PageLocked func() error
 }
 
 // Manager creates, lists, and removes remotes.
@@ -186,9 +189,9 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		s := specs[id]
 		p := states[id]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
-			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.sandboxed() && !signedIn || p.Text == statusNeedsLogin,
+			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.apart() && !signedIn || p.Text == statusNeedsLogin,
 			State: stateOf(p.Active, p.Sub), Since: p.Since}
-		if s.sandboxed() && signedIn {
+		if s.apart() && signedIn {
 			r.LoginEndsAt = loginEndsAt
 		}
 		if info, err := os.Stat(filepath.Join(m.unitDir(), unitName(id))); err == nil {
@@ -314,15 +317,15 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 		if s.Harness != "claude" {
 			return s, fmt.Errorf("%s cannot run in a cluster yet", s.Harness)
 		}
-	case PlaceContainer, PlaceMicroVM:
+	case PlaceContainer, PlaceMicroVM, PlaceFence:
 		if s.Harness != "claude" {
 			return s, fmt.Errorf("%s cannot run in a sandbox yet", s.Harness)
 		}
-		if strings.ContainsAny(s.Dir, ":,") {
+		if s.sandboxed() && strings.ContainsAny(s.Dir, ":,") {
 			return s, errors.New("a sandbox cannot use a folder with a colon or a comma in its path")
 		}
 	default:
-		return s, fmt.Errorf("unknown place %q (host, container, microvm or kubernetes)", s.Place)
+		return s, fmt.Errorf("unknown place %q (host, container, microvm, fence or kubernetes)", s.Place)
 	}
 	switch s.Access {
 	case "":
@@ -477,7 +480,7 @@ func (m *Manager) checkNesting(s Spec) error {
 		return err
 	}
 	for id, o := range specs {
-		if id == s.ID() || !o.perProject() || o.Place == PlaceKubernetes || (!s.sandboxed() && !o.sandboxed()) {
+		if id == s.ID() || !o.perProject() || o.Place == PlaceKubernetes || (!s.apart() && !o.apart()) {
 			continue
 		}
 		if strings.HasPrefix(s.Dir+"/", o.Dir+"/") || strings.HasPrefix(o.Dir+"/", s.Dir+"/") {
@@ -499,7 +502,14 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 	if err := m.Available(ctx); err != nil {
 		return "", err
 	}
-	if s.Place != PlaceHost && m.Systemd(ctx) != nil {
+	if err := m.checkCodex(s); err != nil {
+		return "", err
+	}
+	if s.Place == PlaceFence {
+		if err := m.Fence(); err != nil {
+			return "", err
+		}
+	} else if s.Place != PlaceHost && m.Systemd(ctx) != nil {
 		return "", errNeedsSystemd
 	}
 	if s.Place == PlaceMicroVM {
@@ -593,7 +603,7 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 		if err := m.deploy(ctx, s, !stopped, out); err != nil {
 			return "", err
 		}
-	case s.Harness == "claude":
+	case s.Harness == "claude" && s.Place != PlaceFence: // that one is prepared from the inside
 		if err := claude.PrepareRemote(m.cfg.Home, s.Dir, nil); err != nil {
 			return "", fmt.Errorf("trust %s: %w", s.Dir, err)
 		}
@@ -903,9 +913,13 @@ func (m *Manager) Connect(id string) (adapter.Method, error) {
 	if s.Place == PlaceKubernetes {
 		return s.kubeMethod("remote", "Connect a phone", 15*time.Minute, s.serveArgs()...), nil
 	}
-	if s.sandboxed() {
-		return adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute,
-			Argv: m.runArgs(s, s.serveArgs()...)}, nil
+	if s.apart() {
+		am := adapter.Method{ID: "remote", Title: "Connect a phone", Timeout: 15 * time.Minute}
+		if s.Place == PlaceFence {
+			return m.fenceMethod(am, id, s.serveArgs()...), nil
+		}
+		am.Argv = m.runArgs(s, s.serveArgs()...)
+		return am, nil
 	}
 	bin, err := m.lookPath(s.Harness)
 	if err != nil {
@@ -944,7 +958,7 @@ func (m *Manager) Allow(id string) (adapter.Method, error) {
 	}
 	am, err := m.Connect(id)
 	am.Timeout = 2 * time.Minute
-	am.Grace = 10 * time.Second
+	am.Grace = max(am.Grace, 10*time.Second)
 	am.Detect = func() adapter.Detector {
 		return adapter.NewLineDetector(
 			adapter.Rule{Pattern: regexp.MustCompile(`Enable Remote Control\? \(y/n\)`), Kind: adapter.EventPrompt, Once: true, Respond: "y\r"},

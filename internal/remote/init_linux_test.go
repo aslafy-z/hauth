@@ -7,12 +7,35 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The helper process stands in for hauth as a container's first process.
 func TestMain(m *testing.M) {
 	if script := os.Getenv("HAUTH_TEST_INIT"); script != "" {
 		if err := runAsInit("/bin/sh", []string{"sh", "-c", script}, true); err != nil {
+			os.Stdout.WriteString(err.Error())
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if os.Getenv("HAUTH_TEST_TRACEABLE") != "" { // by any process, as where Yama is off
+		_ = unix.Prctl(unix.PR_SET_PTRACER, unix.PR_SET_PTRACER_ANY, 0, 0, 0)
+		os.Stdout.WriteString("ready")
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	if home := os.Getenv("HAUTH_TEST_FENCE"); home != "" { // hauth remote fenced <id> -- <command>...
+		systemdDir, daemonSockets = "/absent", nil
+		m := New(Config{Home: home, Self: os.Args[0], PageLocked: func() error { return nil }})
+		var err error
+		if os.Args[3] == "--inside" {
+			err = m.EnterFence(os.Args[5], os.Args[4], os.Args[7:])
+		} else {
+			err = m.HoldFence(os.Args[3], os.Args[5:])
+		}
+		if err != nil {
 			os.Stdout.WriteString(err.Error())
 			os.Exit(1)
 		}

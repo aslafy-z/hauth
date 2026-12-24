@@ -18,16 +18,28 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/mcp"
 	"github.com/aslafy-z/hauth/internal/remote"
 )
 
 func newRemoteManager(home string) (*remote.Manager, error) {
+	return remoteManager(home, func() error {
+		_, err := kiosk.ReadKey(kiosk.KeyFile(home))
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("agents could open the page, which has no access key: `hauth link` gives it one")
+		}
+		return err
+	})
+}
+
+// remoteManager takes what says whether agents are kept out of the page.
+func remoteManager(home string, pageLocked func() error) (*remote.Manager, error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, fmt.Errorf("locate hauth binary: %w", err)
 	}
-	return remote.New(remote.Config{Home: home, Self: self}), nil
+	return remote.New(remote.Config{Home: home, Self: self, PageLocked: pageLocked}), nil
 }
 
 func newRemoteCmd(f *rootFlags) *cobra.Command {
@@ -167,7 +179,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	}
 	add.Flags().StringVar(&spec.Name, "name", "", "name shown on the phone (default: the folder's name)")
 	add.Flags().StringVar(&spec.URL, "url", "", "opencode only: address the phone uses to reach it")
-	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder), microvm (same, with its own kernel) or kubernetes")
+	add.Flags().StringVar(&spec.Place, "in", remote.PlaceHost, "where it runs: host, container (rootless Podman, sees only the folder), microvm (same, with its own kernel), fence (sees only the folder, without Podman or systemd) or kubernetes")
 	add.Flags().StringVar(&spec.Access, "access", remote.AccessAsk, "what it may do: ask (it asks you first) or full (it never asks)")
 	add.Flags().StringVar(&spec.Repo, "repo", "", "repository to clone when the folder is empty")
 	add.Flags().StringVar(&spec.Image, "image", "", "container image to use instead of hauth's own")
@@ -243,6 +255,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		newServeCmd(f),
 		newLoginInsideCmd(f),
 		newQuietlyCmd(),
+		newFencedCmd(manager),
 		newAskCmd(),
 		newWatchCmd(manager),
 		newEnsureCmd(manager),
@@ -270,6 +283,9 @@ func runMethod(ctx context.Context, am adapter.Method, err error) error {
 	c.Env = os.Environ()
 	for k, v := range am.Env {
 		c.Env = append(c.Env, k+"="+v)
+	}
+	if am.Untrusted {
+		return runApart(c)
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
@@ -317,6 +333,32 @@ func newQuietlyCmd() *cobra.Command {
 		Args:   cobra.MinimumNArgs(1),
 		RunE:   func(_ *cobra.Command, args []string) error { return remote.ServeQuietly(args) },
 	}
+}
+
+func newFencedCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	tmp := ""
+	cmd := &cobra.Command{
+		Use:    "fenced <id> -- <command>...",
+		Short:  "Run a command kept to the folder of an agent (used by hauth agent)",
+		Hidden: true,
+		Args:   cobra.MinimumNArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			if tmp != "" {
+				return m.EnterFence(args[0], tmp, args[1:])
+			}
+			err = m.HoldFence(args[0], args[1:])
+			if code, ended := err.(remote.ExitCode); ended {
+				os.Exit(int(code)) // the command has said why
+			}
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&tmp, "inside", "", "become the command, with this folder for its temporary files")
+	return cmd
 }
 
 func newAskCmd() *cobra.Command {

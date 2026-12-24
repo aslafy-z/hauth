@@ -48,6 +48,14 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			remotes, err := newRemoteManager(e.home)
+			switch {
+			case noUI:
+				remotes, err = remoteManager(e.home, func() error { return nil }) // no page, nothing to open
+			case owner != "":
+				remotes, err = remoteManager(e.home, func() error {
+					return errors.New("agents could open the page, which asks for its owner and not for an access key")
+				})
+			}
 			if err != nil {
 				return err
 			}

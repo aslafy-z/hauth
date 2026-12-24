@@ -39,7 +39,7 @@ func (r Remote) Sandboxed() bool { return r.Place != PlaceHost }
 
 // SharesLogin reports whether the remote uses the login common to this
 // host's sandboxes. One in a cluster has its own.
-func (r Remote) SharesLogin() bool { return r.Place == PlaceContainer || r.Place == PlaceMicroVM }
+func (r Remote) SharesLogin() bool { return Spec{Place: r.Place}.apart() }
 
 // What an agent may do without asking.
 const (
@@ -224,7 +224,7 @@ func (m *Manager) containerArgs(s Spec) []string {
 	}
 	if bundle := hostCAs(); bundle != "" {
 		args = append(args, "--volume", bundle+":"+sandboxCAs+":ro")
-		for _, name := range []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"} {
+		for _, name := range caNames {
 			args = append(args, "--env", name+"="+sandboxCAs)
 		}
 	}
@@ -243,6 +243,9 @@ func (m *Manager) containerArgs(s Spec) []string {
 	}
 	return args
 }
+
+// caNames are the variables that tell programs which authorities to trust.
+var caNames = []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"}
 
 // sandboxCAs is where a sandbox finds the authorities of the host. The image's
 // own list stays in place: its packages must be able to replace it.
@@ -558,7 +561,7 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 	return m.lookPath(name)
 }
 
-// Serve is what a container runs: clone the repository if there is none yet,
+// Serve is what a container or a fence runs: clone the repository if there is none yet,
 // trust the folder, and run the vendor's server until it ends.
 func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, logf func(string, ...any)) error {
 	if keep {
@@ -658,9 +661,12 @@ func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
 	if am.Site != "" {
 		am.Argv = append(am.Argv, "--host", am.Site)
 	}
-	if s.Place == PlaceKubernetes {
+	switch s.Place {
+	case PlaceKubernetes:
 		am.Argv = s.kubeTool(am.Argv...)
-	} else {
+	case PlaceFence:
+		am = m.fenceMethod(am, id, am.Argv...)
+	default:
 		am.Argv = m.runArgs(s, am.Argv...)
 	}
 	am.Env = nil
@@ -691,6 +697,13 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 	if s.Place == PlaceKubernetes {
 		return s.kubeMethod("shell", "Terminal", 2*time.Hour,
 			"bash", "-c", `cd "$0" 2>/dev/null; exec bash`, s.Dir), nil
+	}
+	if s.Place == PlaceFence {
+		shell := "bash"
+		if _, err := exec.LookPath(shell); err != nil {
+			shell = "sh"
+		}
+		return m.fenceMethod(adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour}, id, shell), nil
 	}
 	if !s.sandboxed() {
 		return adapter.Method{}, fmt.Errorf("%s does not run in a sandbox", id)

@@ -44,7 +44,8 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	}
 	v.Shared = a.cfg.Remotes.SharedLogins()
 	v.Alerts = a.alerts.Address() != ""
-	v.OnePlace = a.cfg.Remotes.RunsAgents()
+	v.Fence = a.cfg.Remotes.RunsAgents() && a.cfg.Remotes.Fence() == nil
+	v.OnePlace = a.cfg.Remotes.RunsAgents() && !v.Fence
 	if err := a.cfg.Remotes.Podman(); err != nil {
 		v.NoContainer = err.Error()
 	}
@@ -118,7 +119,8 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
-	if s.Place == remote.PlaceKubernetes || (s.Place == remote.PlaceHost && s.Repo == "" && !a.cfg.Remotes.NeedsInstall(s)) {
+	beside := s.Place == remote.PlaceHost || s.Place == remote.PlaceFence
+	if s.Place == remote.PlaceKubernetes || (beside && s.Repo == "" && !a.cfg.Remotes.NeedsInstall(s)) {
 		defer a.remotesChanged()
 		ctx, cancel := detached(ctx)
 		defer cancel()
@@ -126,10 +128,12 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 		return id, "", err
 	}
 	usable := a.cfg.Remotes.Podman
-	if s.Place == remote.PlaceMicroVM {
+	switch s.Place {
+	case remote.PlaceMicroVM:
 		usable = a.cfg.Remotes.MicroVM
-	}
-	if s.Place == remote.PlaceHost {
+	case remote.PlaceFence:
+		usable = a.cfg.Remotes.Fence
+	case remote.PlaceHost:
 		usable = func() error { return nil }
 	}
 	if err := usable(); err != nil {

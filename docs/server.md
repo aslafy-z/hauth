@@ -51,7 +51,7 @@ docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
 - opencode listens on `127.0.0.1:4096` inside the container. To reach it, run the container with `--network host` in place of `-p`, then give that port an address.
-- What an agent installs with `apt` lasts until the container is made again. To keep it, build your own image from this one.
+- An agent that sees the whole server can install packages with `sudo apt`, which last until the container is made again. To keep them, or to give them to agents that see only their project, build your own image from this one.
 
 ### Without systemd
 
@@ -64,7 +64,8 @@ HAUTH_STORE=none hauth agent
 - Agents start with it, come back when they end, and stop with it. What you stopped stays stopped.
 - Closing its terminal stops it and its agents. To leave it running, have the machine start it, or use `nohup hauth agent &`.
 - The records are in `~/.config/systemd/user`, as on a server: keep the home directory on a volume.
-- Agents see all that hauth's user can. Those that see only their project need Podman and systemd, so here the container is the wall: put in it only what its agents may reach.
+- An agent sees all that hauth's user can, or only its project. The second takes Linux 6.12 or later (`uname -r`, that of the machine for a container): the kernel itself keeps the agent to its folder. `hauth doctor` says whether it works, and why not.
+- Where it does not, the container is the only wall: put in it only what its agents may reach.
 - `hauth remote` works from any shell of the same user, `docker exec` included.
 - When hauth is the first process of a container, it also does what an init has to. Agents get 25 seconds to close their sessions: `docker stop --time 30` leaves them that.
 
@@ -119,6 +120,7 @@ The first start in a sandbox builds its image, which takes a few minutes. Then s
 |---|---|---|---|
 | `host` | The whole server, or no choice where it is the only place | everything your user can | nothing |
 | `container` | Only its project | its project folder and the internet | rootless Podman |
+| `fence` (experimental) | Only its project | the same, and what listens on the machine; no `sudo` | hauth [in a container](#in-one-container) or without systemd, Linux 6.12, and the page's access key |
 | `microvm` (experimental) | Only its project, better protected (shown once available) | the same, behind its own kernel | Podman, `krun` (packaged by Fedora and Arch) and `/dev/kvm`, which many cloud servers do not have |
 | `kubernetes` (experimental) | Only its project, in a Kubernetes cluster | its own clone in a pod of your cluster, without credentials for the cluster's API | `kubectl` on this host |
 

@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
 const (
@@ -39,6 +43,7 @@ type supervisor struct {
 	ended bool
 	links func(id string) string // the link that makes an agent start with hauth
 	unit  func(id string) string
+	key   string // what requests from a shell have to show
 }
 
 // job is what an agent's record asks to run.
@@ -393,6 +398,7 @@ func (m *Manager) supervise(ctx context.Context, logf func(string, ...any), star
 		return err
 	}
 	logf("agents: no systemd here, hauth runs them itself")
+	_ = os.RemoveAll(m.fenceTmps())
 	for id := range specs {
 		killMarked(s.mark(id)) // a hauth that was killed leaves its agents behind
 		if !s.off(ctx, id) {
@@ -415,6 +421,12 @@ func (m *Manager) job(id string) (job, error) {
 	s, err := m.known(id)
 	if err != nil {
 		return job{}, err
+	}
+	if s.Place == PlaceFence {
+		if err := m.Fence(); err != nil {
+			return job{}, err
+		}
+		return job{argv: m.fenced(id, s.serveArgs()...), dir: s.Dir, env: os.Environ(), retry: claudeRetry}, nil
 	}
 	if s.Place != PlaceHost && s.Place != "" {
 		return job{}, errNeedsSystemd
@@ -452,13 +464,17 @@ func (m *Manager) job(id string) (job, error) {
 }
 
 // The hauth commands of a shell reach the hauth that runs the agents through
-// a socket that only their user can open.
+// a socket that only their user can open. Agents in a fence are that user too:
+// each request carries a key from a file that they cannot read.
+
+const keyBeside = ".key" // added to the socket's path
 
 func (m *Manager) socketPath() string {
 	return filepath.Join(m.cfg.Home, ".local", "share", "hauth", "agents.sock")
 }
 
 type request struct {
+	Key   string    `json:"key"`
 	Verb  verb      `json:"verb,omitempty"`
 	IDs   []string  `json:"ids,omitempty"`
 	Lines int       `json:"lines,omitempty"`
@@ -482,6 +498,11 @@ func serve(ctx context.Context, path string, s *supervisor) error {
 		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	s.key = rand.Text()
+	if err := common.WriteFile(path+keyBeside, []byte(s.key), 0o600); err != nil {
 		_ = ln.Close()
 		return err
 	}
@@ -513,6 +534,8 @@ func (s *supervisor) answer(ctx context.Context, conn net.Conn) {
 	}
 	var res reply
 	switch {
+	case s.key == "" || !hmac.Equal([]byte(req.Key), []byte(s.key)):
+		res.Error = "only a shell of hauth's own user can ask this"
 	case req.Verb != "" && len(req.IDs) == 1:
 		if err := s.do(ctx, req.Verb, req.IDs[0]); err != nil {
 			res.Error = err.Error()
@@ -532,6 +555,11 @@ type client struct{ path string }
 func (c client) ask(ctx context.Context, req request) (reply, error) {
 	ctx, cancel := context.WithTimeout(ctx, stopGrace+10*time.Second)
 	defer cancel()
+	key, err := os.ReadFile(c.path + keyBeside)
+	if err != nil {
+		return reply{}, errNotServed
+	}
+	req.Key = string(key)
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", c.path)
 	if err != nil {
