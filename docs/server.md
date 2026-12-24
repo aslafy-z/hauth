@@ -74,7 +74,7 @@ HAUTH_STORE=none hauth agent
 It only listens on `127.0.0.1:43117`, and has no password there: every account and program of the server can open it and run commands as `agent`. Use a server where you are the only one.
 
 - **SSH**: `ssh -L 43117:127.0.0.1:43117 you@server` with any login of the server, then <http://localhost:43117>.
-- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-kiosk)).
+- **Tailscale**: `tailscale serve --bg 43117` on the server, then `https://<server>.<tailnet>.ts.net`. Only the login given as `--owner` gets in; without an owner, hauth refuses these requests (`sudo -iu agent hauth setup --owner you@example.com` sets it later). Give the server a [tag](https://tailscale.com/kb/1068/tags), or its agents could open the hauth page of your other servers as you ([why](threat-model.md#who-can-reach-the-page)).
 - **Your home network**: `sudo -iu agent hauth setup --listen 0.0.0.0:43117`, or `HAUTH_LISTEN=0.0.0.0:43117 hauth agent` [without systemd](#without-systemd). The page then asks for an access key.
 - **A domain of yours, over https**: `sudo -iu agent hauth link --new --at https://hauth.example.com` makes a key and prints the link, then point your reverse proxy at `127.0.0.1:43117`. If hauth was set up with an owner, first run `sudo -iu agent hauth setup --owner none`. With Caddy, `reverse_proxy 127.0.0.1:43117` is all it takes. Any other has to pass the `Host` header and WebSockets on. With nginx:
 
@@ -198,8 +198,6 @@ systemctl --user disable --now hauth
 rm ~/.config/systemd/user/hauth.service
 rm -rf ~/.local/share/hauth ~/.local/state/hauth
 ```
-
-For [one container](#in-one-container), `docker rm -f hauth` and `docker volume rm hauth` are enough. The volume holds your projects too.
 
 `~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
 

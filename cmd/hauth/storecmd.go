@@ -152,7 +152,7 @@ func newStoreDeleteCmd(f *rootFlags) *cobra.Command {
 			}
 			if err := e.syncer.DeleteHarness(cmd.Context(), args[0]); err != nil {
 				if errors.Is(err, store.ErrNotFound) {
-					return fmt.Errorf("nothing stored for %s", args[0])
+					return fmt.Errorf("nothing is stored for %q: `hauth store list` shows what is", args[0])
 				}
 				return err
 			}

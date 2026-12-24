@@ -240,10 +240,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		}),
 		remove,
 		byID("logs", "Print the last output of an agent", func(ctx context.Context, m *remote.Manager, id string) error {
-			for _, line := range m.Log(ctx, id, 100) {
+			lines, err := m.Logs(ctx, id, 100)
+			for _, line := range lines {
 				fmt.Println(line)
 			}
-			return nil
+			return err
 		}),
 		byID("connect", "Pair a phone, or answer Claude's one-time confirmation", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Connect(id)

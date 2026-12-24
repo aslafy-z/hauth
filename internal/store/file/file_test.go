@@ -143,4 +143,9 @@ func TestListAndDelete(t *testing.T) {
 	if entries, _ := s.List(ctx, "alice"); len(entries) != 1 {
 		t.Fatalf("list after delete: want 1 entry, got %v", entries)
 	}
+	for _, name := range []string{"gh", "never-stored"} {
+		if err := s.Delete(ctx, "alice", name); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("deleting %s, which is not there: want ErrNotFound, got %v", name, err)
+		}
+	}
 }

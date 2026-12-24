@@ -1,6 +1,6 @@
 ---
 display_name: Coder hauth Workspace Template
-description: Provision Kubernetes pods with persistent home volumes, hauth-brokered harness authentication, and AI agent harness CLIs
+description: Provision Kubernetes pods with persistent home volumes, sign-ins brokered by hauth, and the CLIs of AI agents
 icon: /icon/k8s.svg
 verified: false
 tags: [kubernetes, hauth, ai, agents]
@@ -8,7 +8,7 @@ tags: [kubernetes, hauth, ai, agents]
 
 # Coder hauth Workspace Template
 
-This template provisions a Kubernetes pod as a Coder workspace with a persistent home volume and [hauth](https://github.com/aslafy-z/hauth) as the authentication companion for AI agent harness CLIs: browser-free login brokering plus credential persistence across workspace restarts. It is the HAPI-free sibling of [deploy/coder-template-hapi-hauth](../coder-template-hapi-hauth/).
+This template provisions a Kubernetes pod as a Coder workspace with a persistent home volume and [hauth](https://github.com/aslafy-z/hauth) as the authentication companion for the CLIs of AI agents: browser-free login brokering plus credential persistence across workspace restarts. It is the HAPI-free sibling of [deploy/coder-template-hapi-hauth](../coder-template-hapi-hauth/).
 
 ## Importing the template
 
@@ -29,15 +29,15 @@ No purpose-built workspace image is required: the default is `codercom/enterpris
 
 ## Architecture
 
-Workspace creation creates a persistent volume claim for `/home/coder` and a Kubernetes Deployment for the running workspace pod. The persistent volume keeps the user's home directory, the hauth binary, installed harness CLIs, restored credentials, and the credential store across workspace restarts.
+Workspace creation creates a persistent volume claim for `/home/coder` and a Kubernetes Deployment for the running workspace pod. The persistent volume keeps the user's home directory, the hauth binary, installed CLIs, restored credentials, and the credential store across workspace restarts.
 
-At startup the template's `coder_script` installs hauth if needed, installs the selected harness CLIs natively with `hauth install` (`gh` always, plus the **Agent harness** selection), and starts `hauth agent` on `127.0.0.1:43117`. The agent restores stored credentials, watches for changes, pushes them back to the store, and serves the kiosk.
+At startup the template's `coder_script` installs hauth if needed, installs the selected CLIs natively with `hauth install` (`gh` always, plus the **Agent harness** selection), and starts `hauth agent` on `127.0.0.1:43117`. The agent restores stored credentials, watches for changes, pushes them back to the store, and serves the page.
 
 ## The Agent Auth app
 
-The **Agent Auth** app is the hauth kiosk: a mobile-friendly loopback UI showing the authentication state of `gh`, `glab`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default. The kiosk enforces a same-origin policy on browser requests, so the proxied Coder app and SSH tunnels both work without hostname configuration.
+The **Agent Auth** app is hauth's page: a mobile-friendly loopback UI showing the authentication state of `gh`, `glab`, `claude`, `codex`, `opencode`, and `agy`, with one button per browser-free login method. URLs and one-time codes are tap-to-copy; paste-code flows have an input field; a terminal panel is available but hidden by default. The page enforces a same-origin policy on browser requests, so the proxied Coder app and SSH tunnels both work without hostname configuration.
 
-The kiosk has no authentication of its own. The Coder app is `share = "owner"`; that owner-only sharing is the access control.
+The page has no authentication of its own. The Coder app is `share = "owner"`; that owner-only sharing is the access control.
 
 ## Credential store
 
@@ -49,7 +49,7 @@ hauth keeps credential bundles under `/home/coder/.local/share/hauth/store` on t
 |---|---|---|
 | Workspace image | `codercom/enterprise-base:ubuntu` | any image with curl and a shell |
 | CPU / Memory / Home disk size | 2 cores / 2 GB / 10 GB | pod limits and PVC size |
-| Agent harness | `all` | which harness CLIs `hauth install` sets up at startup; `gh` is always installed; `none` skips installs |
+| Agent harness | `all` | which CLIs `hauth install` sets up at startup; `gh` is always installed; `none` skips installs |
 
 Template variables: `namespace` (default `coder-workspaces`), `use_kubeconfig`, `enable_github_external_auth`, `github_external_auth_id`.
 
@@ -63,4 +63,4 @@ No provider credentials are committed by this template. Users authenticate throu
 
 ## Known limitations
 
-Harness CLI installation depends on each project's release or install-script availability. Credentials follow the user across workspaces only when the store path is on storage mounted in all of them. For a workspace that also runs a HAPI hub and runner, use [deploy/coder-template-hapi-hauth](../coder-template-hapi-hauth/) instead.
+CLI installation depends on each project's release or install-script availability. Credentials follow the user across workspaces only when the store path is on storage mounted in all of them. For a workspace that also runs a HAPI hub and runner, use [deploy/coder-template-hapi-hauth](../coder-template-hapi-hauth/) instead.

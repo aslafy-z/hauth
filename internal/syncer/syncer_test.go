@@ -3,6 +3,7 @@ package syncer_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -247,6 +248,20 @@ func TestDeleteHarness(t *testing.T) {
 	// file-external because the restored record is gone.
 	if src, _ := source.Resolve(fa, ws.home, ws.state); src != adapter.SourceFileExternal {
 		t.Fatalf("after delete: want SourceFileExternal, got %v", src)
+	}
+
+	// Another workspace deleted it first: this one forgets it all the same.
+	if _, err := ws.sync.PushHarness(ctx, fa.Name(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(ctx, "alice", fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.sync.DeleteHarness(ctx, fa.Name()); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("deleting what is gone: want ErrNotFound, got %v", err)
+	}
+	if src, _ := source.Resolve(fa, ws.home, ws.state); src != adapter.SourceFileExternal {
+		t.Errorf("after a second delete: want SourceFileExternal, got %v", src)
 	}
 }
 

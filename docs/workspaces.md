@@ -17,7 +17,7 @@ Interactive CLIs (`gh`, `glab`, `claude`, `codex`, `opencode`, `agy`) authentica
 
 hauth makes the browser-free flows the default, brokers the one-time URLs and codes through a loopback web UI (fronted by whatever the platform provides: a Coder app, an SSH tunnel, Tailscale), and keeps the resulting credentials in a per-user store so any workspace of that user starts authenticated.
 
-hauth does not know Coder or any other platform. It sees env vars, files, and a store. If a harness is already authenticated by something else (an env var, a mounted secret, a manual login), hauth reports "managed externally" and stays out of the way.
+hauth does not know Coder or any other platform. It sees env vars, files, and a store. If a CLI is already authenticated by something else (an env var, a mounted secret, a manual login), hauth reports "managed externally" and stays out of the way.
 
 ## How it works
 
@@ -26,7 +26,7 @@ hauth does not know Coder or any other platform. It sees env vars, files, and a 
 |  startup script ----(hauth agent)---> hauth agent                                          |
 |                                        |  restore   at start                               |
 |                                        |  watch     inotify on adapter paths               |
-|                                        |  kiosk     http://127.0.0.1:43117                 |
+|                                        |  page      http://127.0.0.1:43117                 |
 |                                        |  sessions  pty per login attempt                  |
 |  claude / codex / opencode / agy / gh  <---- files restored by hauth                       |
 +--------------------------------------------------------------------------------------------+
@@ -40,21 +40,21 @@ hauth does not know Coder or any other platform. It sees env vars, files, and a 
 
 Core concepts:
 
-- **Adapter**: one per harness CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
+- **Adapter**: one per CLI. Declares credential file locations, env-var short-circuits, login methods, a status probe, and refresh semantics.
 - **Bundle**: versioned tarball of the adapter's credential files plus a manifest with per-file hashes.
-- **Store**: key-value of `{harness -> bundle}` per user, with compare-and-swap on a revision.
-- **Lease**: which workspace is allowed to refresh a harness right now. Everyone else is read-only for that harness.
-- **Source**: where a harness's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
+- **Store**: key-value of `{CLI -> bundle}` per user, with compare-and-swap on a revision.
+- **Lease**: which workspace is allowed to refresh a CLI right now. Everyone else is read-only for that CLI.
+- **Source**: where a CLI's current auth comes from (`env`, `file-external`, `store`, `none`). Drives what the UI shows and which actions are allowed.
 
 ## Quickstart
 
-Inside a workspace, start the agent. It restores credentials from the store, watches for changes, and serves the kiosk on loopback:
+Inside a workspace, start the agent. It restores credentials from the store, watches for changes, and serves the page on loopback:
 
 ```sh
 hauth agent
 ```
 
-Open the kiosk through your platform's front door:
+Open the page through your platform's front door:
 
 - Coder: the `Agent Auth` app from one of the [Coder templates](../deploy), shared with the workspace owner only.
 - SSH: `ssh -L 43117:127.0.0.1:43117 <workspace>` then browse to `http://127.0.0.1:43117`.
@@ -67,11 +67,11 @@ hauth login gh
 hauth status
 ```
 
-Harness CLIs that are not present yet can be installed by hauth itself, with no package manager: `hauth install` installs every missing CLI natively (release binaries or the harness's official install script, into `~/.local/bin`), `hauth agent --install all` does the same in the background at agent start, and the kiosk shows an Install button on any harness whose CLI is missing.
+CLIs that are not present yet can be installed by hauth itself, with no package manager: `hauth install` installs every missing CLI natively (release binaries or the vendor's official install script, into `~/.local/bin`), `hauth agent --install all` does the same in the background at agent start, and the page shows an Install button for each CLI that is missing.
 
-## Harness support
+## Supported CLIs
 
-| Harness | Default method | Env short-circuit | Sync policy |
+| CLI | Default method | Env short-circuit | Sync policy |
 |---|---|---|---|
 | gh | device flow (`gh auth login --web`) | `GH_TOKEN`, `GITHUB_TOKEN` | stable |
 | glab | device flow (`glab auth login --device`) | `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN`, `OAUTH_TOKEN` | rotating |
@@ -82,7 +82,7 @@ Harness CLIs that are not present yet can be installed by hauth itself, with no 
 
 ## Source detection
 
-Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (credential files exist but hauth did not write them), `store` (files match a restored bundle), `none`. Example kiosk states:
+Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (credential files exist but hauth did not write them), `store` (files match a restored bundle), `none`. Examples on the page:
 
 ```
 gh       managed externally (env GH_TOKEN)     valid     (log out disabled: env)
@@ -96,11 +96,11 @@ Rules that follow from the source:
 
 - `env`: hauth cannot unset another process's environment, so logout is disabled with the reason shown. Where the env var beats files (gh, glab, claude, codex), "log in anyway" is hidden too.
 - `file-external`: files were not created by hauth. Logout warns; an explicit "adopt into store" action exists, and adoption is never automatic.
-- Re-login is logout plus the default login method as one action, so a harness never ends up half logged out.
+- Re-login is logout plus the default login method as one action, so a CLI never ends up half logged out.
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-harness entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, lease, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
 
 ## Coder integration
 
@@ -109,8 +109,8 @@ Two complete, importable Kubernetes templates ship with each release, ready to u
 - [deploy/coder-template-hauth](../deploy/coder-template-hauth) (`coder-template-hauth.zip`): workspace pod with persistent home and hauth as the auth companion. No purpose-built image needed: hauth is downloaded from the latest release at startup.
 - [deploy/coder-template-hapi-hauth](../deploy/coder-template-hapi-hauth) (`coder-template-hapi-hauth.zip`): the same, plus a per-workspace [HAPI](https://hapi.run) hub and runner, using the `ghcr.io/aslafy-z/hauth-hapi` image.
 
-To add hauth to an existing template instead, see [docs/coder.md](coder.md): a `coder_script` that starts `hauth agent` with `HAUTH_USER`/`HAUTH_INSTANCE` mapped from Coder workspace variables, and an owner-only `coder_app` for the kiosk. The binary never reads `CODER_*` variables itself.
+To add hauth to an existing template instead, see [docs/coder.md](coder.md): a `coder_script` that starts `hauth agent` with `HAUTH_USER`/`HAUTH_INSTANCE` mapped from Coder workspace variables, and an owner-only `coder_app` for the page. The binary never reads `CODER_*` variables itself.
 
 ## HAPI workspace image
 
-`ghcr.io/aslafy-z/hauth-hapi` is a ready-made Coder workspace image that bundles hauth, Node, and [HAPI](https://hapi.run), with a startup script that installs the selected harness CLIs via `hauth install`, starts `hauth agent` on `127.0.0.1:43117`, and starts the HAPI hub and runner. It is the default image of the [deploy/coder-template-hapi-hauth](../deploy/coder-template-hapi-hauth) template.
+`ghcr.io/aslafy-z/hauth-hapi` is a ready-made Coder workspace image that bundles hauth, Node, and [HAPI](https://hapi.run), with a startup script that installs the selected CLIs via `hauth install`, starts `hauth agent` on `127.0.0.1:43117`, and starts the HAPI hub and runner. It is the default image of the [deploy/coder-template-hapi-hauth](../deploy/coder-template-hapi-hauth) template.
