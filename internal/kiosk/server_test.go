@@ -332,6 +332,39 @@ func TestWebSocketSessionEcho(t *testing.T) {
 	}
 }
 
+// A terminal where nothing happens keeps saying that it is there.
+func TestWebSocketPings(t *testing.T) {
+	ctrl := newStubController()
+	ctrl.session = newStubSession(nil)
+	s := newTestServer(t, ctrl)
+	s.recheck = 10 * time.Millisecond
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pings := make(chan struct{}, 100)
+	conn, _, err := websocket.Dial(ctx, ts.URL+"/ws/sessions/sess-1", &websocket.DialOptions{
+		OnPingReceived: func(context.Context, []byte) bool { pings <- struct{}{}; return true },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	go func() {
+		for err == nil { // answers the pings
+			_, _, err = conn.Read(ctx)
+		}
+	}()
+	for range 3 {
+		select {
+		case <-pings:
+		case <-ctx.Done():
+			t.Fatal("no ping")
+		}
+	}
+}
+
 func TestWebSocketUnknownSession(t *testing.T) {
 	s := newTestServer(t, newStubController())
 	req := httptest.NewRequest("GET", "/ws/sessions/nope", nil)
