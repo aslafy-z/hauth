@@ -92,6 +92,32 @@ func TestManifest(t *testing.T) {
 	}
 }
 
+// Its Claude is the one of its pod.
+func TestClusterAgentWithoutClaudeHere(t *testing.T) {
+	m, f, home := newTest(t)
+	if err := os.Remove(filepath.Join(home, ".local", "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	s := kubeSpecForTest()
+	s.Dir = "/home/agent/shop"
+	unit, err := m.render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mkdir(t, m.unitDir()), unitName(s.ID())), []byte(unit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.show = "Id=" + unitName(s.ID()) + "\nActiveState=activating\nSubState=start\n"
+	f.log = "error: the image cannot be pulled\n"
+	if r := only(t, m); r.State != StateRetrying || r.NeedsCLI || r.Why != "the image cannot be pulled" {
+		t.Errorf("%+v", r)
+	}
+	if am, err := m.Update(s.ID()); err == nil {
+		t.Errorf("an update runs %q", am.Argv)
+	}
+}
+
 func TestWatchPod(t *testing.T) {
 	const (
 		pulling  = `{"status":{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ImagePullBackOff"}}}]}}`

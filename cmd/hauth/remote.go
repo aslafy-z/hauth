@@ -310,8 +310,8 @@ func runMethod(ctx context.Context, am adapter.Method, err error) error {
 
 func newServeCmd(f *rootFlags) *cobra.Command {
 	var (
-		s    remote.Spec
-		keep bool
+		s  remote.Spec
+		as remote.ServeAs
 	)
 	cmd := &cobra.Command{
 		Use:    "serve <harness>",
@@ -328,7 +328,7 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			s.Harness = args[0]
-			return m.Serve(cmd.Context(), s, keep, cmd.OutOrStdout(), func(format string, args ...any) {
+			return m.Serve(cmd.Context(), s, as, cmd.OutOrStdout(), func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			})
 		},
@@ -338,7 +338,8 @@ func newServeCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&s.Access, "access", remote.AccessAsk, "ask or full")
 	cmd.Flags().StringVar(&s.Repo, "repo", "", "repository to clone into an empty folder")
 	cmd.Flags().BoolVar(&s.StartsAgents, "can-start-agents", false, "offer it hauth's tools")
-	cmd.Flags().BoolVar(&keep, "keep", false, "stay up and try again when the server ends")
+	cmd.Flags().BoolVar(&as.Pod, "keep", false, "stay up and try again when the server ends")
+	cmd.Flags().BoolVar(&as.Beside, "beside", false, "leave what belongs to the agent's own server alone")
 	return cmd
 }
 

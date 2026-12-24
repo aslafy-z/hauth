@@ -65,15 +65,6 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatal("never happened: " + what)
 }
 
-func only(t *testing.T, m *Manager) Remote {
-	t.Helper()
-	list, err := m.List(context.Background())
-	if err != nil || len(list) != 1 {
-		t.Fatalf("List = %+v, %v", list, err)
-	}
-	return list[0]
-}
-
 func alive(pidFile string) bool {
 	data, err := os.ReadFile(pidFile)
 	if err != nil {

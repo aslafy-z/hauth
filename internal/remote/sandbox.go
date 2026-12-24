@@ -554,19 +554,29 @@ func (m *Manager) ensureCLI(ctx context.Context, name string, logf func(string, 
 	}
 	defer unlock()
 	if !installer.Installed(name) {
-		if err := installer.Install(ctx, name, logf); err != nil {
+		if err := m.installer()(ctx, name, logf); err != nil {
 			return "", err
 		}
 	}
 	return m.lookPath(name)
 }
 
+// ServeAs is what a server is to its agent.
+type ServeAs struct {
+	Pod    bool // the one of a pod, which stays up and tries again when it ends
+	Beside bool // one that connects a phone, next to the agent's own
+}
+
 // Serve is what a container or a fence runs: clone the repository if there is none yet,
 // trust the folder, and run the vendor's server until it ends.
-func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, logf func(string, ...any)) error {
-	if keep {
-		return keepServing(ctx, out, func() error { return m.Serve(ctx, s, false, out, logf) })
+func (m *Manager) Serve(ctx context.Context, s Spec, as ServeAs, out io.Writer, logf func(string, ...any)) error {
+	if as.Pod {
+		return keepServing(ctx, out, func() error { return m.serve(ctx, s, as, out, logf) })
 	}
+	return m.serve(ctx, s, as, out, logf)
+}
+
+func (m *Manager) serve(ctx context.Context, s Spec, as ServeAs, out io.Writer, logf func(string, ...any)) error {
 	if s.Harness != "claude" {
 		return fmt.Errorf("%s cannot run in a container yet", s.Harness)
 	}
@@ -593,14 +603,18 @@ func (m *Manager) Serve(ctx context.Context, s Spec, keep bool, out io.Writer, l
 	if err := m.noteLogin(ctx); err != nil {
 		logf("login end date: %v", err)
 	}
-	if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
-		defer func() { _ = os.Remove(servingFile) }()
+	if as.Pod {
+		if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
+			defer func() { _ = os.Remove(servingFile) }()
+		}
 	}
-	release, err := holdVersion(m.cfg.Home, s.ID(), bin, 5*time.Second)
-	if err != nil {
-		logf("an update of Claude can break this agent until it restarts: %v", err)
+	if !as.Beside {
+		release, err := holdVersion(m.cfg.Home, s.ID(), bin, 5*time.Second)
+		if err != nil {
+			logf("an update of Claude can break this agent until it restarts: %v", err)
+		}
+		defer release()
 	}
-	defer release()
 	return runAsInit(bin, append([]string{s.Harness}, claudeArgs(s)...), true)
 }
 

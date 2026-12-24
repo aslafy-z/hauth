@@ -133,7 +133,7 @@ function sourceWording(h) {
 // shortState is a word or two, and how much it matters.
 function shortState(h) {
   const s = state.sessions[h.name];
-  if (s && s.state === "running" && s.tool !== "create") return [s.install ? "Installing…" : "Signing in…", "busy"];
+  if (s && s.state === "running" && s.tool !== "create") return [s.install || s.tool === "update" ? "Installing…" : s.tool ? "Connecting…" : "Signing in…", "busy"];
   if (h.source === "none") return h.installed === false ? ["Not installed", "off"] : ["Not signed in", "off"];
   if (h.validity === "invalid") return ["Sign in again", "bad"];
   if (h.source !== "env" && endsSoon(h)) return [`Sign in before ${shortDate(h.login_ends_at)}`, "wait"];
@@ -249,7 +249,7 @@ function renderSheet() {
   const h = view(state.selected);
   if (!h) { closeSheet(); return; }
   const s = state.sessions[h.name];
-  sheetName.textContent = s && !s.install && s.tool !== "create" ? `Sign in to ${s.site ? siteName(s.site) : nameOf(h.name)}` : nameOf(h.name);
+  sheetName.textContent = s && !s.install && !s.tool ? `Sign in to ${s.site ? siteName(s.site) : nameOf(h.name)}` : nameOf(h.name);
   if (s) renderFlow(h, s); else renderDetail(h);
 }
 

@@ -33,6 +33,55 @@ func TestClaudeIsGone(t *testing.T) {
 		if am, err := m.Update(id); err != nil || !slices.Equal(am.Argv[1:], []string{"install", "claude"}) {
 			t.Errorf("%s: an update runs %q, %v", what, am.Argv, err)
 		}
+		if known, err := m.CatchUp(t.Context(), id); err != nil || !known {
+			t.Errorf("%s: restarted, yet %v, %v", what, known, err)
+		}
+	}
+}
+
+// Connecting a phone runs a second server, which can end before the agent's.
+func TestConnectLeavesTheVersionInUse(t *testing.T) {
+	m, home := newContainer(t, "")
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Join(home, ".local", "bin")+":/usr/bin:/bin")
+	m.cfg.Install = func(context.Context, string, func(string, ...any)) error { return errors.New("no network") }
+	bin := filepath.Join(mkdir(t, home, ".local/share/claude/versions"), "2.1.1")
+	link := filepath.Join(home, ".local/bin/claude")
+	if err := errors.Join(os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755), os.Remove(link), os.Symlink(bin, link)); err != nil {
+		t.Fatal(err)
+	}
+	s := Spec{Harness: "claude", Name: "shop", Dir: mkdir(t, home, "shop"), Place: PlaceContainer, Access: AccessAsk}
+	release, err := holdVersion(home, s.ID(), bin, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	held := func(as ServeAs) int {
+		t.Helper()
+		if err := m.Serve(t.Context(), s, as, io.Discard, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+		entries, _ := os.ReadDir(claudeInUse(home, s.ID()))
+		return len(entries)
+	}
+	if n := held(ServeAs{Beside: true}); n != 1 {
+		t.Errorf("a second server leaves %d", n)
+	}
+	if n := held(ServeAs{}); n != 0 {
+		t.Errorf("the agent's own server leaves %d", n)
+	}
+	unit, err := m.render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, m.unitDir())
+	for _, place := range []string{PlaceContainer, PlaceFence} {
+		if err := os.WriteFile(filepath.Join(m.unitDir(), unitName(s.ID())), []byte(strings.Replace(unit, "Place="+PlaceContainer, "Place="+place, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if am, err := m.Connect(s.ID()); err != nil || !slices.Contains(am.Argv, "--beside") {
+			t.Errorf("%s: %q, %v", place, am.Argv, err)
+		}
 	}
 }
 

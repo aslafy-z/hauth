@@ -199,6 +199,10 @@ func Installed(harness string) bool {
 	if !ok {
 		return false
 	}
+	// The copy in ~/.local/bin is the one that hauth runs.
+	if dir, err := binDir(); err == nil && CutShort(filepath.Join(dir, s.Binary)) {
+		return false
+	}
 	if path, err := exec.LookPath(s.Binary); err == nil && s.recent(path) {
 		return true
 	}
@@ -274,6 +278,9 @@ func (s spec) recent(path string) bool {
 // after a power cut or on a full disk: installing it again is then the only
 // way out. It does not run the file.
 func CutShort(path string) bool {
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false // one that only runs is fine

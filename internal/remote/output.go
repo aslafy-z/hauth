@@ -144,7 +144,11 @@ func (m *Manager) reach(ctx context.Context, r Remote) (link string, offline boo
 		if seen, ok := m.links.Load(r.ID); ok && seen.(seenLink).since.Equal(r.Since) {
 			return seen.(seenLink).url, lostClaude(out)
 		}
-		link = claudeLink(m.output(ctx, r.ID, r.Since, 20000), r.Name)
+		all := m.output(ctx, r.ID, r.Since, 20000)
+		if all == "" { // it printed nothing, or its output cannot be read now
+			return "", lostClaude(out)
+		}
+		link = claudeLink(all, r.Name)
 	} else if link == "" {
 		return "", lostClaude(out)
 	}
