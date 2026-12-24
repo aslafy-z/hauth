@@ -61,7 +61,7 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk, e.g. you@example.com")
+	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to use the kiosk, e.g. you@example.com; \"none\" drops the one there was")
 	cmd.Flags().StringVar(&listen, "listen", "", "address and port of the page, e.g. 0.0.0.0:43117 to open it from your network with an access key")
 	cmd.Flags().StringVar(&user, "as", "", "as root: create this user if needed and set hauth up for it")
 	cmd.Flags().BoolVar(&podman, "podman", false, "with --as: also install Podman, for sandboxes")

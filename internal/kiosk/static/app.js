@@ -47,9 +47,13 @@ const state = {
 
 /* ---------- api ---------- */
 
-// The access key changed: the page to open asks for the new one.
+// The access key changed: the page to open asks for the new one. Once in a
+// while only, as a proxy may refuse these requests and still show the page.
 function letIn(res) {
-  if (res.status === 401) location.reload();
+  if (res.status === 401 && Date.now() - Number(sessionStorage.getItem("hauth.reloaded")) > 10000) {
+    sessionStorage.setItem("hauth.reloaded", String(Date.now()));
+    location.reload();
+  }
   return res;
 }
 
@@ -76,6 +80,7 @@ function refreshSoon() {
 async function refreshStatus() {
   try {
     const res = letIn(await fetch("/api/status"));
+    if (!res.ok) return;
     liveStatuses(await res.json());
   } catch { /* stream reconnect will retry */ }
 }

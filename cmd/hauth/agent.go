@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -63,9 +62,8 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				if !loopback {
 					key, created, err := kiosk.EnsureKey(keyFile)
 					if err != nil {
-						return fmt.Errorf("access key of the page: %w", err)
-					}
-					if created {
+						logf("the page stays closed: %v", err) // the agents still run
+					} else if created {
 						logf("open the page: %s (from another device, put the address of this machine for localhost)", kiosk.Link(listen, "localhost", key))
 					}
 				}

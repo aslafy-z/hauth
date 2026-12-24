@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -139,12 +140,12 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 		notes = append(notes, "todo  let it start at boot: sudo loginctl enable-linger "+h.user())
 	}
 	if open {
-		if ip := h.public(ctx, listen); ip != "" {
+		if ip := public(ctx, listen); ip != "" {
 			notes = append(notes, "warn  "+ip+" is a public address: "+publicPage)
 		}
 		return append(notes, "todo  open it from another device: "+kiosk.Link(listen, h.Address(ctx), key), "next  hauth doctor"), nil
 	}
-	port := listen[strings.LastIndex(listen, ":")+1:]
+	host, port, _ := net.SplitHostPort(listen)
 	if _, err := exec.LookPath("tailscale"); err == nil && owner != "" {
 		notes = append(notes, "todo  open it to your own devices: sudo tailscale serve --bg "+port)
 	} else {
@@ -156,7 +157,7 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 			page = kiosk.Link("localhost:"+port, "", key)
 			notes = append(notes, "note  it still asks for its access key; to do without, delete "+kiosk.KeyFile(h.cfg.Home))
 		}
-		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:127.0.0.1:%s <this host>, then %s", port, port, page))
+		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:%s <this host>, then %s", port, net.JoinHostPort(host, port), page))
 	}
 	return append(notes, "next  hauth doctor"), nil
 }
@@ -175,9 +176,12 @@ func (h *Host) lingering(ctx context.Context) bool {
 
 // access settles who may open the page. What is not given stays as it was, but
 // an owner and an address other devices reach replace each other: the page
-// checks a Tailscale login or a key.
+// checks a Tailscale login or a key. The owner "none" drops the one there was.
 func (h *Host) access(owner, listen string) (string, string, bool, error) {
-	saved := h.Listen()
+	saved, kept := h.Listen(), h.Owner()
+	if owner == "none" {
+		owner, kept = "", ""
+	}
 	if listen == "" {
 		listen = saved
 		if local, err := kiosk.IsLoopback(saved); owner != "" && (err != nil || !local) {
@@ -200,7 +204,7 @@ func (h *Host) access(owner, listen string) (string, string, bool, error) {
 	case !local:
 		return "", listen, true, nil
 	case owner == "":
-		owner = h.Owner()
+		owner = kept
 	}
 	return owner, listen, false, nil
 }
@@ -222,6 +226,9 @@ func (h *Host) Address(ctx context.Context) string {
 	// Nothing is sent: this only picks the address of the way out.
 	conn, err := net.Dial("udp", "192.0.2.1:9")
 	if err != nil {
+		conn, err = net.Dial("udp", "[2001:db8::1]:9")
+	}
+	if err != nil {
 		return "localhost"
 	}
 	defer func() { _ = conn.Close() }()
@@ -236,15 +243,25 @@ const publicPage = "anyone can reach the page there, and it is plain http. Prefe
 
 // public returns the public address that a page can be reached at, if there is
 // one that this host knows about.
-func (h *Host) public(ctx context.Context, listen string) string {
+func public(ctx context.Context, listen string) string {
 	host, _, _ := net.SplitHostPort(listen)
+	var addrs []string
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
-		host = h.Address(ctx)
+		own, _ := net.InterfaceAddrs()
+		for _, a := range own {
+			if n, ok := a.(*net.IPNet); ok {
+				addrs = append(addrs, n.IP.String())
+			}
+		}
+	} else if ip != nil {
+		addrs = []string{host}
+	} else {
+		addrs, _ = net.DefaultResolver.LookupHost(ctx, host)
 	}
-	if !isPublic(host) {
-		return ""
+	if i := slices.IndexFunc(addrs, isPublic); i >= 0 {
+		return addrs[i]
 	}
-	return host
+	return ""
 }
 
 func isPublic(host string) bool {
@@ -323,12 +340,18 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		}
 	}
 	keyed := false
-	if _, err := os.Stat(kiosk.KeyFile(h.cfg.Home)); err == nil && h.Owner() == "" {
-		keyed = true
-		add(OK, "access", "with a key: `hauth link` prints the link", "")
-	}
-	if local, err := kiosk.IsLoopback(h.Listen()); err == nil && !local && !alone {
-		if ip := h.public(ctx, h.Listen()); ip != "" {
+	if h.Owner() == "" {
+		local, listenErr := kiosk.IsLoopback(h.Listen())
+		elsewhere := listenErr == nil && !local && !alone
+		switch _, err := kiosk.ReadKey(kiosk.KeyFile(h.cfg.Home)); {
+		case err == nil:
+			keyed = true
+			add(OK, "access", "with a key: `hauth link` prints the link", "")
+		case elsewhere || !errors.Is(err, fs.ErrNotExist):
+			keyed = true
+			add(Fail, "access", "the page stays closed, its key cannot be read: "+err.Error(), "hauth link --new")
+		}
+		if ip := public(ctx, h.Listen()); elsewhere && ip != "" {
 			add(Warn, "access", ip+" is a public address: "+publicPage, "hauth setup --listen "+kiosk.DefaultListen)
 		}
 	}

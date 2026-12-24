@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -38,5 +40,22 @@ func TestSetupWithoutHome(t *testing.T) {
 	e, err := setup(&rootFlags{user: "agent", storeKind: "none"}, nil)
 	if err != nil || e.home == "" {
 		t.Errorf("home %+v, %v", e, err)
+	}
+}
+
+func TestOpensWithoutKey(t *testing.T) {
+	code := http.StatusOK
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+	listen := ts.Listener.Addr().String()
+	if !opensWithoutKey(t.Context(), listen) {
+		t.Error("an open page went unnoticed")
+	}
+	code = http.StatusUnauthorized
+	if opensWithoutKey(t.Context(), listen) {
+		t.Error("a page that asks for the key counts as open")
+	}
+	ts.Close()
+	if opensWithoutKey(t.Context(), listen) {
+		t.Error("nothing listens there")
 	}
 }

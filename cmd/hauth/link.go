@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
+	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -34,7 +38,7 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			if owner := envOr("HAUTH_OWNER", h.Owner()); owner != "" {
-				return fmt.Errorf("the page asks for no key: it checks the Tailscale login of %s. `hauth setup --listen 0.0.0.0:43117` has it take a key", owner)
+				return fmt.Errorf("the page asks for no key: it checks the Tailscale login of %s. `hauth setup --owner none`, then `hauth link --new`, has it ask for a key", owner)
 			}
 			listen := envOr("HAUTH_LISTEN", h.Listen())
 			file := kiosk.KeyFile(e.home)
@@ -51,6 +55,9 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if opensWithoutKey(cmd.Context(), listen) {
+				return fmt.Errorf("the page on %s opens without this key. Run this as the user that hauth runs as (sudo -iu agent hauth link), and restart hauth if it was updated since it started", listen)
+			}
 			if at == "" {
 				at = listen
 			}
@@ -62,4 +69,22 @@ func newLinkCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&at, "at", "", "address that opens the page: host:port, or https:// and the name a proxy gives it (default: where it listens)")
 	cmd.Flags().BoolVar(&renew, "new", false, "make a new key: the link before and the browsers it opened stop working")
 	return cmd
+}
+
+// opensWithoutKey asks the page itself. One that does not answer is not
+// running, or not yet.
+func opensWithoutKey(ctx context.Context, listen string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	// The part after the # stays here.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(kiosk.Link(listen, "localhost", ""), "#")+"api/status", nil)
+	if err != nil {
+		return false
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = res.Body.Close()
+	return res.StatusCode == http.StatusOK
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
 )
 
@@ -253,6 +254,7 @@ func TestSetupListen(t *testing.T) {
 		{"", "", []string{`"HAUTH_LISTEN=0.0.0.0:43117"`}, []string{"HAUTH_OWNER", "HAUTH_LOCAL_ONLY"}}, // running it again
 		{"me@example.com", "", []string{"HAUTH_OWNER=me@example.com", "127.0.0.1:43117"}, []string{"0.0.0.0"}},
 		{"", "127.0.0.1:8080", []string{"HAUTH_OWNER=me@example.com", "127.0.0.1:8080"}, []string{"HAUTH_LOCAL_ONLY"}},
+		{"none", "", []string{"HAUTH_LOCAL_ONLY=true", "127.0.0.1:8080"}, []string{"HAUTH_OWNER"}},
 	} {
 		notes, err := h.Setup(ctx, step.owner, step.listen)
 		if err != nil {
@@ -269,7 +271,7 @@ func TestSetupListen(t *testing.T) {
 				t.Errorf("setup %q %q: %s in\n%s", step.owner, step.listen, not, got)
 			}
 		}
-		if keyed := strings.Contains(got, "0.0.0.0"); strings.Contains(strings.Join(notes, "\n"), "/#") != keyed {
+		if keyed := strings.Contains(got, "0.0.0.0") || step.owner == "none"; strings.Contains(strings.Join(notes, "\n"), "/#") != keyed {
 			t.Errorf("setup %q %q: link given is not %v: %v", step.owner, step.listen, keyed, notes)
 		}
 	}
@@ -293,5 +295,37 @@ func TestIsPublic(t *testing.T) {
 		if got := isPublic(host); got != want {
 			t.Errorf("isPublic(%q) = %v", host, got)
 		}
+	}
+}
+
+func TestDoctorReadsTheKey(t *testing.T) {
+	ctx := context.Background()
+	h, home := newHost(t, &machine{linger: true, active: true}, 1000)
+	if _, err := h.Setup(ctx, "", "0.0.0.0:43117"); err != nil {
+		t.Fatal(err)
+	}
+	access := func() Level {
+		for _, c := range h.Doctor(ctx) {
+			if c.Name == "access" {
+				return c.Level
+			}
+		}
+		return ""
+	}
+	if got := access(); got != OK {
+		t.Errorf("with a key: %q", got)
+	}
+	file := kiosk.KeyFile(home)
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := access(); got != Fail {
+		t.Errorf("with an empty key file: %q", got)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if got := access(); got != Fail {
+		t.Errorf("with a lost key: %q", got)
 	}
 }

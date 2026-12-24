@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -57,7 +58,7 @@ func writeKey(file string, place func(tmp, file string) error) (string, error) {
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	key := rand.Text()
 	_, err = tmp.WriteString(key + "\n")
-	if err = errors.Join(err, tmp.Close()); err != nil {
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return "", err
 	}
 	return key, place(tmp.Name(), file)
@@ -90,8 +91,10 @@ func cookieFor(key string) (name, value string) {
 
 func hasCookie(r *http.Request, key string) bool {
 	name, value := cookieFor(key)
-	c, err := r.Cookie(name)
-	return err == nil && hmac.Equal([]byte(c.Value), []byte(value))
+	// A page on another port of this host can add one of the same name.
+	return slices.ContainsFunc(r.CookiesNamed(name), func(c *http.Cookie) bool {
+		return hmac.Equal([]byte(c.Value), []byte(value))
+	})
 }
 
 // key returns the access key that the page asks for. It is read each time, so
@@ -112,7 +115,11 @@ func (s *Server) key() (string, error) {
 // be let in again.
 func (s *Server) stillIn(r *http.Request) bool {
 	key, err := s.key()
-	return err == nil && (key == "" || hasCookie(r, key))
+	if err != nil || key != "" {
+		return err == nil && hasCookie(r, key)
+	}
+	r = r.WithContext(context.WithValue(r.Context(), letIn{}, nil)) // the key may be gone
+	return s.refusal(r, s.reachesAgents(r)) == ""
 }
 
 // checkKey lets in browsers that opened the link with the access key.
@@ -167,7 +174,7 @@ func Link(listen, here, key string) string {
 	}
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		host, port = listen, "43117"
+		host, port = strings.Trim(listen, "[]"), "43117"
 	}
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
 		host = here

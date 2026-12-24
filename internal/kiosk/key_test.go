@@ -105,6 +105,11 @@ func TestAccessKey(t *testing.T) {
 		t.Errorf("next to the cookie of another hauth: %d", res.StatusCode)
 	}
 
+	// A page on another port of this host can write a cookie of that name.
+	if res := do("GET", "/api/remotes", "", append([]*http.Cookie{{Name: name, Value: "x"}}, in...)); res.StatusCode != http.StatusOK {
+		t.Errorf("after a bad cookie of the same name: %d", res.StatusCode)
+	}
+
 	if _, err := NewKey(file); err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +157,7 @@ func TestLink(t *testing.T) {
 		"box.example.com":   "http://box.example.com:43117/#K",
 
 		"https://hauth.example.com/": "https://hauth.example.com/#K",
+		"[2001:db8::7]":              "http://[2001:db8::7]:43117/#K",
 	} {
 		if got := Link(listen, "box", "K"); got != want {
 			t.Errorf("Link(%q) = %q, want %q", listen, got, want)
@@ -262,5 +268,34 @@ func TestNewKeyEndsOpenConnections(t *testing.T) {
 	}
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("terminal ended with %v", err)
+	}
+}
+
+// Without its key, a page on loopback is only for this host again.
+func TestLostKeyOnLoopbackEndsProxiedConnections(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "page.key")
+	key, err := NewKey(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(newStubController(), Options{KeyFile: file, LocalOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, value := cookieFor(key)
+	still := func(host string) bool {
+		req := httptest.NewRequest("GET", "/events", nil)
+		req.Host = host
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
+		return s.stillIn(req.WithContext(context.WithValue(req.Context(), letIn{}, true)))
+	}
+	if !still("hauth.example.com") {
+		t.Error("closed with the right key")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if still("hauth.example.com") || !still("localhost") {
+		t.Errorf("without the key: proxied %v, local %v", still("hauth.example.com"), still("localhost"))
 	}
 }
