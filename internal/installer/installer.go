@@ -31,8 +31,8 @@ import (
 type strategy interface {
 	// describe is a short human-readable label for logs.
 	describe() string
-	// ready reports whether the strategy's prerequisites are on PATH.
-	ready() bool
+	// lacks names what this machine misses for it, or is empty.
+	lacks() string
 	// run performs the installation, streaming progress through logf.
 	run(ctx context.Context, logf func(string, ...any)) error
 }
@@ -350,13 +350,6 @@ func older(version, than string) bool {
 	return slices.Compare(numbers(version), numbers(than)) < 0
 }
 
-// Available reports whether installation is possible at all. Release
-// downloads only need network access, so this is always true; it remains a
-// function so the kiosk gating has one place to ask.
-func Available() bool {
-	return true
-}
-
 // binDir returns the directory binaries are installed into. Overridable in
 // tests.
 var binDir = func() (string, error) {
@@ -378,13 +371,12 @@ func Install(ctx context.Context, harness string, logf func(string, ...any)) err
 	}
 	s.removeCutShort(logf)
 	var lastErr error
-	tried := false
+	var missing []string
 	for _, st := range s.Strategies {
-		if !st.ready() {
-			logf("install %s: skipping %s (prerequisites missing)", harness, st.describe())
+		if lacks := st.lacks(); lacks != "" {
+			missing = append(missing, lacks)
 			continue
 		}
-		tried = true
 		logf("install %s: %s", harness, st.describe())
 		if err := st.run(ctx, func(format string, args ...any) {
 			logf("install %s: "+format, append([]any{harness}, args...)...)
@@ -397,8 +389,8 @@ func Install(ctx context.Context, harness string, logf func(string, ...any)) err
 		warnPath(logf)
 		return nil
 	}
-	if !tried {
-		return fmt.Errorf("no usable install method for %q (a POSIX shell is required for script installs)", harness)
+	if lastErr == nil {
+		return fmt.Errorf("install %s: it needs %s", harness, strings.Join(missing, " or "))
 	}
 	return fmt.Errorf("install %s: %w", harness, lastErr)
 }

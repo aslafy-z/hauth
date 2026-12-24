@@ -37,9 +37,6 @@ func TestKnownAndBinaryFor(t *testing.T) {
 	if Known("nope") {
 		t.Error("Known(nope) = true")
 	}
-	if !Available() {
-		t.Error("Available() = false")
-	}
 }
 
 // Real asset names recorded from each project's latest release listing at
@@ -318,8 +315,8 @@ func TestReleaseInstallEndToEnd(t *testing.T) {
 		InstallName: "gh",
 		Assets:      map[string]string{"linux/amd64": "gh_*_linux_amd64.tar.gz"},
 	}
-	if !r.ready() {
-		t.Fatal("ready() = false")
+	if lacks := r.lacks(); lacks != "" {
+		t.Fatal("it lacks", lacks)
 	}
 	if err := r.run(context.Background(), t.Logf); err != nil {
 		t.Fatal(err)
@@ -411,17 +408,13 @@ func TestInstalledSeesFreshBinDir(t *testing.T) {
 	}
 }
 
-func TestStrategySelectionSkipsUnready(t *testing.T) {
+func TestInstallTellsWhatIsMissing(t *testing.T) {
 	withBinDir(t)
-	// No bash, no npm on PATH: script and npm strategies must be skipped
-	// and Install must fail with a clear error instead of hanging.
 	t.Setenv("PATH", t.TempDir())
-	err := Install(context.Background(), "agy", t.Logf)
-	if err == nil {
-		t.Fatal("want error when no strategy is usable")
-	}
-	if !strings.Contains(err.Error(), "no usable install method") {
-		t.Errorf("error = %v", err)
+	for cli, want := range map[string]string{"agy": "bash", "claude": "bash or npm", "copilot": "npm"} {
+		if err := Install(context.Background(), cli, t.Logf); err == nil || err.Error() != "install "+cli+": it needs "+want {
+			t.Errorf("%s: %v", cli, err)
+		}
 	}
 }
 
@@ -568,7 +561,7 @@ func TestInstalledSeesDamage(t *testing.T) {
 type keeps struct{ version, link string }
 
 func (keeps) describe() string { return "official script" }
-func (keeps) ready() bool      { return true }
+func (keeps) lacks() string    { return "" }
 func (k keeps) run(context.Context, func(string, ...any)) error {
 	if _, err := os.Stat(k.version); err == nil {
 		return nil

@@ -70,9 +70,11 @@ func (r *releaseInstall) describe() string {
 	return "download release binary from github.com/" + r.Repo
 }
 
-func (r *releaseInstall) ready() bool {
-	_, ok := r.Assets[osArch]
-	return ok
+func (r *releaseInstall) lacks() string {
+	if _, ok := r.Assets[osArch]; !ok {
+		return "a release for " + osArch
+	}
+	return ""
 }
 
 type releaseAsset struct {
@@ -358,9 +360,13 @@ func (s *scriptInstall) describe() string {
 	return "run official install script " + s.URL
 }
 
-func (s *scriptInstall) ready() bool {
-	_, err := exec.LookPath("bash")
-	return err == nil
+func (s *scriptInstall) lacks() string { return lacksProgram("bash") }
+
+func lacksProgram(name string) string {
+	if _, err := exec.LookPath(name); err != nil {
+		return name
+	}
+	return ""
 }
 
 func (s *scriptInstall) run(ctx context.Context, logf func(string, ...any)) error {
@@ -397,10 +403,7 @@ func (n *npmInstall) describe() string {
 	return "npm install -g " + n.Package
 }
 
-func (n *npmInstall) ready() bool {
-	_, err := exec.LookPath("npm")
-	return err == nil
-}
+func (n *npmInstall) lacks() string { return lacksProgram("npm") }
 
 func (n *npmInstall) run(ctx context.Context, logf func(string, ...any)) error {
 	dir, err := binDir()

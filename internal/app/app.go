@@ -192,7 +192,7 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 
 	if installer.Known(name) {
 		v.Installed = installer.Installed(name)
-		v.CanInstall = !v.Installed && installer.Available()
+		v.CanInstall = !v.Installed
 	} else {
 		// Unmapped harnesses (e.g. the fake adapter) must not be blocked
 		// on installation state.
