@@ -67,7 +67,7 @@ func TestAccessKey(t *testing.T) {
 	if len(ctrl.remoteCalls) != 0 {
 		t.Errorf("reached the agents: %v", ctrl.remoteCalls)
 	}
-	for _, path := range []string{"/healthz", "/open.js", "/style.css"} {
+	for _, path := range []string{"/healthz", "/open.js", "/style.css", "/icon.png", "/manifest.json"} {
 		if res := do("GET", path, "", nil); res.StatusCode != http.StatusOK {
 			t.Errorf("%s: %d", path, res.StatusCode)
 		}

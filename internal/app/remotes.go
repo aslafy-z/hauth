@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,9 @@ import (
 )
 
 var errNoRemotes = errors.New("remote control is not available here")
+
+// containerID is the name Docker gives to a machine that was given none.
+var containerID = regexp.MustCompile(`^[0-9a-f]{12}$`)
 
 // Remotes implements kiosk.Controller.
 func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
@@ -35,7 +39,9 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	}
 	a.answerClaude(list)
 	v.Remotes = append(v.Remotes, list...)
-	v.Host, _ = os.Hostname()
+	if host, err := os.Hostname(); err == nil && !containerID.MatchString(host) {
+		v.Host = host
+	}
 	v.Shared = a.cfg.Remotes.SharedLogins()
 	v.Alerts = a.alerts.Address() != ""
 	v.OnePlace = a.cfg.Remotes.RunsAgents()

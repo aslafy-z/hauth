@@ -418,7 +418,7 @@ function renderDetail(h) {
 
   if (!accountsEl.classList.contains("alone") && !state.remotes.one_place) sheetBody.append(el("p", "hint", "For your terminal, and for agents that see the whole server. Your other agents have their own accounts."));
   if (endsSoon(h) && h.source !== "none") sheetBody.append(el("p", "hint", "Sign in again before the date below, or the agents that use this account stop."));
-  if (h.login_reason && !h.can_login) sheetBody.append(el("p", "note", h.login_reason));
+  if (h.login_reason && !h.can_login && h.installed !== false) sheetBody.append(el("p", "note", h.login_reason));
   if (h.logout_reason && !h.can_logout) sheetBody.append(el("p", "note", h.logout_reason));
 
   const methods = h.can_login && h.installed !== false ? h.methods || [] : [];
@@ -882,6 +882,8 @@ function connect() {
   es.onerror = async () => {
     connEl.className = "conn lost";
     connEl.textContent = "Offline, reconnecting…";
+    // A proxy that answers for hauth while it restarts ends the stream for good.
+    if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
     try { letIn(await fetch("/api/status")); } catch { /* offline */ }
   };
   es.onmessage = (e) => {
