@@ -213,13 +213,21 @@ function openSheet(name, focusOrigin) {
   state.remote = null;
   state.selected = name;
   state.returnFocus = focusOrigin || null;
-  document.body.classList.add("sheet-open");
+  setSheetOpen(true);
   renderSheet();
   $("#sheet-close").focus({ preventScroll: true });
 }
 
+// setSheetOpen shows or hides the sheet. The keyboard and screen readers reach
+// either the sheet or the list behind it, never both.
+function setSheetOpen(on) {
+  document.body.classList.toggle("sheet-open", on);
+  $("main").inert = on;
+  $("#sheet").inert = !on;
+}
+
 function closeSheet() {
-  document.body.classList.remove("sheet-open");
+  setSheetOpen(false);
   state.selected = null;
   state.remote = null;
   closeTerm();

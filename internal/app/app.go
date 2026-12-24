@@ -650,7 +650,7 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 		if err != nil {
 			return err
 		}
-		a.cfg.Logf("kiosk listening on http://%s", srv.Addr())
+		a.cfg.Logf("the page listens on http://%s", srv.Addr())
 		go func() { errCh <- srv.Start(ctx) }()
 		go a.pollStatus(ctx)
 		go a.pollRemotes(ctx)

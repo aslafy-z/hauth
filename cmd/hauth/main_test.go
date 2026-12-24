@@ -84,3 +84,30 @@ func TestHelp(t *testing.T) {
 		t.Errorf("the flags of every command are in the way:\n%s", help)
 	}
 }
+
+func TestWritable(t *testing.T) {
+	home := t.TempDir()
+	data := filepath.Join(home, ".local", "share", "hauth")
+	if err := writable(home); err != nil {
+		t.Error(err)
+	}
+	if left, err := os.ReadDir(data); err != nil || len(left) != 0 {
+		t.Errorf("it left %v, %v", left, err)
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o700) }) // so that it can be deleted
+	if err := os.Chmod(home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := writable(home); err != nil {
+		t.Errorf("only the data directory has to be writable: %v", err)
+	}
+	if err := os.Chmod(data, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := writable(home); err == nil || !strings.Contains(err.Error(), "chown") {
+		t.Errorf("somebody else's folder: %v", err)
+	}
+}

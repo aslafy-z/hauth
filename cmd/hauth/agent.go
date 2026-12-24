@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -37,6 +42,9 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			logf := log.New(os.Stderr, "", log.LstdFlags).Printf
 			e, err := setup(f, logf)
 			if err != nil {
+				return err
+			}
+			if err := writable(e.home); err != nil {
 				return err
 			}
 			remotes, err := newRemoteManager(e.home)
@@ -104,6 +112,27 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	return cmd
 }
 
+// writable refuses a home directory that hauth cannot keep its data in, such as
+// a folder mounted in a container that belongs to somebody else. Other failures
+// can pass, a full disk for example.
+func writable(home string) error {
+	dir := filepath.Join(home, ".local", "share", "hauth")
+	err := os.MkdirAll(dir, 0o700)
+	if err == nil {
+		var f *os.File
+		if f, err = os.CreateTemp(dir, ".writable-*"); err == nil {
+			return errors.Join(f.Close(), os.Remove(f.Name()))
+		}
+	}
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("hauth cannot save anything: %w. %s has to belong to the user %d: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", err, home, os.Getuid(), os.Getuid(), os.Getgid())
+	case errors.Is(err, syscall.EROFS):
+		return fmt.Errorf("hauth cannot save anything: %w. In a container, mount a volume on %s", err, home)
+	}
+	return nil
+}
+
 // installHarnesses resolves the --install flag value and installs the
 // missing CLIs in the background.
 func installHarnesses(ctx context.Context, spec string, logf func(string, ...any)) {
@@ -117,7 +146,7 @@ func installHarnesses(ctx context.Context, spec string, logf func(string, ...any
 	} else {
 		for _, name := range splitOrigins(spec) { // same csv splitting rules
 			if !installer.Known(name) {
-				logf("install: no installer for harness %q, skipping", name)
+				logf("install: hauth cannot install %q, only: %s", name, strings.Join(installer.Names(), ", "))
 				continue
 			}
 			if installer.Installed(name) {
