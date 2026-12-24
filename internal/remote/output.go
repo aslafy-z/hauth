@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -90,37 +91,65 @@ func (f *frames) release() error {
 func ServeQuietly(argv []string) error { return runAsInit(argv[0], argv, true) }
 
 var (
-	sessionLink = regexp.MustCompile(`\x1b\]8;;(https://claude\.ai/code/session_[A-Za-z0-9]+)[^\x07\x1b]*(?:\x07|\x1b\\)([^\x07\x1b]*)`)
-	folderLink  = regexp.MustCompile(`https://claude\.ai/code\?environment=env_[A-Za-z0-9]+`)
+	sessionLink  = regexp.MustCompile(`\x1b\]8;;(https://claude\.ai/code/session_[A-Za-z0-9]+)[^\x07\x1b]*(?:\x07|\x1b\\)([^\x07\x1b]*)`)
+	folderLink   = regexp.MustCompile(`https://claude\.ai/code\?environment=env_[A-Za-z0-9]+`)
+	reconnecting = regexp.MustCompile(`^\W*Reconnecting\b`)
 )
 
 // claudeLink finds where to talk to an agent in what its server printed: its
 // conversation when there is one to choose, otherwise its folder.
 func claudeLink(out, name string) string {
-	current := out
-	if i := strings.LastIndex(out, "\x1b[J"); i >= 0 {
-		current = out[i:]
-	}
-	found := sessionLink.FindAllStringSubmatch(current, -1)
-	for _, f := range found {
-		if len(found) == 1 || f[2] == name {
-			return f[1]
+	// The server does not draw its status again once it is back from a cut of
+	// the network: the last one that has a link counts.
+	for _, status := range slices.Backward(strings.Split(out, clearDown)) {
+		found := sessionLink.FindAllStringSubmatch(status, -1)
+		for _, f := range found {
+			if len(found) == 1 || f[2] == name {
+				return f[1]
+			}
+		}
+		if links := folderLink.FindAllString(status, -1); len(links) > 0 {
+			return links[len(links)-1]
 		}
 	}
-	links := folderLink.FindAllString(out, -1)
-	if len(links) == 0 {
-		return ""
-	}
-	return links[len(links)-1]
+	return ""
 }
 
-// link reads the address of an agent from its output since it started.
-func (m *Manager) link(ctx context.Context, r Remote) string {
-	since := r.Since
-	if r.Place == PlaceKubernetes { // it prints before its unit counts as started
-		since = time.Time{}
+// clearDown clears the screen from the cursor on.
+const clearDown = "\x1b[J"
+
+// lostClaude tells whether a server said last that it is cut off from Claude.
+func lostClaude(out string) bool {
+	out = strings.TrimSpace(out)
+	last := out[strings.LastIndexByte(out, '\n')+1:]
+	if i := strings.LastIndex(last, clearDown); i >= 0 {
+		last = last[i+len(clearDown):]
 	}
-	return claudeLink(m.output(ctx, r.ID, since, 200), r.Name)
+	return reconnecting.MatchString(last)
+}
+
+// seenLink is the address that an agent printed in its run since then.
+type seenLink struct {
+	since time.Time
+	url   string
+}
+
+// reach reads from an agent's output since it started where to talk to it, and
+// whether it is cut off from Claude.
+func (m *Manager) reach(ctx context.Context, r Remote) (link string, offline bool) {
+	out := m.output(ctx, r.ID, r.Since, 200)
+	link = claudeLink(out, r.Name)
+	if settled := time.Since(r.Since) > startingFor; link == "" && settled {
+		// Each cut of the network adds lines, until the link is far above.
+		if seen, ok := m.links.Load(r.ID); ok && seen.(seenLink).since.Equal(r.Since) {
+			return seen.(seenLink).url, lostClaude(out)
+		}
+		link = claudeLink(m.output(ctx, r.ID, r.Since, 20000), r.Name)
+	} else if link == "" {
+		return "", lostClaude(out)
+	}
+	m.links.Store(r.ID, seenLink{r.Since, link})
+	return link, lostClaude(out)
 }
 
 // output returns the last lines a server printed, as it printed them.

@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/session"
 )
 
 // Opening a terminal must not interrupt the preparation of the same agent.
@@ -126,6 +128,55 @@ func TestNothingEndsAnUpdate(t *testing.T) {
 	<-a.sessions[id].Done()
 	if _, err := a.startTool(t.Context(), "claude-x", adapter.Method{ID: "shell", Argv: []string{"true"}}, nil); err != nil {
 		t.Errorf("after it: %v", err)
+	}
+}
+
+func TestOneSessionPerSlot(t *testing.T) {
+	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	var started []*session.Session
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, s, err := a.begin(t.Context(), "claude-x", adapter.Method{ID: "shell", Argv: []string{"sleep", "60"}}, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			started = append(started, s)
+		})
+	}
+	wg.Wait()
+	last := a.sessions[a.byHarness["claude-x"]]
+	for _, s := range started {
+		if s != last {
+			ends(t, s)
+		}
+	}
+	if state, _ := last.State(); state != session.StateRunning || len(a.sessions) != 1 {
+		t.Errorf("the last one is %s, of %d", state, len(a.sessions))
+	}
+
+	open := map[string]string{"claude-x": a.byHarness["claude-x"]}
+	a.endRemoved(open, []remote.Remote{{ID: "claude-x"}})
+	if state, _ := last.State(); state != session.StateRunning {
+		t.Error("its agent is still there")
+	}
+	a.endRemoved(open, nil)
+	ends(t, last)
+	if len(a.sessions)+len(a.byHarness)+len(a.artifacts) != 0 {
+		t.Errorf("kept %v, %v", a.sessions, a.byHarness)
+	}
+}
+
+func ends(t *testing.T, s *session.Session) {
+	t.Helper()
+	select {
+	case <-s.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("a session runs on, out of reach")
 	}
 }
 

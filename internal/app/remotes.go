@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -33,9 +34,14 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		v.Unavailable = err.Error()
 		return v
 	}
+	a.mu.Lock()
+	open := maps.Clone(a.byHarness)
+	a.mu.Unlock()
 	list, err := a.cfg.Remotes.List(ctx)
 	if err != nil {
 		a.cfg.Logf("list remotes: %v", err)
+	} else {
+		a.endRemoved(open, list)
 	}
 	a.answerClaude(list)
 	v.Remotes = append(v.Remotes, list...)
@@ -55,7 +61,8 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	a.mu.Lock()
 	for slot, id := range a.byHarness {
 		s := a.sessions[id]
-		if _, isHarness := adapter.Get(slot); s == nil || (isHarness && s.Method().ID != "create") {
+		_, isHarness := adapter.Get(slot)
+		if s == nil || isHarness && s.Method().ID != "create" {
 			continue
 		}
 		state, _ := s.State()
@@ -70,6 +77,26 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	}
 	a.mu.Unlock()
 	return v
+}
+
+// endRemoved ends the sessions, of those open before the agents were listed,
+// whose agent is gone. A setup has none yet.
+func (a *App) endRemoved(open map[string]string, list []remote.Remote) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for slot, id := range open {
+		s := a.sessions[id]
+		if _, isHarness := adapter.Get(slot); isHarness || s == nil || s.Method().ID == "create" ||
+			slices.ContainsFunc(list, func(r remote.Remote) bool { return r.ID == slot }) {
+			continue
+		}
+		s.Cancel()
+		delete(a.sessions, id)
+		if a.byHarness[slot] == id {
+			delete(a.byHarness, slot)
+			delete(a.artifacts, slot)
+		}
+	}
 }
 
 // Projects implements kiosk.Controller.
@@ -463,7 +490,7 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
-				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.AsksConsent))
+				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.Offline, r.AsksConsent))
 			}
 			if last != nil && !slices.Equal(last, now) {
 				a.remotesChanged()

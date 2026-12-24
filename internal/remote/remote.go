@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -67,6 +68,8 @@ type Remote struct {
 	Link string `json:"link,omitempty"`
 	// Starting is set for the moment a server takes to say it.
 	Starting bool `json:"starting,omitempty"`
+	// Offline is set while it runs without a connection to Claude.
+	Offline bool `json:"offline,omitempty"`
 	// AsksConsent is set while Claude waits for its user to allow Remote
 	// Control, which it asks once per login.
 	AsksConsent bool `json:"asks_consent,omitempty"`
@@ -119,6 +122,7 @@ type Manager struct {
 	own atomic.Pointer[supervisor] // set while this process runs the agents
 	// onSystemd is set once systemd answered, not to ask it before each call.
 	onSystemd atomic.Bool
+	links     sync.Map // remote id -> seenLink
 }
 
 // Home is the home directory the manager works in.
@@ -228,7 +232,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 				r.Why = why(r.Log)
 			}
 		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
-			r.Link = m.link(ctx, r)
+			r.Link, r.Offline = m.reach(ctx, r)
 			r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
 		}
 		remotes = append(remotes, r)
