@@ -28,6 +28,9 @@ function signedOut(harness) {
   return !!h && (h.source === "none" || h.validity === "invalid");
 }
 
+// Codex and opencode have one agent each: it goes by their name.
+const nameOfAgent = (r) => (r.harness === "claude" ? r.name : NAMES[r.harness]);
+
 const isolated = (r) => r.place !== "host" && !!r.place;
 // Isolated agents of this server have one login in common.
 const sharesLogin = (r) => r.place === "container" || r.place === "microvm";
@@ -37,9 +40,10 @@ function needsLogin(r) {
   return r.harness !== "opencode" && signedOut(r.harness);
 }
 
-// Without its login, an isolated agent runs only for the moment it takes to
-// give up.
-const waitsForLogin = (r) => r.state !== "stopped" && needsLogin(r) && (isolated(r) || r.state !== "running");
+// Without its login, an agent runs only for the moment it takes to give up. One
+// of the server that keeps running proves that a login said invalid works.
+const waitsForLogin = (r) => r.state !== "stopped" && needsLogin(r)
+  && (isolated(r) || r.state !== "running" || view(r.harness).source === "none");
 
 // Sessions of agents: which kind each server-side method is.
 const TOOL_OF_METHOD = { create: "create", remote: "connect", shell: "shell" };
@@ -135,7 +139,7 @@ function waitingGroups() {
 }
 
 function signInTo(r) {
-  if (!isolated(r)) { openSheet(r.harness); return undefined; }
+  if (!isolated(r)) return signInOnServer(r.harness);
   if (state.remote !== r.id) openRemote(r.id);
   return state.sessions[r.id] && state.sessions[r.id].state === "running" ? undefined : remoteSession(r, "login");
 }
@@ -147,7 +151,7 @@ function renderNextStep() {
     const box = el("div", "callout");
     const text = el("div");
     text.append(el("h2", null, `Sign in to ${who}`),
-      el("p", null, group.length > 1 ? `${group.length} agents are waiting for it.` : `${group[0].name} is waiting for it.`));
+      el("p", null, group.length > 1 ? `${group.length} agents are waiting for it.` : group[0].harness === "claude" ? `${group[0].name} is waiting for it.` : "Your agent is waiting for it."));
     const started = group.find((r) => state.sessions[r.id] && state.sessions[r.id].state === "running" && !state.sessions[r.id].tool);
     box.append(text, actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl));
     nextStepEl.append(box);
@@ -238,7 +242,7 @@ function renderRemotes() {
     let about = r.harness === "claude" ? capital(`${isolated(r) || onlyPlace(r) ? "" : "sees the whole server, "}${asks(r.access)}`) : "All projects of this server";
     if (r.parent) about += `, started by ${parentName(r)}`;
     if (status[1] === "bad" && r.log && r.log.length) about = r.log[r.log.length - 1];
-    remoteListEl.append(agentRow(r.id, r.harness === "claude" ? r.name : NAMES[r.harness], about, status));
+    remoteListEl.append(agentRow(r.id, nameOfAgent(r), about, status));
   }
   const none = !remoteListEl.childElementCount;
   remoteListEl.hidden = none;
@@ -377,7 +381,7 @@ function renderRemoteSheet() {
   const r = state.remotes.remotes.find((x) => x.id === id);
   const s = state.sessions[id];
   if (!r && !s) { closeSheet(); return; }
-  const name = r ? (r.harness === "claude" ? r.name : NAMES[r.harness]) : s.title || "New agent";
+  const name = r ? nameOfAgent(r) : s.title || "New agent";
   sheetName.textContent = s && !s.tool ? `Sign in to ${s.site ? siteName(s.site) : r ? NAMES[r.harness] : "Claude"}` : name;
   if (s) { renderFlow({ name: id, synced: false }, s); return; }
   closeTerm();
@@ -428,6 +432,7 @@ function renderRemoteSheet() {
   if (r.harness === "claude" && r.place !== "kubernetes") {
     menu.append(menuItem("Change its settings", onlyPlace(r) ? "Name, whether it asks you first" : "Name, what it sees, whether it asks you first", async () => renderChangeForm(r)));
   }
+  if (r.url) menu.append(menuItem("Change its address", r.url, async () => renderAddress(r)));
   if (isolated(r)) {
     menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
     if (!sharesLogin(r)) {
@@ -484,7 +489,7 @@ function talk(r) {
   } else if (r.url) {
     sheetBody.append(el("p", "hint", `Open at ${r.url}.`), actionBtn("Pair a phone", "primary wide", () => remoteSession(r, "connect")));
   } else {
-    sheetBody.append(el("p", "hint", "Only reachable on the server itself, at 127.0.0.1:4096. To use it from a phone, start it again with an address."));
+    sheetBody.append(el("p", "hint", "Your phone cannot reach it yet."), actionBtn("Set its address", "primary wide", async () => renderAddress(r)));
   }
 }
 
@@ -656,6 +661,7 @@ function projectPicker(picked, onChange) {
       }
     }
     list.hidden = !list.childElementCount;
+    list.classList.toggle("unticked", !list.querySelector(".tick"));
     list.scrollTop = top;
   };
   search.addEventListener("input", draw);
@@ -785,6 +791,38 @@ function renderChangeForm(r) {
   sheetBody.append(form);
 }
 
+// addressField is where a phone reaches opencode.
+function addressField(value = "") {
+  const url = textInput("remote-url", "https://my-server.my-tailnet.ts.net:8443");
+  url.type = "url";
+  url.value = value;
+  return { url, row: field("Address for your phone", url, "Where you make port 4096 of the server reachable, for example with `tailscale serve`.") };
+}
+
+// renderAddress sets the address of an opencode that exists.
+function renderAddress(r) {
+  state.remote = "new"; // keeps background refreshes from redrawing the form
+  sheetName.textContent = nameOfAgent(r);
+  sheetBody.textContent = "";
+  const form = el("form", "remote-form");
+  const { url, row } = addressField(r.url);
+  url.required = true;
+  const go = el("button", "btn primary wide", r.state === "stopped" ? "Save" : "Save and restart");
+  go.type = "submit";
+  form.append(row, go);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    go.disabled = true;
+    try {
+      state.remote = (await api("/api/remotes", { harness: r.harness, url: url.value.trim() })).id;
+      await refreshRemotes();
+    } catch (err) { toastError(err); }
+    go.disabled = false;
+  });
+  sheetBody.append(form);
+  url.focus({ preventScroll: true });
+}
+
 // lastSettings are those of the agent added or changed last, on any device.
 function lastSettings() {
   const last = state.remotes.remotes.filter((r) => r.harness === "claude" && r.place !== "kubernetes")
@@ -886,11 +924,10 @@ function renderOtherForm(harness) {
   sheetName.textContent = `Start ${NAMES[harness]}`;
   sheetBody.textContent = "";
   const form = el("form", "remote-form");
-  const url = textInput("remote-url", "https://my-server.my-tailnet.ts.net:8443");
-  url.type = "url";
+  const { url, row } = addressField();
   form.append(el("p", "hint", `${NAMES[harness]} sees the whole server: all your projects, files, tools and accounts.`));
   if (harness === "codex") form.append(el("p", "hint", "Experimental: it may not work on this server."));
-  else form.append(field("Address for your phone (optional)", url, "Where you make port 4096 of the server reachable."));
+  else form.append(row);
   const go = el("button", "btn primary wide", `Start ${NAMES[harness]}`);
   go.type = "submit";
   const back = el("button", "linkish", "Use Claude instead");

@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/remote"
 )
 
@@ -99,5 +102,52 @@ func TestWatch(t *testing.T) {
 	}
 	if got := run(&watch{}, 60, always(agent("a", endsSoon), agent("b", endsSoon))); got != "Sign in to Claude before Jan 12" {
 		t.Errorf("sign-in about to end: %s", got)
+	}
+}
+
+// Agents of the host share the sign-in of their CLI.
+func TestSignedOutHost(t *testing.T) {
+	list := []remote.Remote{
+		{ID: "claude-a", Name: "a", Harness: "claude", Place: remote.PlaceHost, State: remote.StateRetrying, NeedsLogin: true},
+		{ID: "claude-b", Name: "b", Harness: "claude", Place: remote.PlaceHost, State: remote.StateRetrying, NeedsLogin: true},
+		{ID: "codex", Name: "codex", Harness: "codex", Place: remote.PlaceHost, State: remote.StateRetrying, NeedsLogin: true},
+	}
+	got := needsOf(list, time.Now())
+	if len(got) != 2 || got["login claude"].title != "2 agents need you" || got["login claude"].text != "Sign in to Claude on hauth's page: a, b." {
+		t.Errorf("claude: %+v", got)
+	}
+	if n := got["login codex"]; n.title != "Codex needs you" || n.text != "Sign in to Codex on hauth's page." {
+		t.Errorf("codex: %+v", n)
+	}
+}
+
+func TestWithLogins(t *testing.T) {
+	if _, ok := adapter.Get("fake"); !ok {
+		adapter.Register(fake.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}, "/nonexistent/fakecli"))
+	}
+	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	needs := func(st adapter.Status, r remote.Remote) bool {
+		a.status["fake"] = cachedStatus{st: st, at: time.Now()}
+		list := []remote.Remote{r}
+		got := a.withLogins(t.Context(), list)[0].NeedsLogin
+		if list[0].NeedsLogin {
+			t.Error("it changed the caller's list")
+		}
+		return got
+	}
+	none, expired := adapter.Status{Source: adapter.SourceNone}, adapter.Status{Source: adapter.SourceEnv, Valid: adapter.ValidityInvalid}
+	down := remote.Remote{Harness: "fake", Place: remote.PlaceHost, State: remote.StateRetrying}
+	if !needs(none, down) || !needs(expired, down) {
+		t.Error("a signed-out CLI went unnoticed")
+	}
+	if needs(adapter.Status{Source: adapter.SourceEnv}, down) {
+		t.Error("it is signed in: it fails for another reason")
+	}
+	up := down
+	up.State = remote.StateRunning
+	sandboxed := down
+	sandboxed.Place = remote.PlaceContainer
+	if needs(none, up) || needs(none, sandboxed) {
+		t.Error("only agents of the host that are down depend on this sign-in")
 	}
 }

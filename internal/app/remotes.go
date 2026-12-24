@@ -431,7 +431,7 @@ func (a *App) pollRemotes(ctx context.Context) {
 				alertTo = to
 			}
 			if alertTo != "" {
-				for key, n := range a.needs.due(list, time.Now()) {
+				for key, n := range a.needs.due(a.withLogins(ctx, list), time.Now()) {
 					a.tell(n, func(arrived bool) { a.needs.settle(key, arrived) })
 				}
 			}
