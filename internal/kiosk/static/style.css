@@ -35,6 +35,8 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+html { scrollbar-width: thin; scrollbar-color: var(--faint) transparent; }
+
 body {
   min-height: 100dvh;
   padding-bottom: env(safe-area-inset-bottom);
@@ -262,6 +264,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 
 .sheet-body {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 16px 18px 22px;
 }
 
@@ -739,9 +743,9 @@ body.sheet-open .sheet { transform: translateY(0); }
 .picker .row.project { grid-template-columns: 22px minmax(0, 1fr) auto; }
 .picker .row[aria-checked="true"] { background: color-mix(in srgb, var(--brass) 9%, var(--surface)); }
 .picker .when { color: var(--muted); font-size: 13px; }
-.tick { width: 20px; height: 20px; border: 1.5px solid var(--muted); border-radius: 6px; }
+.tick, .check input { width: 20px; height: 20px; border: 1.5px solid var(--muted); border-radius: 6px; }
 
-[aria-checked="true"] > .tick {
+[aria-checked="true"] > .tick, .check input:checked {
   border-color: var(--brass);
   background: var(--brass) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5 6.5 11.5 12.5 4.5' fill='none' stroke='%23241a06' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
 }
@@ -776,7 +780,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 
 .check[hidden] { display: none; }
 .check { display: flex; gap: 12px; align-items: flex-start; margin: 4px 0 14px; font-size: 14px; }
-.check input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--brass); }
+.check input { flex: none; margin: 0; appearance: none; }
 
 .alerts { margin-top: 12px; }
 .how-to { margin: 0 0 18px; padding-left: 20px; color: var(--muted); }

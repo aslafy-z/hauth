@@ -274,7 +274,7 @@ func (s *Server) checkAccess(next http.Handler) http.Handler {
 		key, err := s.key()
 		if err != nil || key != "" {
 			switch r.URL.Path {
-			case "/healthz", "/open.html", "/open.js", "/style.css": // nothing to hide
+			case "/healthz", "/open.html", "/open.js", "/style.css", "/icon.png", "/manifest.json": // nothing to hide
 				next.ServeHTTP(w, r)
 				return
 			}
