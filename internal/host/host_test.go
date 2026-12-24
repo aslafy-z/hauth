@@ -329,3 +329,14 @@ func TestDoctorReadsTheKey(t *testing.T) {
 		t.Errorf("with a lost key: %q", got)
 	}
 }
+
+func TestUserWithoutUSER(t *testing.T) {
+	t.Setenv("USER", "")
+	h, _ := newHost(t, &machine{}, 0)
+	if got := h.user(); got != "root" {
+		t.Errorf("uid 0 is %q", got)
+	}
+	if h, _ = newHost(t, &machine{}, 987654321); h.user() != "987654321" {
+		t.Errorf("an unknown uid is %q", h.user())
+	}
+}
