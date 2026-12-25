@@ -1201,3 +1201,39 @@ func TestDeleteWithNothingHere(t *testing.T) {
 		t.Errorf("one has %q", got)
 	}
 }
+
+// The store took a sign-out and did not say so. The next change does not pass
+// either: the sign-out is not done a second time, on a newer login.
+func TestSignOutIsDoneOnce(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	inner := file.New(t.TempDir())
+	st := &moving{Store: inner}
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, inner, "two")
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	fail := func() error { return errDown }
+	one.put(t, a, "a=1")
+	st.after = fail
+	if err := one.sync.SignedOut(ctx, a.name, "b"); !errors.Is(err, errDown) {
+		t.Error(err)
+	}
+	one.put(t, a, "a=2")
+	st.before = fail
+	if _, err := one.sync.PushHarness(ctx, a.name, false); !errors.Is(err, errDown) {
+		t.Error(err)
+	}
+	held, err := two.sync.Hold(ctx, a.name)
+	must(t, err)
+	two.put(t, a, "a=1 b=9")
+	must(t, held.SignedIn(ctx, "b"))
+	held.Release()
+	for range 2 {
+		one.follow(t, a)
+		two.follow(t, a)
+	}
+	if there, stored := two.logins(t, a), inStore(t, inner, a); there != "a=2 b=9" || stored != there {
+		t.Errorf("two %q, stored %q", there, stored)
+	}
+}

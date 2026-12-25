@@ -105,6 +105,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		if was := c.record.Logins[login]; c.there[login] == hash && was != hash {
 			set(c.record.Logins, login, hash)
 			c.record.Past = join(c.record.Past, each(map[string]string{login: was}))
+			c.record.Leaving = slices.DeleteFunc(c.record.Leaving, func(name string) bool { return name == login })
 		}
 	}
 	c.base = maps.Clone(c.record.Logins)
