@@ -73,7 +73,14 @@ func alive(pidFile string) bool {
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	if runtime.GOOS != "linux" {
-		return pid > 0 && syscall.Kill(pid, 0) == nil
+		// macOS shows a killed process for a few milliseconds more.
+		for range 50 {
+			if pid <= 0 || syscall.Kill(pid, 0) != nil {
+				return false
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		return true
 	}
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	return err == nil && !strings.Contains(string(stat), ") Z ")
