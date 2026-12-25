@@ -14,16 +14,8 @@ import (
 
 func testBundle(t *testing.T, harness, content string) bundle.Bundle {
 	t.Helper()
-	home := t.TempDir()
-	rel := filepath.Join(".config", harness, "creds.json")
-	if err := os.MkdirAll(filepath.Dir(filepath.Join(home, rel)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, rel), []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pattern := ".config/" + harness + "/creds.json"
-	b, err := bundle.Pack(home, harness, "ws-test", []string{pattern}, []string{pattern}, nil, nil)
+	rel := ".config/" + harness + "/creds.json"
+	b, err := bundle.Build(harness, "ws-test", map[string][]byte{rel: []byte(content)}, []string{rel})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +27,7 @@ func TestPutGetRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	b := testBundle(t, "gh", "tok-v1")
 
-	if _, _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("Get on empty store: want ErrNotFound, got %v", err)
 	}
 	rev, err := s.Put(ctx, "alice", "gh", b, "")
@@ -45,7 +37,7 @@ func TestPutGetRoundtrip(t *testing.T) {
 	if rev != "1" {
 		t.Fatalf("first rev: want 1, got %s", rev)
 	}
-	got, gotRev, _, err := s.Get(ctx, "alice", "gh")
+	got, gotRev, err := s.Get(ctx, "alice", "gh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,44 +66,6 @@ func TestPutCAS(t *testing.T) {
 	}
 }
 
-func TestLeaseLifecycle(t *testing.T) {
-	s := New(t.TempDir())
-	ctx := context.Background()
-	ttl := 100 * time.Millisecond
-
-	// Leases exist independently of bundles.
-	l, err := s.Acquire(ctx, "alice", "claude", "wsA", ttl)
-	if err != nil || l.Holder != "wsA" {
-		t.Fatalf("acquire on empty entry: %+v %v", l, err)
-	}
-	if l2, err := s.Acquire(ctx, "alice", "claude", "wsB", ttl); !errors.Is(err, store.ErrLeaseHeld) {
-		t.Fatalf("second acquire: want ErrLeaseHeld, got %+v %v", l2, err)
-	} else if l2.Holder != "wsA" {
-		t.Fatalf("ErrLeaseHeld should carry current holder, got %q", l2.Holder)
-	}
-	if _, err := s.Acquire(ctx, "alice", "claude", "wsA", ttl); err != nil {
-		t.Fatalf("re-acquire by holder should renew: %v", err)
-	}
-	if _, err := s.Renew(ctx, "alice", "claude", "wsB", ttl); !errors.Is(err, store.ErrLeaseHeld) {
-		t.Fatalf("renew by non-holder: want ErrLeaseHeld, got %v", err)
-	}
-	if err := s.Release(ctx, "alice", "claude", "wsB"); err != nil {
-		t.Fatalf("release by non-holder must be a no-op: %v", err)
-	}
-	if err := s.Release(ctx, "alice", "claude", "wsA"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Acquire(ctx, "alice", "claude", "wsB", ttl); err != nil {
-		t.Fatalf("acquire after release: %v", err)
-	}
-
-	// Expiry: a stopped workspace loses the lease on its own.
-	time.Sleep(ttl + 20*time.Millisecond)
-	if l, err := s.Acquire(ctx, "alice", "claude", "wsC", ttl); err != nil || l.Holder != "wsC" {
-		t.Fatalf("takeover after expiry: %+v %v", l, err)
-	}
-}
-
 func TestListAndDelete(t *testing.T) {
 	s := New(t.TempDir())
 	ctx := context.Background()
@@ -134,18 +88,96 @@ func TestListAndDelete(t *testing.T) {
 			t.Fatalf("entry metadata: %+v", e)
 		}
 	}
-	if err := s.Delete(ctx, "alice", "gh"); err != nil {
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{Past: map[string][]string{"": {"x"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("get after delete: want ErrNotFound, got %v", err)
 	}
 	if entries, _ := s.List(ctx, "alice"); len(entries) != 1 {
 		t.Fatalf("list after delete: want 1 entry, got %v", entries)
 	}
 	for _, name := range []string{"gh", "never-stored"} {
-		if err := s.Delete(ctx, "alice", name); !errors.Is(err, store.ErrNotFound) {
+		if err := s.Delete(ctx, "alice", name, store.AnyRev, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("deleting %s, which is not there: want ErrNotFound, got %v", name, err)
+		}
+	}
+}
+
+// Another process may hang with the lock: whoever waits gives up in time.
+func TestLockGivesUp(t *testing.T) {
+	s := New(t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := s.withLock(ctx, s.harnessDir("alice", "gh"), func() error {
+		_, _, err := New(s.root).Get(ctx, "alice", "gh")
+		return err
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v", err)
+	}
+	if _, _, err := s.Get(context.Background(), "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the lock stays: %v", err)
+	}
+}
+
+// A revision is never given twice: whoever read the entry before a Delete cannot
+// write over the one after it.
+func TestRevisionsAfterADelete(t *testing.T) {
+	s := New(t.TempDir())
+	ctx := context.Background()
+	before, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{Past: map[string][]string{"": {"x"}}}); err != nil {
+		t.Fatal(err)
+	}
+	b, rev, err := s.Get(ctx, "alice", "gh")
+	if !errors.Is(err, store.ErrDeleted) || rev != "" || len(b.Manifest.Past) != 1 {
+		t.Errorf("after a delete: %+v, rev %q, %v", b.Manifest, rev, err)
+	}
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
+		t.Error(err)
+	}
+	if b, _, _ := s.Get(ctx, "alice", "gh"); len(b.Manifest.Past) != 1 {
+		t.Error("a second delete forgets what the first one kept")
+	}
+	if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "b"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), before); !errors.Is(err, store.ErrCASConflict) {
+		t.Errorf("a write over what came after the delete: %v", err)
+	}
+}
+
+// What cannot be read is not taken for an empty store, which others would fill.
+func TestUnreadable(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{revFile, deletedFile} {
+		s := New(t.TempDir())
+		if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), ""); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(s.harnessDir("alice", "gh"), name)
+		if err := errors.Join(os.RemoveAll(filepath.Join(s.harnessDir("alice", "gh"), revFile)), os.Mkdir(path, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, got := s.Get(ctx, "alice", "gh")
+		_, put := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "b"), "")
+		for call, err := range map[string]error{"get": got, "put": put} {
+			if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrCASConflict) {
+				t.Errorf("%s with an unreadable %s: %v", call, name, err)
+			}
+		}
+		if name == deletedFile {
+			continue
+		}
+		if _, err := s.List(ctx, "alice"); err == nil {
+			t.Error("list says nothing")
+		}
+		if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{}); err == nil || errors.Is(err, store.ErrNotFound) {
+			t.Errorf("delete: %v", err)
 		}
 	}
 }

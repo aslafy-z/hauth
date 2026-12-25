@@ -104,6 +104,14 @@ func (g *ghAdapter) logins() []common.HostEntry {
 	return Logins(data)
 }
 
+func (g *ghAdapter) Logins(_ string, content []byte) map[string]string {
+	return common.HostLogins(content, "", "oauth_token", func(e common.HostEntry) bool { return e.Fields["user"] != "" })
+}
+
+func (g *ghAdapter) SetLogins(_ string, content, from []byte, names []string) []byte {
+	return common.SetHosts(content, from, "", names)
+}
+
 func (g *ghAdapter) Hosts() []string { return common.HostNames(g.logins()) }
 
 var statusAcctRe = regexp.MustCompile(`account (\S+)|Logged in to \S+ as (\S+)`)
@@ -163,6 +171,5 @@ func (g *ghAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(g.cfg.Home, g.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(g.cfg.StateDir, g.Name())
 	return nil
 }

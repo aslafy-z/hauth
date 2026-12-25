@@ -2,6 +2,7 @@ package glab
 
 import (
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,26 +94,24 @@ func TestProbe(t *testing.T) {
 
 // glab notes when it last looked for a new version in the file that says who
 // is signed in: that must not look like another login.
-func TestIdentity(t *testing.T) {
-	read := adapter.ReadIdentity(New(testCfg(t)))
-	id := func(content string) string { return string(read(configPath, []byte(content))) }
-	if id(signedIn) != id("last_update_check_timestamp: 2026\n"+signedIn) {
+func TestLogins(t *testing.T) {
+	r := New(testCfg(t)).(adapter.LoginReader)
+	read := func(content string) map[string]string { return r.Logins(configPath, []byte(content)) }
+	want := read(signedIn)
+	if len(want) != 1 || want["gitlab.example.com"] == "" {
+		t.Fatalf("%q", want)
+	}
+	if got := read("last_update_check_timestamp: 2026\n" + signedIn); !maps.Equal(got, want) {
 		t.Error("a setting changed who is signed in")
 	}
-	if id(signedIn) == id(strings.Replace(signedIn, "abc", "abd", 1)) {
+	if got := read(strings.Replace(signedIn, "abc", "abd", 1)); maps.Equal(got, want) {
 		t.Error("another token is the same login")
 	}
-}
-
-func TestStoreOnlyTakesTokens(t *testing.T) {
-	f := New(testCfg(t)).(adapter.FileFilter)
-	for content, want := range map[string]bool{
-		untouched: false, signedIn: true,
-		"hosts:\n    gitlab.com:\n        use_keyring: \"true\"\n        user: jo\n": false,
-	} {
-		if _, ok := f.FilterFile(configPath, []byte(content)); ok != want {
-			t.Errorf("%q: %v", content, ok)
-		}
+	if got := read(untouched); len(got) != 0 {
+		t.Errorf("nobody is signed in: %q", got)
+	}
+	if got := read("hosts:\n    gitlab.com:\n        use_keyring: \"true\"\n        user: jo\n"); got["gitlab.com"] != adapter.InKeyring {
+		t.Errorf("in the keyring: %q", got)
 	}
 }
 
@@ -234,4 +233,15 @@ func TestRenewOthersWithASlowServer(t *testing.T) {
 			t.Errorf("running %v, asked %d, after %v", running, asked, time.Since(start))
 		}
 	})
+}
+
+// The logins of another machine come without its settings.
+func TestSetLoginsKeepsSettings(t *testing.T) {
+	r := New(testCfg(t)).(adapter.LoginReader)
+	const local = "editor: vim\n# servers\nhosts:\n    gitlab.com:\n        token: old\n\n# last\nhost: gitlab.com\n"
+	const stored = "editor: nano\nhosts:\n    gitlab.com:\n        token: new\n    git.example.com:\n        token: other\nlast_update_check_timestamp: 2026\n"
+	const want = "editor: vim\n# servers\nhosts:\n    gitlab.com:\n        token: new\n    git.example.com:\n        token: other\n\n# last\nhost: gitlab.com\n"
+	if got := string(r.SetLogins(configPath, []byte(local), []byte(stored), []string{"gitlab.com", "git.example.com"})); got != want {
+		t.Errorf("got:\n%s", got)
+	}
 }

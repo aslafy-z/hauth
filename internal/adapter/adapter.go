@@ -71,8 +71,8 @@ const (
 	// RefreshStable: files change only on explicit login/logout. Everyone
 	// restores, last writer wins, push on content change.
 	RefreshStable
-	// RefreshRotating: the CLI rewrites tokens on its own. Exactly one
-	// workspace holds the lease and pushes; others restore once.
+	// RefreshRotating: the CLI rewrites tokens on its own, and the old
+	// ones often no longer work. The workspaces follow whoever renewed last.
 	RefreshRotating
 )
 
@@ -162,6 +162,9 @@ type Method struct {
 	// Grace is how long a canceled command gets to clean up after a SIGTERM.
 	// Without it, the command is killed at once.
 	Grace time.Duration
+	// Aside marks a command that signs in to nothing here, as one that prints a
+	// token to use elsewhere.
+	Aside bool
 	// Untrusted commands get a terminal of their own: one that they share with a
 	// shell lets them type into it.
 	Untrusted bool
@@ -213,20 +216,29 @@ type FileFilter interface {
 	FilterFile(rel string, content []byte) (out []byte, ok bool)
 }
 
-// IdentityReader is optionally implemented by adapters whose identity files
-// also hold things the CLI changes by itself. It reduces a file to what tells
-// who is signed in.
-type IdentityReader interface {
-	Identity(rel string, content []byte) []byte
+// FileMerger is optionally implemented by adapters that filter a file: it puts
+// what a bundle holds of it into the one that is here.
+type FileMerger interface {
+	MergeFile(rel string, local, stored []byte) []byte
 }
 
-// ReadIdentity returns the IdentityReader of a, or nil.
-func ReadIdentity(a Adapter) func(rel string, content []byte) []byte {
-	if r, ok := a.(IdentityReader); ok {
-		return r.Identity
-	}
-	return nil
+// LoginReader is optionally implemented by adapters whose identity files hold
+// several logins, or a login beside other things. Without it, the identity files
+// together are one login.
+type LoginReader interface {
+	// Logins returns what a file says of each login, by server or provider, or
+	// under "" when the CLI has only one. There is none when nobody is signed
+	// in, whatever the CLI leaves in the file.
+	Logins(rel string, content []byte) map[string]string
+
+	// SetLogins returns content with the named logins as from has them, and
+	// without those that it does not have.
+	SetLogins(rel string, content, from []byte, names []string) []byte
 }
+
+// InKeyring is what LoginReader says of a login whose token is in the keyring of
+// this machine: it cannot be stored, nor replaced by a stored one.
+const InKeyring = "in the keyring"
 
 // Env returns the ordered env var names from EnvAuth.
 func EnvVars(a Adapter) []string {

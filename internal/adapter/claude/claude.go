@@ -5,11 +5,14 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -35,6 +38,9 @@ var settingsKeep = []string{
 	"autoUpdates",
 	"theme",
 }
+
+// settingsOfLogin are those that say whose login it is.
+var settingsOfLogin = []string{"oauthAccount", "userID"}
 
 type claudeAdapter struct {
 	cfg common.Config
@@ -140,6 +146,7 @@ func (c *claudeAdapter) Methods() []adapter.Method {
 			// Control refuses that token; it is for scripts only.
 			ID:      "token",
 			Title:   "Create a token for scripts",
+			Aside:   true,
 			Argv:    []string{"claude", "setup-token"},
 			Detect:  codeDetector,
 			Input:   adapter.InputCode,
@@ -192,8 +199,50 @@ func (c *claudeAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(c.cfg.Home, []string{credentialsRel}); err != nil {
 		return err
 	}
-	source.ClearRestored(c.cfg.StateDir, c.Name())
 	return nil
+}
+
+// MergeFile brings the account of a login into ~/.claude.json, and the settings
+// that this machine does not have. One that cannot be read is left alone: Claude
+// may be writing it.
+func (c *claudeAdapter) MergeFile(_ string, local, stored []byte) []byte {
+	if len(bytes.TrimSpace(local)) == 0 {
+		return stored
+	}
+	return common.EditJSON(local, func(here map[string]json.RawMessage) {
+		var from map[string]json.RawMessage
+		_ = json.Unmarshal(stored, &from)
+		for _, k := range settingsKeep {
+			v, ok := from[k]
+			if _, has := here[k]; ok && (!has || slices.Contains(settingsOfLogin, k)) {
+				here[k] = v
+			}
+		}
+	})
+}
+
+// loginKey is where the credentials file has the login. Beside it are the
+// secrets of MCP servers and plugins.
+const loginKey = "claudeAiOauth"
+
+func (c *claudeAdapter) Logins(_ string, content []byte) map[string]string {
+	var m map[string]json.RawMessage
+	var login struct{ AccessToken, RefreshToken string }
+	if json.Unmarshal(content, &m) != nil || json.Unmarshal(m[loginKey], &login) != nil || login.AccessToken+login.RefreshToken == "" {
+		return nil
+	}
+	return map[string]string{"": common.PlainJSON(m[loginKey])}
+}
+
+// SetLogins keeps all that content has beside the login.
+func (c *claudeAdapter) SetLogins(_ string, content, from []byte, _ []string) []byte {
+	var here map[string]json.RawMessage
+	_ = json.Unmarshal(content, &here)
+	delete(here, loginKey)
+	if from == nil {
+		from = []byte("{}")
+	}
+	return common.EditJSON(from, func(m map[string]json.RawMessage) { maps.Copy(m, here) })
 }
 
 // FilterFile keeps only the allowlisted keys of ~/.claude.json; the

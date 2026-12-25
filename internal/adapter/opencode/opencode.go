@@ -62,6 +62,37 @@ func (o *opencodeAdapter) Methods() []adapter.Method {
 	}
 }
 
+// Logins are those to each provider.
+func (o *opencodeAdapter) Logins(_ string, content []byte) map[string]string {
+	var providers map[string]json.RawMessage
+	if json.Unmarshal(content, &providers) != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for name, login := range providers {
+		if common.HoldsLogin(login) {
+			out[name] = common.PlainJSON(login)
+		}
+	}
+	return out
+}
+
+func (o *opencodeAdapter) SetLogins(_ string, content, from []byte, names []string) []byte {
+	var there map[string]json.RawMessage
+	_ = json.Unmarshal(from, &there)
+	if !json.Valid(content) {
+		content = []byte("{}")
+	}
+	return common.EditJSON(content, func(here map[string]json.RawMessage) {
+		for _, name := range names {
+			delete(here, name)
+			if login, ok := there[name]; ok {
+				here[name] = login
+			}
+		}
+	})
+}
+
 func (o *opencodeAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, error) {
 	src, detail := source.Resolve(o, o.cfg.Home, o.cfg.StateDir)
 	st := adapter.Status{Source: src, Detail: detail, Valid: adapter.ValidityUnknown, CheckedAt: time.Now()}
@@ -122,6 +153,5 @@ func (o *opencodeAdapter) Logout(ctx context.Context, src adapter.Source) error 
 	if err := common.RemoveFiles(o.cfg.Home, o.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(o.cfg.StateDir, o.Name())
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/store"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 func newStoreCmd(f *rootFlags) *cobra.Command {
@@ -41,7 +42,7 @@ func storeEnv(f *rootFlags) (*env, error) {
 func newStoreListCmd(f *rootFlags) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List the sign-ins in the store and which host holds each",
+		Short: "List the sign-ins in the store",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := storeEnv(f)
@@ -53,17 +54,13 @@ func newStoreListCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "CLI\tREV\tUPDATED\tBY\tLEASE")
+			fmt.Fprintln(w, "CLI\tREV\tUPDATED\tBY")
 			for _, en := range entries {
-				lease := ""
-				if en.Lease.Live(time.Now()) {
-					lease = fmt.Sprintf("%s (until %s)", en.Lease.Holder, en.Lease.ExpiresAt.Local().Format(time.TimeOnly))
-				}
 				updated := ""
 				if !en.UpdatedAt.IsZero() {
 					updated = en.UpdatedAt.Local().Format(time.DateTime)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", en.Harness, en.Rev, updated, en.Instance, lease)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", en.Harness, en.Rev, updated, en.Instance)
 			}
 			return w.Flush()
 		},
@@ -104,6 +101,9 @@ func newStorePushCmd(f *rootFlags) *cobra.Command {
 			}
 			for _, name := range names {
 				pushed, err := e.syncer.PushHarness(cmd.Context(), name, force)
+				if len(args) == 0 && errors.Is(err, syncer.ErrNoLogin) {
+					continue
+				}
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
@@ -114,7 +114,7 @@ func newStorePushCmd(f *rootFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "push even when the lease or source rules would skip it")
+	cmd.Flags().BoolVar(&force, "force", false, "store the sign-ins of this host in the place of the stored ones, wherever they come from")
 	return cmd
 }
 

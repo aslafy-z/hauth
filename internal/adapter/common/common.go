@@ -95,7 +95,7 @@ func (c Config) Abs(rel string) string {
 }
 
 // RemoveFiles deletes every existing file matching the adapter's patterns.
-// Only files under home that match are touched.
+// Only files under home that match are touched, with what they link to.
 func RemoveFiles(home string, patterns []string) error {
 	rels, err := bundle.ExpandGlobs(home, patterns)
 	if err != nil {
@@ -103,10 +103,7 @@ func RemoveFiles(home string, patterns []string) error {
 	}
 	var errs []error
 	for _, rel := range rels {
-		abs := filepath.Join(home, filepath.FromSlash(rel))
-		if err := os.Remove(abs); err != nil && !os.IsNotExist(err) {
-			errs = append(errs, err)
-		}
+		errs = append(errs, bundle.Remove(home, rel))
 	}
 	return errors.Join(errs...)
 }

@@ -70,6 +70,15 @@ func (c *codexAdapter) Methods() []adapter.Method {
 	}
 }
 
+func (c *codexAdapter) Logins(_ string, content []byte) map[string]string {
+	if !common.HoldsLogin(content, "auth_mode", "last_refresh") {
+		return nil
+	}
+	return map[string]string{"": common.PlainJSON(content)}
+}
+
+func (c *codexAdapter) SetLogins(_ string, _, from []byte, _ []string) []byte { return from }
+
 var emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 
 func (c *codexAdapter) Probe(ctx context.Context, cheap bool) (adapter.Status, error) {
@@ -142,6 +151,5 @@ func (c *codexAdapter) Logout(ctx context.Context, src adapter.Source) error {
 	if err := common.RemoveFiles(c.cfg.Home, c.Paths()); err != nil {
 		return err
 	}
-	source.ClearRestored(c.cfg.StateDir, c.Name())
 	return nil
 }

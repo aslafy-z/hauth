@@ -1,7 +1,10 @@
 // Package file implements the store on a local directory. It exists for
 // tests and for non-Coder use (a shared volume, a synced directory). Layout:
 //
-//	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, lease.json, rev}
+//	<root>/<user>/<harness>/{bundle.tar.gz, manifest.json, rev}
+//
+// A "deleted" takes their place after a Delete, with the last revision and
+// manifest.
 //
 // The revision is a monotonically increasing integer serialized as a string.
 // A per-harness flock serializes read-modify-write cycles between processes;
@@ -27,9 +30,10 @@ import (
 const (
 	bundleFile   = "bundle.tar.gz"
 	manifestFile = "manifest.json"
-	leaseFile    = "lease.json"
 	revFile      = "rev"
 	lockFile     = ".lock"
+	deletedFile  = "deleted"
+	leaseFile    = "lease.json" // left by hauth 0.2.0
 )
 
 // Store is a file-backed store.Store.
@@ -65,7 +69,7 @@ func (s *Store) harnessDir(user, harness string) string {
 }
 
 // withLock runs fn while holding an exclusive lock on the harness directory.
-func (s *Store) withLock(dir string, fn func() error) error {
+func (s *Store) withLock(ctx context.Context, dir string, fn func() error) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -74,77 +78,99 @@ func (s *Store) withLock(dir string, fn func() error) error {
 		return err
 	}
 	defer f.Close()
-	if err := flock(f); err != nil {
-		return err
+	for {
+		ok, err := tryLock(f)
+		if err != nil {
+			return err
+		}
+		if ok {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("another hauth keeps the store locked: %w", ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	defer funlock(f)
 	return fn()
 }
 
-func readRev(dir string) string {
+// readRev returns "" when nothing is stored.
+func readRev(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, revFile))
-	if err != nil {
-		return ""
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read revision: %w", err)
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimSpace(string(data)), nil
 }
 
-func readLease(dir string) store.Lease {
-	var l store.Lease
-	data, err := os.ReadFile(filepath.Join(dir, leaseFile))
-	if err != nil {
-		return l
-	}
-	_ = json.Unmarshal(data, &l)
-	return l
+// deleted is what a Delete leaves.
+type deleted struct {
+	Rev  string          `json:"rev"`
+	Last bundle.Manifest `json:"last"`
 }
 
-func writeFileAtomic(abs string, content []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(abs), ".tmp-*")
-	if err != nil {
-		return err
+func readDeleted(dir string) (d deleted, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, deletedFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return d, false, nil
+	} else if err != nil {
+		return d, false, fmt.Errorf("read what was deleted: %w", err)
 	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(content); err != nil {
-		tmp.Close()
-		return err
-	}
-	// A lease is renewed all the time and means nothing after a crash.
-	if filepath.Base(abs) != leaseFile {
-		if err := tmp.Sync(); err != nil {
-			tmp.Close()
+	_ = json.Unmarshal(data, &d)
+	return d, true, nil
+}
+
+// writeFiles replaces files in the order given, once the content of all of them
+// is on the disk.
+func writeFiles(dir string, files ...file) error {
+	for i := range files {
+		tmp, err := os.CreateTemp(dir, ".tmp-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(tmp.Name())
+		files[i].tmp = tmp.Name()
+		_, werr := tmp.Write(files[i].content)
+		if err := errors.Join(werr, tmp.Chmod(0o600), tmp.Sync(), tmp.Close()); err != nil {
 			return err
 		}
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	for _, f := range files {
+		if err := os.Rename(f.tmp, filepath.Join(dir, f.name)); err != nil {
+			return err
+		}
 	}
-	return os.Rename(name, abs)
+	return nil
 }
 
-func writeLease(dir string, l store.Lease) error {
-	data, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(dir, leaseFile), data)
+type file struct {
+	name    string
+	content []byte
+	tmp     string
 }
 
-func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, string, store.Lease, error) {
+func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, string, error) {
 	dir := s.harnessDir(user, harness)
 	var (
 		b   bundle.Bundle
 		rev string
-		l   store.Lease
 	)
-	err := s.withLock(dir, func() error {
-		rev = readRev(dir)
+	err := s.withLock(ctx, dir, func() error {
+		var err error
+		if rev, err = readRev(dir); err != nil {
+			return err
+		}
 		if rev == "" {
+			d, ok, err := readDeleted(dir)
+			if err != nil {
+				return err
+			}
+			if ok {
+				b.Manifest = d.Last
+				return store.ErrDeleted
+			}
 			return store.ErrNotFound
 		}
 		manData, err := os.ReadFile(filepath.Join(dir, manifestFile))
@@ -158,29 +184,44 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 		if err != nil {
 			return fmt.Errorf("read bundle: %w", err)
 		}
-		l = readLease(dir)
 		return nil
 	})
-	if err != nil {
-		return bundle.Bundle{}, "", store.Lease{}, err
+	if errors.Is(err, store.ErrDeleted) {
+		return b, "", err
 	}
-	return b, rev, l, nil
+	if err != nil {
+		return bundle.Bundle{}, "", err
+	}
+	return b, rev, nil
 }
 
 func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, expectRev string) (string, error) {
 	dir := s.harnessDir(user, harness)
 	var newRev string
-	err := s.withLock(dir, func() error {
-		cur := readRev(dir)
+	err := s.withLock(ctx, dir, func() error {
+		cur, err := readRev(dir)
+		if err != nil {
+			return err
+		}
 		if cur != expectRev {
 			return store.ErrCASConflict
 		}
-		n := 0
-		if cur != "" {
-			var err error
-			n, err = strconv.Atoi(cur)
+		// The numbers go on after a Delete: whoever read the one before it must
+		// not take the next bundle for that one.
+		last := cur
+		if last == "" {
+			d, _, err := readDeleted(dir)
 			if err != nil {
-				return fmt.Errorf("corrupt revision %q: %w", cur, err)
+				return err
+			}
+			last = d.Rev
+		}
+		n := 0
+		if last != "" {
+			var err error
+			n, err = strconv.Atoi(last)
+			if err != nil {
+				return fmt.Errorf("corrupt revision %q: %w", last, err)
 			}
 		}
 		newRev = strconv.Itoa(n + 1)
@@ -188,66 +229,18 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 		if err != nil {
 			return err
 		}
-		if err := writeFileAtomic(filepath.Join(dir, bundleFile), b.Data); err != nil {
+		// Cut off between the first two, a write leaves a bundle that does not
+		// open, until the next one.
+		if err := writeFiles(dir, file{name: bundleFile, content: b.Data}, file{name: manifestFile, content: manData}, file{name: revFile, content: []byte(newRev)}); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(filepath.Join(dir, manifestFile), manData); err != nil {
-			return err
-		}
-		// rev last: an interrupted write never yields a rev pointing at
-		// missing or stale content newer than itself.
-		return writeFileAtomic(filepath.Join(dir, revFile), []byte(newRev))
+		_ = os.Remove(filepath.Join(dir, deletedFile))
+		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 	return newRev, nil
-}
-
-func (s *Store) Acquire(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
-	dir := s.harnessDir(user, harness)
-	var out store.Lease
-	err := s.withLock(dir, func() error {
-		cur := readLease(dir)
-		now := time.Now()
-		if cur.Live(now) && cur.Holder != instance {
-			out = cur
-			return store.ErrLeaseHeld
-		}
-		out = store.Lease{Holder: instance, ExpiresAt: now.Add(ttl)}
-		return writeLease(dir, out)
-	})
-	return out, err
-}
-
-func (s *Store) Renew(ctx context.Context, user, harness, instance string, ttl time.Duration) (store.Lease, error) {
-	dir := s.harnessDir(user, harness)
-	var out store.Lease
-	err := s.withLock(dir, func() error {
-		cur := readLease(dir)
-		if cur.Holder != instance {
-			out = cur
-			return store.ErrLeaseHeld
-		}
-		out = store.Lease{Holder: instance, ExpiresAt: time.Now().Add(ttl)}
-		return writeLease(dir, out)
-	})
-	return out, err
-}
-
-func (s *Store) Release(ctx context.Context, user, harness, instance string) error {
-	dir := s.harnessDir(user, harness)
-	return s.withLock(dir, func() error {
-		cur := readLease(dir)
-		if cur.Holder != instance {
-			return nil
-		}
-		err := os.Remove(filepath.Join(dir, leaseFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return err
-	})
 }
 
 func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
@@ -266,8 +259,11 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 		}
 		dir := filepath.Join(userDir, d.Name())
 		var e store.Entry
-		err := s.withLock(dir, func() error {
-			rev := readRev(dir)
+		err := s.withLock(ctx, dir, func() error {
+			rev, err := readRev(dir)
+			if err != nil {
+				return err
+			}
 			if rev == "" {
 				return store.ErrNotFound
 			}
@@ -285,7 +281,6 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 				Rev:       rev,
 				UpdatedAt: m.CreatedAt,
 				Instance:  m.Instance,
-				Lease:     readLease(dir),
 			}
 			return nil
 		})
@@ -300,13 +295,35 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 	return entries, nil
 }
 
-func (s *Store) Delete(ctx context.Context, user, harness string) error {
+func (s *Store) Delete(ctx context.Context, user, harness, expectRev string, last bundle.Manifest) error {
 	dir := s.harnessDir(user, harness)
-	return s.withLock(dir, func() error {
-		_, err := os.Lstat(filepath.Join(dir, bundleFile))
-		if errors.Is(err, fs.ErrNotExist) {
-			err = store.ErrNotFound // a lease can be there alone
+	return s.withLock(ctx, dir, func() error {
+		rev, err := readRev(dir)
+		if err != nil {
+			return err
 		}
-		return errors.Join(err, os.RemoveAll(dir))
+		if rev != "" && expectRev != store.AnyRev && expectRev != rev {
+			return store.ErrCASConflict
+		}
+		if rev != "" {
+			data, err := json.MarshalIndent(deleted{Rev: rev, Last: last}, "", "  ")
+			if err != nil {
+				return err
+			}
+			if err := writeFiles(dir, file{name: deletedFile, content: data}); err != nil {
+				return err
+			}
+		}
+		// The revision goes first: without it, there is no bundle.
+		var errs []error
+		for _, name := range []string{revFile, manifestFile, bundleFile, leaseFile} {
+			if err := os.Remove(filepath.Join(dir, name)); !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+		if rev == "" {
+			errs = append(errs, store.ErrNotFound)
+		}
+		return errors.Join(errs...)
 	})
 }

@@ -111,8 +111,7 @@ type HarnessView struct {
 	CanAdopt     bool   `json:"can_adopt"`
 	// CheckIsExpensive marks harnesses whose validity probe makes a
 	// network call; the UI shows an explicit "check" button for them.
-	CheckIsExpensive bool   `json:"check_is_expensive"`
-	LeaseHolder      string `json:"lease_holder,omitempty"`
+	CheckIsExpensive bool `json:"check_is_expensive"`
 }
 
 // RemotesView is the state of remote control on this host.

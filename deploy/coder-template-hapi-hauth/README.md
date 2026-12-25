@@ -47,7 +47,7 @@ The page has no authentication of its own. The Coder app is `share = "owner"`; t
 
 ## Credential store
 
-hauth keeps credential bundles under `/home/coder/.local/share/hauth/store` on the persistent home volume, so logins survive workspace restarts. To share credentials across all of a user's workspaces, mount per-user shared storage into each workspace and set `HAUTH_STORE_PATH` to it; the store's lease and compare-and-swap semantics are built for that concurrent access.
+hauth keeps credential bundles under `/home/coder/.local/share/hauth/store` on the persistent home volume, so logins survive workspace restarts. To share credentials across all of a user's workspaces, mount per-user shared storage into each workspace and set `HAUTH_STORE_PATH` to it.
 
 ## Parameters
 

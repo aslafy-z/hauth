@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 	"github.com/aslafy-z/hauth/internal/source"
-	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
@@ -221,14 +221,6 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 		v.LoginReason = "CLI not installed"
 	}
 
-	if a.cfg.Syncer != nil {
-		for _, ss := range a.cfg.Syncer.Status(ctx) {
-			if ss.Harness == name && !ss.WeHold {
-				v.LeaseHolder = ss.LeaseHolder
-			}
-		}
-	}
-
 	a.mu.Lock()
 	if id, ok := a.byHarness[name]; ok {
 		// The setup of an agent that has the name of its CLI is not a sign-in.
@@ -284,22 +276,31 @@ func newSessionID() string {
 	return hex.EncodeToString(b)
 }
 
-// ownCredentials refuses a change of the stored credentials that another
-// machine keeps fresh: what this one has may be out of date.
-func (a *App) ownCredentials(ctx context.Context, ad adapter.Adapter) error {
-	if a.cfg.Syncer == nil || ad.Refresh() != adapter.RefreshRotating {
+// hold prepares a sign-in to host: the CLI may write back at the end the logins
+// to all servers as it reads them now. They are brought up to date, here and in
+// the store, then left alone until the end. It returns nil without a store.
+func (a *App) hold(ctx context.Context, ad adapter.Adapter, host string) *syncer.Held {
+	sy := a.cfg.Syncer
+	if sy == nil {
+		adapter.RenewOthers(ctx, ad, host)
 		return nil
 	}
-	held, holder, err := a.cfg.Syncer.Leases().EnsureHolder(ctx, ad.Name())
-	if err == nil && !held {
-		return fmt.Errorf("credentials for %s are owned by %s; take-over happens automatically once its lease expires", ad.Name(), holder)
+	// A store that does not answer is no reason not to sign in.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := sy.Follow(ctx, ad); err != nil {
+		a.cfg.Logf("sync %s before a sign-in: %v", ad.Name(), err)
 	}
-	return nil
+	adapter.RenewOthers(ctx, ad, host)
+	held, err := sy.Hold(ctx, ad.Name())
+	if err != nil {
+		a.cfg.Logf("sync %s before a sign-in: %v", ad.Name(), err)
+	}
+	return held
 }
 
 // StartLogin implements kiosk.Controller. Starting a new session for a
-// harness cancels the previous one. For rotating harnesses backed by a
-// store, the lease is acquired first so the login's result may be pushed.
+// harness cancels the previous one.
 func (a *App) StartLogin(ctx context.Context, harness, host, method string) (string, error) {
 	ad, ok := adapter.Get(harness)
 	if !ok {
@@ -309,31 +310,34 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 	if err != nil {
 		return "", err
 	}
-	if err := a.ownCredentials(ctx, ad); err != nil {
-		return "", err
+	var held *syncer.Held
+	if !m.Aside {
+		held = a.hold(ctx, ad, m.Site)
 	}
-	adapter.RenewOthers(ctx, ad, m.Site)
+	release := func() {
+		if held != nil {
+			held.Release()
+		}
+	}
 
-	// Adopt as soon as the detector sees success, not only at process
-	// exit: the user must never have to adopt a login that hauth itself ran.
-	var adoptOnce sync.Once
-	adopt := func() {
-		adoptOnce.Do(func() {
-			if a.cfg.Syncer == nil {
-				return
-			}
-			if err := a.cfg.Syncer.Adopt(context.Background(), harness); err != nil {
-				a.cfg.Logf("push after login %s: %v", harness, err)
-			}
-			a.invalidate(harness)
-			a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
-		})
+	// As soon as the detector sees success, and again at process exit, since
+	// the CLI may write its files until then.
+	signedIn := func() {
+		if held == nil {
+			return
+		}
+		if err := held.SignedIn(context.Background(), m.Site); err != nil {
+			a.cfg.Logf("push after login %s: %v", harness, err)
+		}
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}
 	id, s, err := a.begin(ctx, harness, m, func() {
 		// Give the CLI a moment to finish writing credential files.
-		time.AfterFunc(2*time.Second, adopt)
+		time.AfterFunc(2*time.Second, signedIn)
 	})
 	if err != nil {
+		release()
 		return "", err
 	}
 
@@ -341,14 +345,14 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		<-s.Done()
 		state, code := s.State()
 		a.cfg.Logf("session %s (%s/%s) finished: %s (exit %d)", id, harness, m.ID, state, code)
-		if state == session.StateSucceeded {
+		if state == session.StateSucceeded && !m.Aside {
 			// hauth ran this login itself, so recording and pushing the
-			// result is not silent adoption. No-op when the success event
-			// already adopted.
-			adopt()
+			// result is not silent adoption.
+			signedIn()
 			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
+		release()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
@@ -466,24 +470,54 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
-	if _, ok := ad.(adapter.Hosted); ok && src == adapter.SourceStore {
-		// The stored file may have logins to servers this machine never saw.
-		if err := a.ownCredentials(ctx, ad); err != nil {
-			return err
-		}
-	}
+	here, _ := source.LocalLogins(ad, a.cfg.Home)
+	ours, done := a.signsOut(ctx, ad, slices.Collect(maps.Keys(here)))
+	defer done()
 	if err := ad.Logout(ctx, src); err != nil {
 		return err
 	}
-	if src == adapter.SourceStore && a.cfg.Syncer != nil {
-		if err := a.cfg.Syncer.DeleteHarness(ctx, harness); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("local logout done, store cleanup failed: %w", err)
+	defer func() {
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+	}()
+	if a.cfg.Syncer == nil {
+		source.ClearRestored(a.cfg.StateDir, harness)
+		return nil
+	}
+	return stillStored(a.cfg.Syncer.SignedOutOfAll(ctx, harness, ours...))
+}
+
+// signsOut tells the syncer of a sign-out to come, and keeps it from the files
+// until done. It returns those of the logins that are hauth's: what is stored
+// in place of another one is not what the sign-out is about.
+func (a *App) signsOut(ctx context.Context, ad adapter.Adapter, hosts []string) (ours []string, done func()) {
+	sy := a.cfg.Syncer
+	if sy == nil {
+		return nil, func() {}
+	}
+	// A store that does not answer is no reason not to sign out.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	held, err := sy.Hold(ctx, ad.Name()) // a login renewed just now is hauth's too
+	if err != nil {
+		a.cfg.Logf("sync %s before a sign-out: %v", ad.Name(), err)
+	}
+	for _, host := range hosts {
+		if source.Ours(ad, a.cfg.Home, a.cfg.StateDir, host) {
+			ours = append(ours, host)
 		}
 	}
-	source.ClearRestored(a.cfg.StateDir, harness)
-	a.invalidate(harness)
-	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
-	return nil
+	if err := sy.Leave(ctx, ad.Name(), ours...); err != nil {
+		a.cfg.Logf("sign out of %s: %v", ad.Name(), err)
+	}
+	return ours, held.Release
+}
+
+func stillStored(err error) error {
+	if err == nil || errors.Is(err, syncer.ErrStillHere) {
+		return err
+	}
+	return fmt.Errorf("signed out here; the store does not answer and still has it for now: %w", err)
 }
 
 // LogoutHost implements kiosk.Controller. The store follows: it gets the file
@@ -501,21 +535,18 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 	if src == adapter.SourceEnv {
 		return fmt.Errorf("%s is managed by the environment; hauth cannot unset it", harness)
 	}
-	if src == adapter.SourceStore {
-		if err := a.ownCredentials(ctx, ad); err != nil {
-			return err
-		}
-	}
+	ours, done := a.signsOut(ctx, ad, []string{host})
+	defer done()
 	if err := h.LogoutHost(ctx, host); err != nil {
 		return err
 	}
-	if src == adapter.SourceStore && a.cfg.Syncer != nil {
-		if err := a.cfg.Syncer.Adopt(ctx, harness); err != nil {
-			return fmt.Errorf("signed out here, but the store still has it: %w", err)
-		}
+	defer func() {
+		a.invalidate(harness)
+		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+	}()
+	if len(ours) > 0 {
+		return stillStored(a.cfg.Syncer.SignedOut(ctx, harness, host))
 	}
-	a.invalidate(harness)
-	a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	return nil
 }
 
@@ -637,7 +668,20 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
-		go func() { errCh <- a.cfg.Syncer.Run(ctx) }()
+		sctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			errCh <- a.cfg.Syncer.Run(sctx)
+		}()
+		// Its end stores the last change.
+		defer func() {
+			stop()
+			select {
+			case <-done:
+			case <-time.After(8 * time.Second):
+			}
+		}()
 	} else if noUI && (a.cfg.Remotes == nil || !errors.Is(a.cfg.Remotes.Systemd(ctx), remote.ErrNoSystemd)) {
 		return errors.New("nothing to do: no store, no page, and no agents to keep up")
 	}

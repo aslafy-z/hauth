@@ -1,6 +1,7 @@
 package common
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -50,16 +52,12 @@ func HostEntries(data []byte, under string) []HostEntry {
 		switch {
 		case indent == base:
 			inner = -1
-			name := strings.ToLower(unquote(strings.TrimSuffix(text, ":")))
-			if !strings.HasSuffix(text, ":") || !hostKey.MatchString(name) {
-				name = ""
-			}
-			out = append(out, HostEntry{Host: name, Fields: map[string]string{}})
+			out = append(out, HostEntry{Host: hostOf(text), Fields: map[string]string{}})
 		case len(out) == 0:
 		case inner < 0 || indent == inner:
 			inner = indent
 			if k, v, ok := strings.Cut(text, ":"); ok {
-				out[len(out)-1].Fields[k] = unquote(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "!!null ")))
+				out[len(out)-1].Fields[k] = fieldValue(v)
 			}
 		}
 	}
@@ -70,6 +68,178 @@ func HostEntries(data []byte, under string) []HostEntry {
 		}
 	}
 	return kept
+}
+
+// hostOf reads the server that a line opens, or "".
+func hostOf(line string) string {
+	name := strings.ToLower(unquote(strings.TrimSuffix(line, ":")))
+	if !strings.HasSuffix(line, ":") || !hostKey.MatchString(name) {
+		return ""
+	}
+	return name
+}
+
+// hostSettings are the fields of a server that say nothing of the login to it.
+var hostSettings = []string{"git_protocol", "api_protocol", "ssh_host", "container_registry_domains"}
+
+// HostLogins returns what a file as HostEntries reads it says of the login to
+// each server: its lines but the settings, whatever their form. token is the field that has it;
+// signedIn tells a login whose token is not in the file.
+func HostLogins(data []byte, under, token string, signedIn func(HostEntry) bool) map[string]string {
+	out := map[string]string{}
+	for _, e := range HostEntries(data, under) {
+		switch {
+		case e.Fields[token] != "":
+			out[e.Host] = ""
+		case signedIn(e):
+			out[e.Host] = adapter.InKeyring
+		}
+	}
+	_, blocks := hostBlocks(section(data, under), under != "")
+	for _, b := range blocks {
+		if said, ok := out[b.host]; !ok || said == adapter.InKeyring {
+			continue
+		}
+		var lines []string
+		for line := range strings.Lines(string(b.lines)) {
+			line = strings.TrimSpace(line)
+			if k, v, ok := strings.Cut(line, ":"); ok && line[0] != '#' && !slices.Contains(hostSettings, unquote(k)) {
+				lines = append(lines, unquote(k)+":"+fieldValue(v))
+			}
+		}
+		out[b.host] = strings.Join(lines, "\n")
+	}
+	return out
+}
+
+// SetHosts returns a file with the named servers as from has them, and without
+// those that it does not have. What is beside them stays.
+func SetHosts(data, from []byte, under string, names []string) []byte {
+	theirs := map[string][]byte{}
+	_, blocks := hostBlocks(section(from, under), under != "")
+	for _, b := range blocks {
+		theirs[b.host] = b.lines
+	}
+	i, j := keyLines(data, under)
+	var head []byte
+	var ours []hostBlock
+	if i < 0 {
+		data = endLine(data)
+		i, j = len(data), len(data)
+	} else {
+		head, ours = hostBlocks(endLine(data[i:j]), under != "")
+	}
+	pad := ""
+	if under != "" {
+		pad = "    "
+		if len(ours) == 0 {
+			head = []byte(under + ":\n")
+		}
+	}
+	out := bytes.NewBuffer(slices.Concat(data[:i], head))
+	write := func(lines []byte) {
+		for line := range bytes.Lines(endLine(lines)) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				out.WriteString(pad)
+			}
+			out.Write(line)
+		}
+	}
+	done := map[string]bool{}
+	for _, b := range ours {
+		lines, there := theirs[b.host]
+		switch {
+		case b.host != "" && slices.Contains(names, b.host):
+			if there && !done[b.host] {
+				write(lines)
+			}
+			done[b.host] = true
+		case string(bytes.TrimSpace(b.lines)) != "{}": // what is left once signed out
+			write(b.lines)
+		}
+	}
+	for _, name := range names {
+		if lines, there := theirs[name]; there && !done[name] {
+			write(lines)
+		}
+	}
+	out.Write(data[j:])
+	return out.Bytes()
+}
+
+type hostBlock struct {
+	host  string
+	lines []byte // without the indentation of its first line
+}
+
+// hostBlocks cuts a mapping of servers, and gives apart what comes before the
+// first one: the key above them when they are nested.
+func hostBlocks(data []byte, nested bool) (head []byte, out []hostBlock) {
+	base := -1
+	for line := range bytes.Lines(data) {
+		text := string(bytes.TrimSpace(line))
+		indent := len(line) - len(bytes.TrimLeft(line, " "))
+		plain := text != "" && text[0] != '#'
+		if plain && base < 0 && (indent > 0 || !nested) {
+			base = indent
+		}
+		if base < 0 {
+			head = append(head, line...)
+			continue
+		}
+		if plain && indent == base {
+			out = append(out, hostBlock{host: hostOf(text)})
+		}
+		b := &out[len(out)-1]
+		b.lines = append(b.lines, line[min(base, indent):]...)
+	}
+	return head, out
+}
+
+func endLine(data []byte) []byte {
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		return append(slices.Clone(data), '\n')
+	}
+	return data
+}
+
+// section is the part of a file that has the servers.
+func section(data []byte, under string) []byte {
+	i, j := keyLines(data, under)
+	if i < 0 {
+		return nil
+	}
+	return data[i:j]
+}
+
+// keyLines is where the lines of a top key start and end, or -1. Without a key,
+// it is the whole file. Comments and empty lines before the next key are its.
+func keyLines(data []byte, key string) (start, end int) {
+	if key == "" {
+		return 0, len(data)
+	}
+	start = -1
+	at := 0
+	for line := range bytes.Lines(data) {
+		text := bytes.TrimSpace(line)
+		plain := len(text) > 0 && text[0] != '#'
+		if start >= 0 && plain && line[0] != ' ' {
+			return start, end
+		}
+		if start < 0 && bytes.HasPrefix(line, []byte(key+":")) {
+			start = at
+		}
+		at += len(line)
+		if plain {
+			end = at
+		}
+	}
+	return start, end
+}
+
+// fieldValue is a plain value, whatever way it is written.
+func fieldValue(v string) string {
+	return unquote(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "!!null ")))
 }
 
 func unquote(s string) string {
