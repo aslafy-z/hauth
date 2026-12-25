@@ -74,10 +74,15 @@ HAUTH_STORE=none hauth agent
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
-HAUTH_STORE=none ~/.local/bin/hauth agent
+~/.local/bin/hauth setup
 ```
 
-It works as above, with two limits: agents see all that you can, as there are no sandboxes, and they stop while the Mac sleeps (`caffeinate -s` in front of `hauth agent` keeps it awake on mains power).
+hauth and its agents then start when you log in, and the page is on <http://localhost:43117>. `hauth setup` takes the same options as on a server, except `--as`. Two limits:
+
+- Agents see all that you can: there are no sandboxes on macOS.
+- They stop while the Mac sleeps. `caffeinate -s` in a terminal keeps it awake on mains power.
+
+To stop it until your next login: `launchctl bootout gui/$(id -u)/io.github.aslafy-z.hauth`. Its log is `~/Library/Logs/hauth.log`. Without `hauth setup`, `HAUTH_STORE=none ~/.local/bin/hauth agent` runs it in a terminal, as above.
 
 ## Open the page
 
@@ -205,10 +210,11 @@ To change what an agent may do or see, tap "Change its settings" on its page, or
 At the bottom, the page says when a newer hauth is out, with a link to what it brings. Your settings, projects, sign-ins and agents stay.
 
 - **On a server:** run the install commands again. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out. Agents go on working meanwhile.
-- **On a Mac, or without systemd:** run the install command again, then stop `hauth agent` and start it again. Agents stop and start with it.
+- **On a Mac:** run the install command again, then `~/.local/bin/hauth setup`. Agents stop and start again.
+- **Without systemd:** run the install command again, then stop `hauth agent` and start it again. Agents stop and start with it.
 - **In one container:** `docker pull ghcr.io/aslafy-z/hauth-server`, `docker stop hauth`, `docker rm hauth`, then the same `docker run`. With Compose: `docker compose pull && docker compose up -d`. Agents stop and start again.
 
-To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. To turn it off: `sudo -iu agent hauth setup --check-updates=false` on a server, which later updates keep, or `HAUTH_CHECK_UPDATES=false` in the environment of the container or of `hauth agent`. Claude has its own updates, [per agent](#day-to-day).
+To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. To turn it off: `sudo -iu agent hauth setup --check-updates=false` on a server (on a Mac, without `sudo -iu agent`), which later updates keep, or `HAUTH_CHECK_UPDATES=false` in the environment of the container or of `hauth agent`. Claude has its own updates, [per agent](#day-to-day).
 
 ## Uninstall
 
@@ -221,6 +227,8 @@ rm -rf ~/.local/share/hauth ~/.local/state/hauth
 ```
 
 `~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
+
+On a Mac, the first two lines are `launchctl bootout gui/$(id -u)/io.github.aslafy-z.hauth` and `rm ~/Library/LaunchAgents/io.github.aslafy-z.hauth.plist`.
 
 [In one container](#in-one-container), `docker rm -f hauth` is enough. `docker volume rm hauth` then deletes the rest, **your projects included**.
 

@@ -21,6 +21,9 @@ var userName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // without a login, installs Podman when asked, and runs `hauth setup` as that
 // user. Every step is skipped when already done.
 func (h *Host) Provision(ctx context.Context, name, owner, listen, checkUpdates string, podman bool, out io.Writer) error {
+	if h.mac() {
+		return errors.New("--as is for a Linux server; on a Mac, run hauth setup as yourself")
+	}
 	if h.cfg.UID != 0 {
 		return errors.New("--as needs root: run it with sudo")
 	}

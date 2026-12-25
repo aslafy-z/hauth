@@ -51,7 +51,7 @@ func newHost(t *testing.T, m *machine, uid int) (*Host, string) {
 	if err := os.WriteFile(mem, []byte("MemTotal: 1000000 kB\nSwapTotal: 0 kB\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return New(Config{Home: home, Self: "/usr/local/bin/hauth", UID: uid, Runner: m.run, MemInfo: mem,
+	return New(Config{Home: home, Self: "/usr/local/bin/hauth", UID: uid, Runner: m.run, MemInfo: mem, OS: "linux",
 		Remotes: remote.New(remote.Config{Home: home, Self: "/usr/local/bin/hauth", Runner: m.run})}), home
 }
 

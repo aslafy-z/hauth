@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,7 @@ type Config struct {
 	Runner  common.Runner
 	MemInfo string // path of /proc/meminfo, overridden in tests
 	Root    string // prefix of absolute paths, for tests
+	OS      string // runtime.GOOS, replaced in tests
 	// FreeBytes is the space left where a path is; replaced in tests.
 	FreeBytes func(path string) (uint64, error)
 	// Stream runs a command with its output going to out; replaced in tests.
@@ -60,6 +62,9 @@ func New(cfg Config) *Host {
 	}
 	if cfg.MemInfo == "" {
 		cfg.MemInfo = "/proc/meminfo"
+	}
+	if cfg.OS == "" {
+		cfg.OS = runtime.GOOS
 	}
 	return &Host{cfg: cfg}
 }
@@ -84,13 +89,20 @@ func (h *Host) unitPath() string {
 // Setup installs and starts the kiosk service and returns what to tell the
 // user. It only opens the page to the network, with a key, when listen says so.
 func (h *Host) Setup(ctx context.Context, owner, listen, checkUpdates string) ([]string, error) {
+	if h.cfg.UID == 0 && h.mac() {
+		return nil, errors.New("run this as yourself, without sudo")
+	}
 	if h.cfg.UID == 0 {
 		return nil, errors.New("run this as the user the agents will run as, or let root prepare one: hauth setup --as agent")
 	}
 	if strings.ContainsAny(owner, " \t\r\n\"\\") {
 		return nil, fmt.Errorf("%q is not a Tailscale login", owner)
 	}
-	if err := h.cfg.Remotes.Systemd(ctx); errors.Is(err, remote.ErrUnavailable) {
+	if h.mac() {
+		if err := h.checkMac(ctx); err != nil {
+			return nil, err
+		}
+	} else if err := h.cfg.Remotes.Systemd(ctx); errors.Is(err, remote.ErrUnavailable) {
 		return nil, fmt.Errorf("%w\nopen a session of this user (over SSH, or with sudo -iu) and try again", err)
 	} else if err != nil {
 		return nil, fmt.Errorf("%w\nthere is nothing to set up: have `hauth agent` started with the container or the session", err)
@@ -122,6 +134,43 @@ func (h *Host) Setup(ctx context.Context, owner, listen, checkUpdates string) ([
 	if cmp.Or(checkUpdates, h.setting("HAUTH_CHECK_UPDATES")) == "false" {
 		env = append(env, "HAUTH_CHECK_UPDATES=false")
 	}
+	var notes []string
+	if h.mac() {
+		if err := h.startOnMac(ctx, env); err != nil {
+			return nil, err
+		}
+		notes = []string{"ok    the page runs on http://" + listen, "ok    it starts when you log in to this Mac"}
+	} else if notes, err = h.startService(ctx, listen, env); err != nil {
+		return nil, err
+	}
+	if open {
+		if ip := public(ctx, listen); ip != "" {
+			notes = append(notes, "warn  "+ip+" is a public address: "+publicPage)
+		}
+		return append(notes, "todo  open it from another device: "+kiosk.Link(listen, h.Address(ctx), key), "next  hauth doctor"), nil
+	}
+	host, port, _ := net.SplitHostPort(listen)
+	if _, err := exec.LookPath("tailscale"); err == nil && owner != "" {
+		notes = append(notes, "todo  open it to your own devices: sudo tailscale serve --bg "+port)
+	} else {
+		if owner == "" {
+			notes = append(notes, "note  to reach it through Tailscale, first run: hauth setup --owner <your Tailscale login>")
+		}
+		page := "http://localhost:" + port
+		if key != "" {
+			page = kiosk.Link("localhost:"+port, "", key)
+			notes = append(notes, "note  it still asks for its access key; to do without, delete "+kiosk.KeyFile(h.cfg.Home))
+		}
+		if h.mac() {
+			return append(notes, "todo  open it: "+page, "next  hauth doctor"), nil
+		}
+		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:%s <this host>, then %s", port, net.JoinHostPort(host, port), page))
+	}
+	return append(notes, "next  hauth doctor"), nil
+}
+
+// startService has systemd run the page now and at each boot.
+func (h *Host) startService(ctx context.Context, listen string, env []string) ([]string, error) {
 	if err := os.MkdirAll(filepath.Dir(h.unitPath()), 0o755); err != nil {
 		return nil, err
 	}
@@ -147,36 +196,24 @@ func (h *Host) Setup(ctx context.Context, owner, listen, checkUpdates string) ([
 		_, _ = h.run(ctx, "loginctl", "enable-linger")
 	}
 	if h.lingering(ctx) {
-		notes = append(notes, "ok    it starts at boot, without anyone logged in")
-	} else {
-		notes = append(notes, "todo  let it start at boot: sudo loginctl enable-linger "+h.user())
+		return append(notes, "ok    it starts at boot, without anyone logged in"), nil
 	}
-	if open {
-		if ip := public(ctx, listen); ip != "" {
-			notes = append(notes, "warn  "+ip+" is a public address: "+publicPage)
-		}
-		return append(notes, "todo  open it from another device: "+kiosk.Link(listen, h.Address(ctx), key), "next  hauth doctor"), nil
+	return append(notes, "todo  let it start at boot: sudo loginctl enable-linger "+h.user()), nil
+}
+
+// pageLog is the end of what the page printed.
+func (h *Host) pageLog(ctx context.Context) (string, error) {
+	if h.mac() {
+		data, err := os.ReadFile(h.macLog())
+		lines := strings.Split(string(data), "\n")
+		return strings.Join(lines[max(0, len(lines)-20):], "\n"), err
 	}
-	host, port, _ := net.SplitHostPort(listen)
-	if _, err := exec.LookPath("tailscale"); err == nil && owner != "" {
-		notes = append(notes, "todo  open it to your own devices: sudo tailscale serve --bg "+port)
-	} else {
-		if owner == "" {
-			notes = append(notes, "note  to reach it through Tailscale, first run: hauth setup --owner <your Tailscale login>")
-		}
-		page := "http://localhost:" + port
-		if key != "" {
-			page = kiosk.Link("localhost:"+port, "", key)
-			notes = append(notes, "note  it still asks for its access key; to do without, delete "+kiosk.KeyFile(h.cfg.Home))
-		}
-		notes = append(notes, fmt.Sprintf("todo  open it from your computer: ssh -L %s:%s <this host>, then %s", port, net.JoinHostPort(host, port), page))
-	}
-	return append(notes, "next  hauth doctor"), nil
+	return h.run(ctx, "journalctl", "--user", "--quiet", "--no-pager", "--output=cat", "--lines=20", "_SYSTEMD_USER_UNIT="+agentUnit, "_TRANSPORT=stdout")
 }
 
 // pageError is what the page said when it last failed, if its log can be read.
 func (h *Host) pageError(ctx context.Context) string {
-	out, err := h.run(ctx, "journalctl", "--user", "--quiet", "--no-pager", "--output=cat", "--lines=20", "_SYSTEMD_USER_UNIT="+agentUnit, "_TRANSPORT=stdout")
+	out, err := h.pageLog(ctx)
 	if err != nil {
 		return ""
 	}
@@ -254,7 +291,7 @@ func (h *Host) Listen() string {
 // Address is what other devices call this host. In a container only its
 // owner knows.
 func (h *Host) Address(ctx context.Context) string {
-	if h.cfg.Remotes.Systemd(ctx) != nil {
+	if !h.mac() && h.cfg.Remotes.Systemd(ctx) != nil {
 		return "localhost"
 	}
 	// Nothing is sent: this only picks the address of the way out.
@@ -310,6 +347,9 @@ func (h *Host) Owner() string { return h.setting("HAUTH_OWNER") }
 
 // setting reads a variable of the service that Setup wrote.
 func (h *Host) setting(name string) string {
+	if h.mac() {
+		return h.macSetting(name)
+	}
 	data, err := os.ReadFile(h.unitPath())
 	if err != nil {
 		return ""
@@ -352,7 +392,25 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	add(OK, "hauth", version.Version, "")
 	err := h.cfg.Remotes.Systemd(ctx)
 	alone := errors.Is(err, remote.ErrNoSystemd)
+	served := !alone // by a service, whose settings say who may open the page
 	switch {
+	case h.mac():
+		served = h.loaded(ctx)
+		if err != nil && !alone {
+			if why := h.pageError(ctx); served && why != "" {
+				add(Fail, "page", "not running: "+why, "hauth setup")
+			} else {
+				add(Fail, "page", "not running", "hauth setup")
+			}
+			return out
+		}
+		if served {
+			add(OK, "page", "running on "+h.Listen(), "")
+			add(OK, "login", "hauth starts when you log in to this Mac", "")
+		} else {
+			add(OK, "page", "running, with `hauth agent`", "")
+			add(Warn, "login", "hauth does not start by itself", "stop `hauth agent`, then: hauth setup")
+		}
 	case alone:
 		add(OK, "services", "no systemd here: `hauth agent` is running and keeps the agents up", "")
 	case errors.Is(err, remote.ErrUnavailable):
@@ -381,7 +439,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	keyed := false
 	if h.Owner() == "" {
 		local, listenErr := kiosk.IsLoopback(h.Listen())
-		elsewhere := listenErr == nil && !local && !alone
+		elsewhere := listenErr == nil && !local && served
 		switch _, err := kiosk.ReadKey(kiosk.KeyFile(h.cfg.Home)); {
 		case err == nil:
 			keyed = true
@@ -400,7 +458,7 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			add(Warn, "tailscale", "this server is on your tailnet as you: its agents could open the hauth page of your other servers",
 				"give this server a tag: https://tailscale.com/kb/1068/tags")
 		}
-	} else if _, err := exec.LookPath("tailscale"); err == nil && !keyed && !alone {
+	} else if _, err := exec.LookPath("tailscale"); err == nil && !keyed && served {
 		add(Warn, "access", "no owner set: the page refuses what comes through `tailscale serve`", "hauth setup --owner <your Tailscale login>")
 	}
 	if c, ok := h.memory(); ok {
