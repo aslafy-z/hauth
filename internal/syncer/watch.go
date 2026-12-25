@@ -188,7 +188,9 @@ func (s *Syncer) Run(ctx context.Context) error {
 	err := s.Watch(ctx, func(harness string) {
 		pctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := s.PushHarness(pctx, harness, false); err != nil {
+		// A file that a CLI is writing at this very moment is not settled: that
+		// tells the loop again.
+		if _, err := s.decide(pctx, harness, how{settings: true, settled: true}); err != nil {
 			s.logf("push %s: %v", harness, err)
 		}
 	})
