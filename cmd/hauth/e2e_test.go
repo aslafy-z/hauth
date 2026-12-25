@@ -243,3 +243,30 @@ func TestTokenForScripts(t *testing.T) {
 		t.Errorf("%v\n%s", err, out)
 	}
 }
+
+// `hauth store push --force` stores what is signed in, and passes over the rest.
+func TestForcePush(t *testing.T) {
+	home, storeRoot := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HAUTH_USER", "me")
+	adapter.ResetRegistry()
+	adaptersRegistered = false
+	auth := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth, []byte(`{"openai":{"type":"api","key":"k"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runIn(storeRoot, "store", "push", "--force"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runIn(storeRoot, "store", "list"); err != nil || !strings.Contains(out, "opencode") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if out, err := runIn(storeRoot, "store", "push", "gh", "--force"); err == nil {
+		t.Errorf("nothing to store of gh, and no word of it:\n%s", out)
+	}
+}

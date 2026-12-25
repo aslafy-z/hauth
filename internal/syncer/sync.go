@@ -77,6 +77,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	}
 	c := comparison{a: a, h: h}
 	var broken error
+	from020 := false
 	b, rev, err := s.cfg.Store.Get(ctx, s.cfg.User, name)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -100,6 +101,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	if c.record, c.managed = source.LoadRestored(s.cfg.StateDir, name); c.managed && c.record.Logins == nil {
 		// hauth 0.2.0 leaves nothing in the store when it signs out.
 		c.record.Logins, c.waits = c.before020(s.cfg.Home, b.Manifest), true
+		from020 = !c.empty
 	}
 	for login, hash := range c.record.Sent {
 		if was := c.record.Logins[login]; c.there[login] == hash && was != hash {
@@ -201,7 +203,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		return pushed, nil
 	}
 	known := maps.Equal(c.agreed, c.record.Logins) && maps.EqualFunc(c.past, c.record.Past, slices.Equal)
-	if c.managed && known && c.record.Sent == nil && c.record.Leaving == nil || !c.managed && len(c.agreed) == 0 {
+	if c.managed && known && !from020 && c.record.Sent == nil && c.record.Leaving == nil || !c.managed && len(c.agreed) == 0 {
 		return pushed, nil
 	}
 	m.Harness, m.Logins, m.Past, m.Ended = name, c.agreed, c.past, c.ended
@@ -374,7 +376,9 @@ func (c *comparison) compare() {
 		v := c.judge(name, now, stored, was)
 		var old []string
 		ends := false
-		if v == ours && c.empty && !fill || v == theirs && c.empty {
+		// An empty store takes no login away, but one that someone signed out of
+		// and that a sign-in to another server wrote back.
+		if v == ours && c.empty && !fill || v == theirs && c.empty && (!c.signsIn || !c.over(name, now)) {
 			v = apart
 		}
 		switch v {
@@ -387,6 +391,8 @@ func (c *comparison) compare() {
 				c.sent[name] = now
 				old = append(old, stored)
 				ends = c.mine(name, now) || c.leaving(name, now)
+			} else if now != "" && c.mine(name, now) && slices.ContainsFunc(c.past[name], func(hash string) bool { return hash != now && !c.over(name, hash) }) {
+				c.push, ends = true, true // stored before anybody said that it is a sign-in
 			}
 			set(c.want, name, now)
 			set(c.agreed, name, now)

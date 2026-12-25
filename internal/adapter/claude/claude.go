@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
@@ -222,33 +221,29 @@ func (c *claudeAdapter) MergeFile(_ string, local, stored []byte) []byte {
 	})
 }
 
-// Logins is the login alone: Claude keeps its sign-ins to MCP servers in the
-// same file.
+// loginKey is where the credentials file has the login. Beside it are the
+// secrets of MCP servers and plugins.
+const loginKey = "claudeAiOauth"
+
 func (c *claudeAdapter) Logins(_ string, content []byte) map[string]string {
 	var m map[string]json.RawMessage
-	if json.Unmarshal(content, &m) != nil {
+	var login struct{ AccessToken, RefreshToken string }
+	if json.Unmarshal(content, &m) != nil || json.Unmarshal(m[loginKey], &login) != nil || login.AccessToken+login.RefreshToken == "" {
 		return nil
 	}
-	maps.DeleteFunc(m, func(k string, _ json.RawMessage) bool { return ofMCP(k) })
-	login, err := json.Marshal(m)
-	if err != nil || !common.HoldsLogin(login) {
-		return nil
-	}
-	return map[string]string{"": common.PlainJSON(login)}
+	return map[string]string{"": common.PlainJSON(m[loginKey])}
 }
 
-// SetLogins keeps the sign-ins to MCP servers of content, if it has any.
+// SetLogins keeps all that content has beside the login.
 func (c *claudeAdapter) SetLogins(_ string, content, from []byte, _ []string) []byte {
 	var here map[string]json.RawMessage
 	_ = json.Unmarshal(content, &here)
-	maps.DeleteFunc(here, func(k string, _ json.RawMessage) bool { return !ofMCP(k) })
+	delete(here, loginKey)
 	if from == nil {
 		from = []byte("{}")
 	}
 	return common.EditJSON(from, func(m map[string]json.RawMessage) { maps.Copy(m, here) })
 }
-
-func ofMCP(key string) bool { return strings.HasPrefix(key, "mcp") }
 
 // FilterFile keeps only the allowlisted keys of ~/.claude.json; the
 // credentials file passes through unchanged.

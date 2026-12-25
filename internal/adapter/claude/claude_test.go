@@ -139,7 +139,7 @@ func TestFilterPassesCredentialsThrough(t *testing.T) {
 	if !ok || string(out) != string(in) {
 		t.Fatal("credentials file must pass through unchanged")
 	}
-	for _, in := range []string{"", "{", "{}", `{"claudeAiOauth":{}}`, `{"claudeAiOauth":{"accessToken":""},"mcpOAuth":{"a":1}}`} {
+	for _, in := range []string{"", "{", "{}", `{"claudeAiOauth":{}}`, `{"claudeAiOauth":{"accessToken":"","expiresAt":0},"mcpOAuth":{"a":1}}`, `{"pluginSecrets":{"a":1}}`} {
 		if got := New(testCfg(t)).(adapter.LoginReader).Logins(credentialsRel, []byte(in)); len(got) > 0 {
 			t.Errorf("%s holds no login", in)
 		}
@@ -244,7 +244,7 @@ func TestRestoreKeepsLocalSettings(t *testing.T) {
 	}
 	one, two := testCfg(t), testCfg(t)
 	adapter.Register(New(one))
-	write(one.Home, credentialsRel, `{"token":"one"}`)
+	write(one.Home, credentialsRel, `{"claudeAiOauth":{"accessToken":"one"}}`)
 	write(one.Home, settingsRel, `{"hasCompletedOnboarding":true,"userID":"one","projects":{"/one":{}}}`)
 	if err := syncOf(one, "one").Adopt(ctx, "claude"); err != nil {
 		t.Fatal(err)
@@ -271,8 +271,8 @@ func TestRestoreKeepsLocalSettings(t *testing.T) {
 	}
 
 	// The login is replaced, the sign-ins to MCP servers of each stay.
-	write(two.Home, credentialsRel, `{"mcpOAuth":{"two":1},"token":"one"}`)
-	write(one.Home, credentialsRel, `{"mcpOAuth":{"one":1},"token":"renewed"}`)
+	write(two.Home, credentialsRel, `{"mcpOAuth":{"two":1},"claudeAiOauth":{"accessToken":"one"}}`)
+	write(one.Home, credentialsRel, `{"mcpOAuth":{"one":1},"claudeAiOauth":{"accessToken":"renewed"}}`)
 	if err := syncOf(one, "one").Adopt(ctx, "claude"); err != nil {
 		t.Fatal(err)
 	}

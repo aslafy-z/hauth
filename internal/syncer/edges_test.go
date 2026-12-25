@@ -1237,3 +1237,111 @@ func TestSignOutIsDoneOnce(t *testing.T) {
 		t.Errorf("two %q, stored %q", there, stored)
 	}
 }
+
+// The first sync after hauth 0.2.0 takes its record over, also with nothing to
+// store: the login is hauth's whatever changes beside it, and fills a new store.
+func TestUpgradeWithNothingToStore(t *testing.T) {
+	a := newServersAdapter(adapter.RefreshStable)
+	st, _, one, _ := pair(t)
+	store020(t, st, a, "a=1")
+	b, _, err := st.Get(context.Background(), "alice", a.name)
+	must(t, err)
+	must(t, source.SaveRestored(one.state, source.Record{Manifest: b.Manifest}))
+	one.put(t, a, "#here a=1")
+	one.follow(t, a)
+	if src, detail := source.Resolve(a, one.home, one.state); src != adapter.SourceStore {
+		t.Errorf("source %v: %s", src, detail)
+	}
+	empty := file.New(t.TempDir())
+	one.sync = one.with(empty)
+	one.follow(t, a)
+	if got := inStore(t, empty, a); got != "#here a=1" {
+		t.Errorf("the new store has %q", got)
+	}
+}
+
+// Claude keeps the secrets of plugins beside its login. They are no login, and
+// stay where they were typed.
+func TestPluginSecrets(t *testing.T) {
+	ctx := context.Background()
+	a := registered(t, claude.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}))
+	const rel = ".claude/.credentials.json"
+	login := func(token string) string { return `"claudeAiOauth":{"refreshToken":"` + token + `"}` }
+	const secret = `"pluginSecrets":{"p":{"key":"s"}}`
+	_, _, one, two := pair(t)
+	one.write(t, rel, "{"+login("1")+"}")
+	must(t, one.sync.Adopt(ctx, "claude"))
+	two.write(t, rel, "{"+secret+"}")
+	two.follow(t, a)
+	has := func(ws *workspace, want string) {
+		t.Helper()
+		if got := strings.Join(strings.Fields(ws.read(rel)), ""); got != want {
+			t.Errorf("%s has %s, want %s", ws.name, got, want)
+		}
+	}
+	has(two, "{"+login("1")+","+secret+"}")
+
+	// Typed while the login was renewed elsewhere.
+	two.write(t, rel, "{"+login("1")+"}")
+	two.follow(t, a)
+	one.write(t, rel, "{"+login("2")+"}")
+	one.follow(t, a)
+	two.write(t, rel, "{"+login("1")+","+secret+"}")
+	two.follow(t, a)
+	has(two, "{"+login("2")+","+secret+"}")
+
+	// Typed after a sign-out in a terminal.
+	must(t, os.Remove(filepath.Join(two.home, rel)))
+	two.follow(t, a)
+	two.write(t, rel, "{"+secret+"}")
+	two.follow(t, a)
+	one.follow(t, a)
+	has(one, "{"+login("2")+"}")
+	has(two, "{"+secret+"}")
+}
+
+// `hauth login` runs beside the agent of the same home, which stores the new
+// login first. It is a sign-in still, and ends what others renewed.
+func TestSignInStoredByTheAgent(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	two.put(t, a, "a=1r")
+	held, err := one.with(st).Hold(ctx, a.name)
+	must(t, err)
+	one.put(t, a, "a=2")
+	one.push(t, a.name, true)
+	must(t, held.SignedIn(ctx, "a"))
+	held.Release()
+	two.follow(t, a)
+	if got := two.logins(t, a); got != "a=2" {
+		t.Errorf("two has %q", got)
+	}
+	if pushed, err := one.sync.PushHarness(ctx, a.name, true); err != nil || pushed {
+		t.Errorf("stored once more: %v, %v", pushed, err)
+	}
+}
+
+// All is signed out while a sign-in to one server runs, which writes back the
+// other login that it had read.
+func TestSignOutOfAllDuringASignIn(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, _ := pair(t)
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	held, err := one.sync.Hold(ctx, a.name)
+	must(t, err)
+	one.put(t, a, "")
+	must(t, one.sync.SignedOutOfAll(ctx, a.name, "a", "b"))
+	one.put(t, a, "a=2 b=1")
+	must(t, held.SignedIn(ctx, "a"))
+	held.Release()
+	one.follow(t, a)
+	if got, stored := one.logins(t, a), inStore(t, st, a); got != "a=2" || stored != got {
+		t.Errorf("one has %q, stored %q", got, stored)
+	}
+}

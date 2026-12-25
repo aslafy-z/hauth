@@ -96,12 +96,13 @@ func (s *Store) withLock(ctx context.Context, dir string, fn func() error) error
 	return fn()
 }
 
-func readRev(dir string) string {
+// readRev returns "" when nothing is stored.
+func readRev(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, revFile))
-	if err != nil {
-		return ""
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read revision: %w", err)
 	}
-	return strings.TrimSpace(string(data))
+	return strings.TrimSpace(string(data)), nil
 }
 
 // deleted is what a Delete leaves.
@@ -110,13 +111,15 @@ type deleted struct {
 	Last bundle.Manifest `json:"last"`
 }
 
-func readDeleted(dir string) (d deleted, ok bool) {
+func readDeleted(dir string) (d deleted, ok bool, err error) {
 	data, err := os.ReadFile(filepath.Join(dir, deletedFile))
-	if err != nil {
-		return d, false
+	if errors.Is(err, fs.ErrNotExist) {
+		return d, false, nil
+	} else if err != nil {
+		return d, false, fmt.Errorf("read what was deleted: %w", err)
 	}
 	_ = json.Unmarshal(data, &d)
-	return d, true
+	return d, true, nil
 }
 
 // writeFiles replaces files in the order given, once the content of all of them
@@ -155,9 +158,16 @@ func (s *Store) Get(ctx context.Context, user, harness string) (bundle.Bundle, s
 		rev string
 	)
 	err := s.withLock(ctx, dir, func() error {
-		rev = readRev(dir)
+		var err error
+		if rev, err = readRev(dir); err != nil {
+			return err
+		}
 		if rev == "" {
-			if d, ok := readDeleted(dir); ok {
+			d, ok, err := readDeleted(dir)
+			if err != nil {
+				return err
+			}
+			if ok {
 				b.Manifest = d.Last
 				return store.ErrDeleted
 			}
@@ -189,7 +199,10 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 	dir := s.harnessDir(user, harness)
 	var newRev string
 	err := s.withLock(ctx, dir, func() error {
-		cur := readRev(dir)
+		cur, err := readRev(dir)
+		if err != nil {
+			return err
+		}
 		if cur != expectRev {
 			return store.ErrCASConflict
 		}
@@ -197,7 +210,10 @@ func (s *Store) Put(ctx context.Context, user, harness string, b bundle.Bundle, 
 		// not take the next bundle for that one.
 		last := cur
 		if last == "" {
-			d, _ := readDeleted(dir)
+			d, _, err := readDeleted(dir)
+			if err != nil {
+				return err
+			}
 			last = d.Rev
 		}
 		n := 0
@@ -244,7 +260,10 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 		dir := filepath.Join(userDir, d.Name())
 		var e store.Entry
 		err := s.withLock(ctx, dir, func() error {
-			rev := readRev(dir)
+			rev, err := readRev(dir)
+			if err != nil {
+				return err
+			}
 			if rev == "" {
 				return store.ErrNotFound
 			}
@@ -279,7 +298,10 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 func (s *Store) Delete(ctx context.Context, user, harness, expectRev string, last bundle.Manifest) error {
 	dir := s.harnessDir(user, harness)
 	return s.withLock(ctx, dir, func() error {
-		rev := readRev(dir)
+		rev, err := readRev(dir)
+		if err != nil {
+			return err
+		}
 		if rev != "" && expectRev != store.AnyRev && expectRev != rev {
 			return store.ErrCASConflict
 		}

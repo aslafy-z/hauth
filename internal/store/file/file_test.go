@@ -3,6 +3,8 @@ package file
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -146,5 +148,36 @@ func TestRevisionsAfterADelete(t *testing.T) {
 	}
 	if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), before); !errors.Is(err, store.ErrCASConflict) {
 		t.Errorf("a write over what came after the delete: %v", err)
+	}
+}
+
+// What cannot be read is not taken for an empty store, which others would fill.
+func TestUnreadable(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{revFile, deletedFile} {
+		s := New(t.TempDir())
+		if _, err := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "a"), ""); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(s.harnessDir("alice", "gh"), name)
+		if err := errors.Join(os.RemoveAll(filepath.Join(s.harnessDir("alice", "gh"), revFile)), os.Mkdir(path, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, got := s.Get(ctx, "alice", "gh")
+		_, put := s.Put(ctx, "alice", "gh", testBundle(t, "gh", "b"), "")
+		for call, err := range map[string]error{"get": got, "put": put} {
+			if err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrCASConflict) {
+				t.Errorf("%s with an unreadable %s: %v", call, name, err)
+			}
+		}
+		if name == deletedFile {
+			continue
+		}
+		if _, err := s.List(ctx, "alice"); err == nil {
+			t.Error("list says nothing")
+		}
+		if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{}); err == nil || errors.Is(err, store.ErrNotFound) {
+			t.Errorf("delete: %v", err)
+		}
 	}
 }

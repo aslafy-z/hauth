@@ -110,7 +110,7 @@ What workspaces that run at the same time do with a shared store:
 - An empty store, a new one or one that got lost, gets the logins of the workspaces again, without those that someone signed out of.
 - A sign-out in a terminal stays in its workspace, and so does a token that a CLI keeps in the keyring of the machine. `hauth store restore` brings back what was signed out this way.
 - A login file that is empty, or JSON cut short, is filled again from the store. One of gh or glab that stops in the middle of a line is left alone, and not stored.
-- Settings beside the login stay as they are in each workspace: the projects, MCP servers and theme of Claude, the settings of glab. Those that gh and glab have per server come with the next login to it.
+- Settings beside the login stay as they are in each workspace: the projects and theme of Claude, its MCP servers and plugins with their secrets, the settings of glab. Those that gh and glab have per server come with the next login to it.
 - During a sign-in on the page, the files of that CLI are left alone. What another workspace renewed meanwhile is taken at the end.
 
 Update all workspaces of a user together: hauth 0.2.0 stores whole files and may put an old login back, which a newer one then replaces again within half a minute. After a sign-out of everything, it may put the login back for good.

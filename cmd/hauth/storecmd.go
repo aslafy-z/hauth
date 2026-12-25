@@ -10,6 +10,7 @@ import (
 
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/store"
+	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
 func newStoreCmd(f *rootFlags) *cobra.Command {
@@ -100,6 +101,9 @@ func newStorePushCmd(f *rootFlags) *cobra.Command {
 			}
 			for _, name := range names {
 				pushed, err := e.syncer.PushHarness(cmd.Context(), name, force)
+				if len(args) == 0 && errors.Is(err, syncer.ErrNoLogin) {
+					continue
+				}
 				if err != nil {
 					return fmt.Errorf("%s: %w", name, err)
 				}
