@@ -4,9 +4,13 @@
 const form = document.querySelector("#open");
 const input = document.querySelector("#key");
 const error = document.querySelector("#key-error");
+const go = form.querySelector("button");
+const loading = document.querySelector("#loading");
 
 async function open(key) {
   error.textContent = "";
+  go.disabled = true;
+  loading.hidden = !form.hidden;
   try {
     const res = await fetch("/api/open", {
       method: "POST",
@@ -20,8 +24,11 @@ async function open(key) {
     const why = (await res.json().catch(() => ({}))).error || `it did not open (${res.status})`;
     error.textContent = `${why[0].toUpperCase()}${why.slice(1)}.`;
   } catch {
-    error.textContent = "hauth does not answer.";
+    error.textContent = "hauth does not answer. Try again.";
+    input.value = key; // it is no longer in the address
   }
+  loading.hidden = true;
+  go.disabled = false;
   form.hidden = false;
   input.focus();
 }

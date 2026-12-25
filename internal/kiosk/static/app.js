@@ -62,11 +62,17 @@ function letIn(res) {
 }
 
 async function api(path, body) {
-  const res = letIn(await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body ? JSON.stringify(body) : null,
-  }));
+  let res;
+  try {
+    res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: body ? JSON.stringify(body) : null,
+    });
+  } catch {
+    throw new Error("No answer from hauth. Check your connection."); // each browser has words of its own
+  }
+  letIn(res);
   if (!res.ok) {
     let said = {};
     try { said = await res.json(); } catch { /* not json */ }
@@ -377,14 +383,23 @@ function facts(rows) {
   return dl;
 }
 
+// waitNote says what the page waits for.
+function waitNote(what, cls) {
+  const w = el("div", `waiting ${cls || ""}`);
+  w.append(el("span", "spinner"), el("span", null, what));
+  return w;
+}
+
 // author puts who makes commits on a site, "name <address>", on two lines.
 const author = (site) => (site.author || "").replace(/ <(.*)>$/, "\n$1");
 
 // toastError shows an error where one looks: in the sheet, or else on the page.
 function toastError(err, where) {
+  const at = where || (document.body.classList.contains("sheet-open") ? sheetBody : $("main"));
   const n = el("div", "note error", String(err.message || err));
   n.setAttribute("role", "alert");
-  (where || (document.body.classList.contains("sheet-open") ? sheetBody : $("main"))).prepend(n);
+  for (const old of at.querySelectorAll(":scope > .note.error")) if (old.textContent === n.textContent) old.remove();
+  at.prepend(n);
   n.scrollIntoView({ block: "nearest" });
   setTimeout(() => n.remove(), 9000);
 }
@@ -721,9 +736,7 @@ function renderFlow(h, s) {
       links.append(a, copyButton(s.url, "", "Copy the link"));
       st1.append(links);
     } else {
-      const w = el("div", "waiting");
-      w.append(el("span", "spinner"), el("span", null, "Getting the link…"));
-      st1.append(w, el("p", "hint", "Nothing comes? \"Show details\" says why."));
+      st1.append(waitNote("Getting the link…"), el("p", "hint", "Nothing comes? \"Show details\" says why."));
     }
     steps.append(st1);
 
@@ -772,11 +785,7 @@ function renderFlow(h, s) {
 
     // last: the CLI confirms
     const last = step(n, "Done", "pending");
-    if (s.url) {
-      const w = el("div", "waiting");
-      w.append(el("span", "spinner"), el("span", null, s.sent ? "Checking…" : "This page updates by itself."));
-      last.append(w);
-    }
+    if (s.url) last.append(waitNote(s.sent ? "Checking…" : "This page updates by itself."));
     steps.append(last);
     sheetBody.append(steps);
   }
@@ -851,9 +860,8 @@ function renderFlow(h, s) {
     tools.append(leave);
   }
   if (!finished) {
-    const cancel = el("button", "linkish", s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel");
-    cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
-    tools.append(cancel);
+    const label = s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel";
+    tools.append(act(el("button", "linkish", label), () => api(`/api/sessions/${s.id}/cancel`)));
   }
   sheetBody.append(tools);
 

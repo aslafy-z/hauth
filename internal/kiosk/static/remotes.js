@@ -11,15 +11,23 @@ const sharedListEl = $("#shared-list");
 
 let startingTimer;
 
+let asked = 0, answered = 0; // how many times the list was, and which one shows
+
 async function refreshRemotes() {
+  const turn = ++asked;
+  let news;
   try {
-    const res = letIn(await fetch("/api/remotes"));
-    if (!res.ok) return;
-    state.remotes = await res.json();
-  } catch { return; }
+    const res = letIn(await fetch("/api/remotes", { signal: AbortSignal.timeout(30000) }));
+    if (res.status === 401) return;
+    if (res.ok) news = await res.json();
+  } catch { /* the network */ }
+  if (turn < answered) return; // a later answer came first
+  clearTimeout(startingTimer);
+  if (!news) { startingTimer = setTimeout(refreshRemotes, 3000); return; }
+  answered = turn;
+  state.remotes = news;
   seedRemoteSessions();
   render();
-  clearTimeout(startingTimer);
   if (state.remotes.remotes.some((r) => r.starting || r.stopping)) startingTimer = setTimeout(refreshRemotes, 1500);
 }
 
@@ -248,6 +256,8 @@ function renderRemotes() {
   if (!state.remotes.sessions) return; // not loaded yet
   const { unavailable, one_place: onePlace } = state.remotes;
   const available = !unavailable;
+  $("#loading").hidden = true;
+  accountsEl.hidden = false;
   remotesEl.hidden = !available;
   $("#no-agents").hidden = available;
   $("#no-agents").textContent = available ? "" : `No agents here: ${unavailable}.`;
@@ -318,13 +328,17 @@ function renderRemotes() {
   const account = (name, about, on, soon, to, off = "Not signed in") => {
     const start = async () => {
       if (to && !mayPush(first, to)) return;
-      // Nobody asked for the sheet of that agent: back to the list at the end.
-      openRemote(first.id, row);
+      // Nobody asked for the sheet of that agent: a page of its own, then back
+      // to the list.
+      showSheet("new", row);
+      sheetName.textContent = `Sign in to ${name}`;
+      const wait = waitNote("Getting the link…");
+      sheetBody.replaceChildren(wait);
       state.goBack = closeSheet;
-      try { await remoteSession(first, to ? "site" : "login", to); } catch (err) {
-        if (state.remote === first.id && !state.sessions[first.id]) closeSheet();
-        toastError(err);
-      }
+      let failed;
+      try { await remoteSession(first, to ? "site" : "login", to); } catch (err) { failed = err; }
+      if (wait.isConnected) closeSheet();
+      if (failed) toastError(failed);
     };
     const row = el("button", "row");
     row.type = "button";
@@ -409,13 +423,21 @@ function topicOf(address) {
 async function openAlerts(focusOrigin) {
   showSheet("new", focusOrigin); // "new" keeps background refreshes from redrawing the form
   sheetName.textContent = "Alerts on your phone";
-  sheetBody.textContent = "";
-  let now = "";
+  const wait = waitNote("Loading…", "late");
+  sheetBody.replaceChildren(wait);
+  let now;
   try {
-    const res = letIn(await fetch("/api/alerts"));
+    const res = letIn(await fetch("/api/alerts", { signal: AbortSignal.timeout(30000) }));
     if (res.ok) now = (await res.json()).address;
-  } catch { /* the form still works */ }
-  if (sheetName.textContent !== "Alerts on your phone") return;
+  } catch { /* the network */ }
+  if (!wait.isConnected || state.remote !== "new") return;
+  if (now === undefined) {
+    // An empty form would replace the address without showing it.
+    closeSheet();
+    toastError("Could not read the address of your alerts. Try again.");
+    return;
+  }
+  wait.remove();
   const form = el("form", "remote-form");
   form.append(el("p", "hint", "When an agent needs you, keeps failing, or ends a long setup. Alerts name the agent, never what it does."));
   const steps = el("ol", "how-to");
@@ -685,15 +707,19 @@ function talk(r) {
 async function remoteSession(r, kind, to = {}) {
   const open = state.sessions[r.id];
   if (open?.tool === "shell" && open.state === "running" && !confirm(`This closes the terminal of ${nameOfAgent(r)}, and ends what runs in it. Go on?`)) return;
+  const from = sheetBody.firstElementChild;
   const res = await api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined);
   const tool = kind === "login" || kind === "site" ? undefined : kind;
   putSession(r.id, {
     id: res.session_id, state: "running", tool, cli: to.cli, method: to.method, site: to.cli && siteHost(to.cli, to.host),
     input: kind === "login" ? "code" : to.method === "token" ? "token" : "none",
   });
-  if (state.remote === "new") state.remote = r.id;
-  if (tool && tool !== "update") toggleTerm(true); else renderOpen();
   setTimeout(refreshRemotes, 900);
+  if (state.remote === "new") {
+    if (!from.isConnected) return; // another form opened meanwhile
+    state.remote = r.id;
+  }
+  if (tool && tool !== "update") toggleTerm(true); else renderOpen();
 }
 
 /* ---------- new agents ---------- */
