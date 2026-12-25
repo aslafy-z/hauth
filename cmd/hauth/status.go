@@ -61,6 +61,12 @@ func newStatusCmd(f *rootFlags) *cobra.Command {
 				if !r.EndsAt.IsZero() {
 					ends = r.EndsAt.Local().Format("2006-01-02 15:04")
 				}
+				if r.Source == adapter.SourceNone.String() {
+					r.Source, r.Validity = "-", "signed out"
+					if r.Detail == "no credentials" {
+						r.Detail = ""
+					}
+				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Harness, r.Source, r.Validity, r.Account, ends, r.Detail)
 			}
 			return w.Flush()

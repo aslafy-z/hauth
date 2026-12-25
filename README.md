@@ -113,8 +113,8 @@ Everything on the page is also a command:
 ```sh
 hauth remote add claude https://github.com/you/shop --in container --access full
 hauth remote list
-hauth remote logs <id>
-hauth remote update <id>       # the latest Claude, for this agent
+hauth remote logs shop
+hauth remote update shop       # the latest Claude, for this agent
 hauth doctor                   # checks the server and says how to fix it
 ```
 

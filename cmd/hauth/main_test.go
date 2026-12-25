@@ -178,3 +178,24 @@ func TestListColumns(t *testing.T) {
 		}
 	}
 }
+
+func TestMistakesSayWhatToDo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", os.Getenv("PATH"))
+	for args, want := range map[string]string{
+		"remote add":       "hauth remote add claude <folder>",
+		"remote add a b c": `"c" is one more`,
+		"remote nope":      `hauth remote has no command "nope", only: add, connect`,
+		"remote logs":      "no agents yet: hauth remote add claude <folder>",
+		"list":             "\tremote",
+		"store nope":       "hauth store has no command",
+	} {
+		cmd := newRootCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(strings.Fields(args))
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("hauth %s: %v", args, err)
+		}
+	}
+}

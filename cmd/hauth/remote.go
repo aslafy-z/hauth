@@ -51,6 +51,10 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			"as systemd user services, restarted when they exit and started at boot,\n" +
 			"so the agents on this host stay reachable from the vendors' own apps.\n" +
 			"Without systemd, `hauth agent` runs them for as long as it runs itself.",
+		Example: "  hauth remote add claude ~/projects/shop\n" +
+			"  hauth remote list\n" +
+			"  hauth remote logs shop",
+		SuggestFor: []string{"agents", "list", "ls", "add", "logs", "start", "stop", "restart", "remove"},
 	}
 	manager := func() (*remote.Manager, error) {
 		e, err := setup(f, nil)
@@ -62,9 +66,10 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 
 	var asJSON bool
 	list := &cobra.Command{
-		Use:   "list",
-		Short: "Show every agent and its state",
-		Args:  cobra.NoArgs,
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "Show every agent and its state",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			m, err := manager()
 			if err != nil {
@@ -122,7 +127,18 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		Long: "Claude serves one project folder per agent; an https:// repository is\n" +
 			"cloned into ~/projects first. Codex and opencode serve\n" +
 			"the whole host and take no folder. Adding the same one again updates it.",
-		Args: cobra.RangeArgs(1, 2),
+		Example: "  hauth remote add claude ~/projects/shop\n" +
+			"  hauth remote add claude https://github.com/you/shop --in container --access full\n" +
+			"  hauth remote add codex",
+		Args: func(_ *cobra.Command, args []string) error {
+			switch {
+			case len(args) == 0:
+				return errors.New("add which agent? hauth remote add claude <folder>, codex or opencode")
+			case len(args) > 2:
+				return fmt.Errorf("one folder at a time, and %q is one more", args[2])
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			m, err := manager()
 			if err != nil {
@@ -198,18 +214,19 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 
 	byID := func(use, short string, run func(ctx context.Context, m *remote.Manager, id string) error) *cobra.Command {
 		return &cobra.Command{
-			Use:   use + " <id>",
+			Use:   use + " <name or id>",
 			Short: short,
 			Args:  cobra.MaximumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if len(args) == 0 {
-					return errors.New("which agent? `hauth remote list` shows their ids")
-				}
 				m, err := manager()
 				if err != nil {
 					return err
 				}
-				return run(cmd.Context(), m, args[0])
+				id, err := m.Find(strings.Join(args, ""))
+				if err != nil {
+					return err
+				}
+				return run(cmd.Context(), m, id)
 			},
 		}
 	}
@@ -220,8 +237,9 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		if _, kept := errors.AsType[*remote.LeftError](err); kept && !force {
 			err = fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", err, id)
 		}
-		return err
+		return said(id, "removed", err)
 	})
+	remove.Aliases = []string{"rm"}
 	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
 
 	var to remote.SignIn
@@ -237,13 +255,13 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 
 	cmd.AddCommand(list, add,
 		byID("stop", "Stop an agent until you start it again", func(ctx context.Context, m *remote.Manager, id string) error {
-			return m.Stop(ctx, id)
+			return said(id, "stopped", m.Stop(ctx, id))
 		}),
 		byID("start", "Start a stopped agent", func(ctx context.Context, m *remote.Manager, id string) error {
-			return m.Start(ctx, id)
+			return said(id, "started", m.Start(ctx, id))
 		}),
 		byID("restart", "Restart an agent", func(ctx context.Context, m *remote.Manager, id string) error {
-			return m.Restart(ctx, id)
+			return said(id, "restarted", m.Restart(ctx, id))
 		}),
 		remove,
 		byID("logs", "Print the last output of an agent", func(ctx context.Context, m *remote.Manager, id string) error {
@@ -292,6 +310,34 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		},
 		newHoldCodexCmd(),
 	)
+	return onlyCommands(cmd)
+}
+
+// said tells what was done to which agent, since a name can stand for its id.
+func said(id, what string, err error) error {
+	if err == nil {
+		fmt.Printf("%s %s\n", id, what)
+	}
+	return err
+}
+
+// onlyCommands has a command that does nothing alone refuse what is not one of
+// its own.
+func onlyCommands(cmd *cobra.Command) *cobra.Command {
+	cmd.DisableFlagsInUseLine = true
+	cmd.Args = cobra.ArbitraryArgs
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if len(args) == 0 {
+			return cmd.Help()
+		}
+		var names []string
+		for _, c := range cmd.Commands() {
+			if c.IsAvailableCommand() {
+				names = append(names, c.Name())
+			}
+		}
+		return fmt.Errorf("%s has no command %q, only: %s", cmd.CommandPath(), args[0], strings.Join(names, ", "))
+	}
 	return cmd
 }
 

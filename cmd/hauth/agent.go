@@ -141,7 +141,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "address of the page; outside loopback, it asks for the access key of `hauth link`")
+	cmd.Flags().StringVar(&listen, "listen", envOr("HAUTH_LISTEN", kiosk.DefaultListen), "address of the page; outside loopback, it asks for the access key that 'hauth link' prints")
 	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run without the page")
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "CLIs to install at start, comma separated, or \"all\"")
