@@ -534,6 +534,32 @@ func TestProjects(t *testing.T) {
 	if strings.Join(got, " ") != "src/org/c a" {
 		t.Errorf("Folders = %q, want the last used first", got)
 	}
+
+	if os.Getuid() == 0 {
+		return // root writes anywhere
+	}
+	if err := os.Chmod(filepath.Join(home, "a"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(home, "a"), 0o755) }) // to be removed
+	for _, p := range m.Folders() {
+		if p.ReadOnly != (p.Name == "a") {
+			t.Errorf("%s: read-only = %v", p.Name, p.ReadOnly)
+		}
+	}
+	if fix := ReadOnly(filepath.Join(home, "to be created")); fix != "" {
+		t.Errorf("a new project counts as read-only: %s", fix)
+	}
+	if err := makeDir(filepath.Join(home, "a", "new", "one")); err == nil || !strings.HasSuffix(err.Error(), " '"+filepath.Join(home, "a")+"'") {
+		t.Errorf("a project in a folder of somebody else: %v", err)
+	}
+	odd := filepath.Join(home, "it's mine")
+	if err := os.Mkdir(odd, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sh", "-c", strings.Replace(ReadOnly(odd), "sudo chown -R", "echo", 1)).Output(); err != nil || !strings.HasSuffix(string(out), " "+odd+"\n") {
+		t.Errorf("the command for %s names %q, %v", odd, out, err)
+	}
 }
 
 func TestRepositoryFolders(t *testing.T) {

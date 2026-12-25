@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 )
 
@@ -28,6 +30,22 @@ type Project struct {
 	Host    string    `json:"host,omitempty"` // site it comes from
 	Private bool      `json:"private,omitempty"`
 	Updated time.Time `json:"updated,omitzero"`
+	// ReadOnly is set for a folder that agents could not work in.
+	ReadOnly bool `json:"read_only,omitempty"`
+}
+
+// ReadOnly returns what to do about a folder that is there but not for this
+// user to write in, as when it is mounted in a container and belongs to
+// somebody else. It is empty for any other.
+func ReadOnly(dir string) (fix string) {
+	switch err := unix.Access(dir, unix.W_OK); {
+	case errors.Is(err, unix.EACCES):
+		// Quoted, or a space in the name would hand over another folder.
+		return fmt.Sprintf("sudo chown -R %d:%d '%s'", os.Getuid(), os.Getgid(), strings.ReplaceAll(dir, "'", `'\''`))
+	case errors.Is(err, unix.EROFS):
+		return "mount it for writing"
+	}
+	return ""
 }
 
 // How far and how many repositories Folders looks for.
@@ -55,14 +73,14 @@ func (m *Manager) Folders() []Project {
 		}
 		rel, _ := filepath.Rel(m.cfg.Home, path)
 		if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path)})
+			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path), ReadOnly: ReadOnly(path) != ""})
 			if len(out) >= projectLimit {
 				return fs.SkipAll
 			}
 			return fs.SkipDir
 		}
 		if filepath.Dir(rel) == "projects" && !hasRepository(path) {
-			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path)})
+			out = append(out, Project{Name: rel, Dir: path, Updated: lastUsed(path), ReadOnly: ReadOnly(path) != ""})
 			return fs.SkipDir
 		}
 		if strings.Count(rel, string(filepath.Separator)) >= projectDepth-1 {

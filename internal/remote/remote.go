@@ -485,6 +485,13 @@ func resolveNew(dir string) (string, error) {
 // makeDir creates a project folder that does not exist yet.
 func makeDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		up := filepath.Dir(dir)
+		for _, err := os.Stat(up); err != nil && up != "/"; _, err = os.Stat(up) {
+			up = filepath.Dir(up)
+		}
+		if fix := ReadOnly(up); fix != "" {
+			return fmt.Errorf("nothing can be created in %s. To allow it: %s", up, fix)
+		}
 		return err
 	}
 	if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
