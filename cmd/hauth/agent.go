@@ -15,7 +15,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/app"
+	"github.com/aslafy-z/hauth/internal/host"
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
@@ -24,13 +26,14 @@ import (
 
 func newAgentCmd(f *rootFlags) *cobra.Command {
 	var (
-		listen  string
-		noUI    bool
-		origins string
-		install string
-		owner   string
-		local   bool
-		updates bool
+		listen   string
+		noUI     bool
+		origins  string
+		install  string
+		packages string
+		owner    string
+		local    bool
+		updates  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -117,6 +120,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				// already-present CLIs work while the rest download.
 				go installHarnesses(ctx, e.home, install, logf)
 			}
+			go host.InstallPackages(ctx, common.ExecRunner, packages, logf)
 			// Signals stay caught until the agents are stopped: a second one
 			// would leave them running with nobody to look after them.
 			work, end := context.WithCancel(ctx)
@@ -141,6 +145,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&noUI, "no-ui", false, "run without the page")
 	cmd.Flags().StringVar(&origins, "allowed-origins", os.Getenv("HAUTH_ALLOWED_ORIGINS"), "extra allowed origins, comma separated")
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "CLIs to install at start, comma separated, or \"all\"")
+	cmd.Flags().StringVar(&packages, "packages", os.Getenv(host.PackagesEnv), "Debian packages that agents need, comma separated; for a container")
 	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to open the page through tailscale serve")
 	cmd.Flags().BoolVar(&local, "local-only", os.Getenv("HAUTH_LOCAL_ONLY") == "true", "refuse requests that do not come through localhost or an allowed origin")
 	cmd.Flags().BoolVar(&updates, "check-updates", os.Getenv("HAUTH_CHECK_UPDATES") != "false", "ask GitHub once a day whether a newer hauth is out, to say so on the page")

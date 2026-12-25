@@ -34,7 +34,7 @@ docker build -q -t hauth-sandbox:test -f "$work/Containerfile" "$work" >/dev/nul
 docker build -q -t hauth-server:test --build-arg BASE=hauth-sandbox:test -f deploy/docker/Dockerfile.server "$work" >/dev/null
 
 start() {
-  docker run -d --name "$name" -p 127.0.0.1::43117 -e HAUTH_INSTALL= -v "$name:/home/agent" "${1:-hauth-server:test}" >/dev/null
+  docker run -d --name "$name" -p 127.0.0.1::43117 -e HAUTH_INSTALL= -e HAUTH_PACKAGES=tree -v "$name:/home/agent" "${1:-hauth-server:test}" >/dev/null
   url="http://$(docker port "$name" 43117/tcp)"
   until_ok curl -fsS "$url/healthz" || fail "the page does not answer"
 }
@@ -70,6 +70,7 @@ docker exec "$name" rmdir projects/été
 docker exec "$name" hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts"
 until_ok running || fail "the agent does not run"
 until_ok healthy || until_ok healthy || fail "the image's health check does not pass"
+until_ok docker exec "$name" tree --version || until_ok docker exec "$name" tree --version || fail "a package that was asked for is not there"
 
 # doctor fails here for other reasons, such as a missing sign-in.
 if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$name" hauth doctor 2>&1)"; then
