@@ -4,15 +4,18 @@ package alert
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter/common"
@@ -73,6 +76,26 @@ var client = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// reason says in plain words what most often goes wrong.
+func reason(err error) string {
+	var (
+		name *net.DNSError
+		slow net.Error
+		cert *tls.CertificateVerificationError
+	)
+	switch {
+	case errors.As(err, &name) && name.IsNotFound:
+		return "no server has this name"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "nothing answers there"
+	case errors.As(err, &cert):
+		return "its certificate is not valid"
+	case errors.As(err, &slow) && slow.Timeout():
+		return "no answer in time"
+	}
+	return err.Error()
+}
+
 func post(ctx context.Context, address, title, text string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, strings.NewReader(text))
 	if err != nil {
@@ -86,7 +109,7 @@ func post(ctx context.Context, address, title, text string) error {
 		if inner := new(url.Error); errors.As(err, &inner) {
 			err = inner.Err
 		}
-		return fmt.Errorf("could not reach %s: %w", req.URL.Hostname(), err)
+		return fmt.Errorf("could not reach %s: %s", req.URL.Hostname(), reason(err))
 	}
 	defer func() { _ = res.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))

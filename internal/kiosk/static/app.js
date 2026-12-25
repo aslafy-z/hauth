@@ -222,12 +222,38 @@ function openSheet(name, focusOrigin) {
   $("#sheet-close").focus({ preventScroll: true });
 }
 
-// setSheetOpen shows or hides the sheet. The keyboard and screen readers reach
-// either the sheet or the list behind it, never both.
+// On a wide screen the sheet stands beside the list, which stays in use.
+const besideMedia = window.matchMedia("(min-width: 1200px)");
+besideMedia.addEventListener("change", () => settle());
+
+// settle has the keyboard and screen readers reach the sheet, and the list too
+// where nothing covers it: neither the sheet nor a docked terminal.
+function settle() {
+  const { classList } = document.body;
+  const open = classList.contains("sheet-open");
+  const beside = open && besideMedia.matches && !classList.contains("term-docked");
+  classList.toggle("beside", beside);
+  $("main").inert = open && !beside;
+  $("#sheet").inert = !open;
+  $("#sheet").ariaModal = String(!beside);
+  markOpen();
+}
+
+// markOpen shows which row the sheet beside the list is about.
+function markOpen() {
+  const beside = document.body.classList.contains("beside");
+  const from = state.remote === "new" && state.returnFocus;
+  for (const row of $("main").querySelectorAll(".row")) {
+    const it = from ? saysOf(row) === saysOf(from)
+      : row.dataset.key === (state.remote || state.selected) && row.parentElement.id === (state.remote ? "remote-list" : "list");
+    if (beside && it) row.ariaCurrent = "true"; else row.removeAttribute("aria-current");
+  }
+}
+
+// setSheetOpen shows or hides the sheet.
 function setSheetOpen(on) {
   document.body.classList.toggle("sheet-open", on);
-  $("main").inert = on;
-  $("#sheet").inert = !on;
+  settle();
   if (on && !history.state?.sheet) history.pushState({ sheet: true }, "");
   if (!on && history.state?.sheet && !leaving) { leaving = true; history.back(); }
 }
@@ -242,13 +268,21 @@ addEventListener("popstate", () => {
   leaving = false;
 });
 
-function closeSheet() {
+// leaveSheet is for what the sheet was on, before it closes or shows another.
+function leaveSheet() {
   const s = state.sessions[state.remote || state.selected];
   if (s && s.state !== "running" && isTerminal(s)) dropSession(state.remote || state.selected); // it was read
+  state.goBack = null;
+}
+$("main").addEventListener("click", (e) => {
+  if (document.body.classList.contains("beside") && e.target.closest(".row, #new-agent")) leaveSheet();
+}, true);
+
+function closeSheet() {
+  leaveSheet();
   setSheetOpen(false);
   state.selected = null;
   state.remote = null;
-  state.goBack = null;
   closeTerm();
   const from = state.returnFocus;
   if (from) (from.isConnected ? from : alike(from, $("main")) || $("#new-agent")).focus({ preventScroll: true });
@@ -265,11 +299,14 @@ const alike = (gone, root) => {
   return same.length === 1 ? same[0] : null;
 };
 let held;
-document.addEventListener("focusin", (e) => { held = e.target; });
+let heldIn; // the sheet or the list
+document.addEventListener("focusin", (e) => { held = e.target; heldIn = held.closest("main, #sheet"); });
 new MutationObserver(() => {
+  markOpen();
   if (!held || held.isConnected || document.activeElement !== document.body) return;
   const open = document.body.classList.contains("sheet-open");
-  const to = alike(held, $(open ? "#sheet" : "main")) || (open && sheetName);
+  const root = heldIn && !heldIn.inert ? heldIn : $(open ? "#sheet" : "main");
+  const to = alike(held, root) || (root.id === "sheet" && sheetName);
   if (to) to.focus({ preventScroll: true });
 }).observe(document.body, { childList: true, subtree: true });
 
@@ -824,6 +861,7 @@ function renderFlow(h, s) {
   // attached terminal), and the sheet keeps the steps.
   const docked = state.termOpen && dockMedia.matches;
   document.body.classList.toggle("term-docked", docked);
+  settle();
   termPanel.hidden = !docked;
   const termHost = el("div", "term");
   termHost.id = "term-host";
@@ -994,6 +1032,7 @@ function closeTerm() {
   state.termOpen = false;
   drawn = null; // what the sheet shows has lost its terminal
   document.body.classList.remove("term-docked");
+  settle();
   termPanel.hidden = true;
   termPanel.textContent = "";
 }

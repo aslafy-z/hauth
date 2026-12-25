@@ -1,8 +1,10 @@
 package alert
 
 import (
+	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,10 +51,27 @@ func TestSender(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	srv.Close()
-	if err := s.Send(ctx, "x", "y"); err == nil || strings.Contains(err.Error(), "secret-topic") {
+	if err := s.Send(ctx, "x", "y"); err == nil || err.Error() != "could not reach 127.0.0.1: nothing answers there" {
 		t.Errorf("server gone: %v", err)
 	}
 	if err := s.Set(ctx, ""); err != nil || s.Address() != "" {
 		t.Errorf("turning off: %v", err)
+	}
+}
+
+func TestReason(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	if err := post(t.Context(), srv.URL+"/topic", "x", "y"); err == nil || !strings.HasSuffix(err.Error(), ": its certificate is not valid") {
+		t.Errorf("an unknown certificate: %v", err)
+	}
+	for want, err := range map[string]error{
+		"no server has this name": &net.OpError{Op: "dial", Err: &net.DNSError{Name: "ntfy.example.com", IsNotFound: true}},
+		"no answer in time":       &net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded},
+		"broken":                  errors.New("broken"),
+	} {
+		if got := reason(err); got != want {
+			t.Errorf("%v reads %q", err, got)
+		}
 	}
 }

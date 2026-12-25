@@ -303,6 +303,14 @@ body.sheet-open .sheet { transform: translateY(0); }
   .sheet-grip { display: none; }
 }
 
+/* The sheet beside the list, which is centered in what it leaves. */
+@media (min-width: 1200px) {
+  header, main { transition: translate .32s var(--ease); }
+  body.sheet-open header, body.sheet-open main { translate: -210px 0; }
+}
+body.beside .backdrop { opacity: 0; pointer-events: none; }
+.row[aria-current] { background: color-mix(in srgb, var(--brass) 9%, var(--surface)); }
+
 /* ---------- detail mode ---------- */
 
 .note {
