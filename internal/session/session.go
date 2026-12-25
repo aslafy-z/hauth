@@ -179,9 +179,6 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 			s.mu.Lock()
 			s.timedOut = true
 			s.mu.Unlock()
-			if m.Idle {
-				s.consumeOutput([]byte("\r\n\r\nClosed: nothing happened here for " + strings.TrimSuffix(m.Timeout.String(), "0m0s") + ".\r\n"))
-			}
 			s.kill()
 		})
 	}

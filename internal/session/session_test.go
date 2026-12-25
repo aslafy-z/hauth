@@ -403,7 +403,4 @@ func TestSessionIdle(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("still open")
 	}
-	if !strings.Contains(string(quiet.Ring()), "nothing happened here for 600ms") {
-		t.Errorf("does not say why: %q", quiet.Ring())
-	}
 }

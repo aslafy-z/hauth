@@ -702,7 +702,7 @@ function renderFlow(h, s) {
     tools.append(other);
   }
   if (!finished) {
-    const cancel = el("button", "linkish", terminal ? "Close" : "Cancel");
+    const cancel = el("button", "linkish", s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel");
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
     tools.append(cancel);
   }
