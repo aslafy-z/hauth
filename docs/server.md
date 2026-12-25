@@ -208,7 +208,9 @@ hauth remote update <id>       # the latest Claude, then a restart if there was 
 hauth remote remove <id>       # the project folder stays; --force if its container or cluster is gone
 ```
 
-An agent whose server ends is started again after 90 seconds, and right after a sign-in. One that loses its connection to Claude shows as "Reconnecting…", and comes back by itself. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
+A terminal is on the page too: open an agent, then "Open a terminal". On a phone it takes the whole screen (from 0.3.1), with the keys that its keyboard lacks, "copy" for what is on the screen and "paste". It goes on when you leave it, until "End this terminal", two hours where nothing happens, or a restart of hauth.
+
+A Claude whose server ends is started again after 90 seconds, Codex and opencode after 15, and any of them right after a sign-in. One that loses its connection to Claude shows as "Reconnecting…", and comes back by itself. What an agent installs in its container with `apt` stays until you add the agent again; the home directory and the project always stay.
 
 An agent keeps the version of Claude it started with. "Update Claude" on the page of an agent, or `hauth remote update <id>`, installs the latest one, then restarts this agent if it ran an older one or could not run: do it when it has nothing to do. All agents that see only their project share one Claude, and those that see the whole server another; the others get it at their next start, and their page says so. In a cluster, run `claude update` in a terminal of the agent, then restart it.
 
@@ -220,7 +222,7 @@ To change what an agent may do or see, tap "Change its settings" on its page, or
 
 ## Update
 
-At the bottom, the page says when a newer hauth is out, with a link to what it brings. Your settings, projects, sign-ins and agents stay.
+At the bottom, the page says when a newer hauth is out, with a link to what it brings. Your settings, projects, sign-ins and agents stay. Open pages turn to the new version by themselves (from 0.3.1), and leave a form that you were filling until you close it.
 
 - **On a server:** run the install commands again. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out. Agents go on working meanwhile.
 - **On a Mac:** run the install command again, then `~/.local/bin/hauth setup`. Agents stop and start again.
