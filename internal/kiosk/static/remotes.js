@@ -348,7 +348,7 @@ function renderRemotes() {
   const site = el("span", "name", ADD_SITE);
   site.append(el("span", "account", OWN_SITES));
   more.append(site, el("span"), icon("chevron"));
-  more.addEventListener("click", () => ownSite(first, more));
+  more.addEventListener("click", () => ownSite(first, more, closeSheet));
   sharedListEl.append(more);
 }
 
@@ -389,10 +389,10 @@ async function signInToSite(r, to) {
   if (mayPush(r, to)) await remoteSession(r, "site", to);
 }
 
-function ownSite(r, focusOrigin) {
+function ownSite(r, focusOrigin, goBack = null) {
   openRemote(r.id, focusOrigin);
   state.remote = "new"; // keeps background refreshes from redrawing the form
-  addressForm(["glab", "gh"], (to) => { state.goBack = closeSheet; return signInToSite(r, to); });
+  addressForm(["glab", "gh"], (to) => { state.goBack = goBack; return signInToSite(r, to); });
 }
 
 // topicOf reads the address of an ntfy topic, null for anything else.
@@ -644,6 +644,9 @@ async function during(r, word, action) {
   try {
     await action();
     await refreshRemotes();
+  } catch (err) {
+    if (state.remote !== r.id) err.message = `${nameOfAgent(r)}: ${err.message}`; // it shows elsewhere
+    throw err;
   } finally {
     clearTimeout(shown);
     delete state.doing[r.id];

@@ -380,10 +380,11 @@ function facts(rows) {
 // author puts who makes commits on a site, "name <address>", on two lines.
 const author = (site) => (site.author || "").replace(/ <(.*)>$/, "\n$1");
 
+// toastError shows an error where one looks: in the sheet, or else on the page.
 function toastError(err, where) {
   const n = el("div", "note error", String(err.message || err));
   n.setAttribute("role", "alert");
-  (where || sheetBody).prepend(n);
+  (where || (document.body.classList.contains("sheet-open") ? sheetBody : $("main"))).prepend(n);
   n.scrollIntoView({ block: "nearest" });
   setTimeout(() => n.remove(), 9000);
 }
