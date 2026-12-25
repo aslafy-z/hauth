@@ -870,6 +870,7 @@ function renderFlow(h, s) {
   // attached terminal), and the sheet keeps the steps.
   const docked = state.termOpen && dockMedia.matches;
   document.body.classList.toggle("term-docked", docked);
+  document.body.classList.toggle("term-sheet", terminal && !docked);
   settle();
   termPanel.hidden = !docked;
   const termHost = el("div", "term");
@@ -1040,7 +1041,7 @@ function closeTerm() {
   teardownTerm();
   state.termOpen = false;
   drawn = null; // what the sheet shows has lost its terminal
-  document.body.classList.remove("term-docked");
+  document.body.classList.remove("term-docked", "term-sheet");
   settle();
   termPanel.hidden = true;
   termPanel.textContent = "";
@@ -1266,7 +1267,9 @@ function render() {
 if (window.visualViewport) {
   const vv = window.visualViewport;
   const applyInset = () => {
-    const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    const zoomed = vv.scale > 1.01; // what is left out is not under a keyboard
+    const kb = zoomed ? 0 : Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    if (!zoomed) document.body.classList.toggle("short", vv.height < 600);
     document.documentElement.style.setProperty("--kb", `${kb}px`);
     if (kb > 0 && document.activeElement && document.activeElement.tagName === "INPUT") {
       document.activeElement.scrollIntoView({ block: "nearest" });
@@ -1274,5 +1277,6 @@ if (window.visualViewport) {
   };
   vv.addEventListener("resize", applyInset);
   vv.addEventListener("scroll", applyInset);
+  applyInset();
 }
 

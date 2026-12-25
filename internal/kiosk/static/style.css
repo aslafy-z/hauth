@@ -292,11 +292,12 @@ body.sheet-open .sheet { transform: translateY(0); }
     left: auto;
     top: 0;
     bottom: 0;
-    width: 420px;
+    width: calc(420px + env(safe-area-inset-right));
     max-height: none;
     border-radius: 0;
     border: 0;
     border-left: 1px solid var(--line);
+    padding-right: env(safe-area-inset-right);
     transform: translateX(105%);
   }
   body.sheet-open .sheet { transform: translateX(0); }
@@ -581,6 +582,26 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
   background: #0a0d12;
   padding: 6px;
 }
+
+/* A terminal on a screen too narrow to dock it takes all the room there is, its
+   links beside the title. */
+.term-sheet .sheet { height: calc(100dvh - 48px); }
+.term-sheet .sheet-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 184px; }
+.term-sheet .session-tools { position: absolute; top: 24px; right: calc(62px + env(safe-area-inset-right)); margin: 0; padding: 0; border: 0; }
+.term-sheet .sheet-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.term-sheet .term { flex: 1; min-height: 70px; display: flex; }
+.term-sheet .term > div { flex: 1; min-width: 0; }
+@media (min-width: 720px) {
+  .term-sheet .sheet { height: auto; width: 100%; padding-left: env(safe-area-inset-left); }
+  .term-sheet .session-tools { top: 8px; }
+}
+/* A phone held sideways, or with its keyboard open. */
+.short.term-sheet .sheet { height: 100dvh; max-height: none; border-radius: 0; }
+.short.term-sheet .sheet-grip, .short.term-sheet .sheet-body > .hint { display: none; }
+.short.term-sheet .sheet-head { padding: 0 18px; }
+.short.term-sheet .session-tools { top: 0; }
+.short.term-sheet .sheet-body { padding: 8px 12px; }
+.short.term-sheet .term { margin-top: 0; }
 
 /* Desktop dock: the terminal takes the main area left of the sheet.
    Geometry only matters while body.term-docked is set, which the app
