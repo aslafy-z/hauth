@@ -6,9 +6,12 @@ import (
 	"syscall"
 )
 
-// Shared reports whether a store is on another disk than home: storage that
-// other machines may have too. The folder of the store may not exist yet.
+// Shared reports whether other machines may have a store too: it is outside of
+// home, or on another disk. The folder of the store may not exist yet.
 func Shared(root, home string) bool {
+	if in, err := filepath.Rel(home, root); err != nil || !filepath.IsLocal(in) {
+		return true
+	}
 	a, okA := disk(root)
 	b, okB := disk(home)
 	return okA && okB && a != b

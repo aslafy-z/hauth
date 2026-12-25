@@ -100,7 +100,7 @@ Rules that follow from the source:
 
 ## Store
 
-The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. The page speaks of your other machines when the store is on another disk than the home. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
+The store is a directory (`--store-path`, default `~/.local/share/hauth/store`) with per-user, per-CLI entries: bundle, manifest, and a revision under compare-and-swap. On a persistent home volume it survives workspace restarts; on storage mounted into all of a user's workspaces it follows the user across them. `--store none` disables it. The page speaks of your other machines when the store is outside of the home, or on another disk. Identity comes from `HAUTH_USER` and `HAUTH_INSTANCE` (defaults: `$USER` and `$USER@hostname`). Other backends (a secrets manager, Vault) can slot in behind the same store interface if the need shows up.
 
 What workspaces that run at the same time do with a shared store:
 
