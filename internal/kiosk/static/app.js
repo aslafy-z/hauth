@@ -756,7 +756,7 @@ function renderFlow(h, s) {
       dropSession(h.name);
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
-      if (s.link) renderRemoteForm(s.link); else renderOpen();
+      if (s.link) renderRemoteForm(s.link); else goBack();
     }));
     sheetBody.append(done);
   }
