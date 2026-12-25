@@ -113,7 +113,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	}
 	c.base = maps.Clone(c.record.Logins)
 	if h.mine == nil && !maps.Equal(c.here, c.base) {
-		if h.settled && !s.settled(a, read) {
+		if h.settled && (!s.settled(a, read) || c.lacks() && s.moves(ctx, a, c.local)) {
 			return false, nil
 		}
 		if c.managed && c.cutLine() {
@@ -304,6 +304,16 @@ func set(logins map[string]string, name, hash string) {
 	if delete(logins, name); hash != "" {
 		logins[name] = hash
 	}
+}
+
+// lacks reports whether a login that was here is gone.
+func (c *comparison) lacks() bool {
+	for login := range c.base {
+		if c.here[login] == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // cutLine reports whether a file of a CLI that writes one line after another
@@ -630,6 +640,19 @@ func (s *Syncer) lockFiles(ctx context.Context, a adapter.Adapter) (unlock func(
 		return func() {}, nil
 	}
 	return common.LockCLI(ctx, s.cfg.Home, a.Name())
+}
+
+// moves looks at the files of a CLI again after a moment, and reports whether
+// they changed. The date of a file tells too little about one that a CLI
+// empties: for an instant it is empty, with the date it had before.
+func (s *Syncer) moves(ctx context.Context, a adapter.Adapter, seen map[string][]byte) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-time.After(s.cfg.Debounce):
+	}
+	now, err := bundle.Read(s.cfg.Home, a.Paths())
+	return err != nil || !maps.EqualFunc(now, seen, bytes.Equal)
 }
 
 // settled reports whether the CLI had finished writing its files at that time.
