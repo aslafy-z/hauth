@@ -368,8 +368,9 @@ func TestDeletedStaysDeleted(t *testing.T) {
 	if err := one.sync.Adopt(ctx, fa.Name()); err != nil {
 		t.Fatal(err)
 	}
-	if err := two.sync.Follow(ctx, fa); err != nil || two.readCreds(t, fa) != "again" {
-		t.Errorf("two has %q, %v", two.readCreds(t, fa), err)
+	two.follow(t, fa)
+	if got := two.readCreds(t, fa); got != "again" {
+		t.Errorf("two has %q", got)
 	}
 }
 

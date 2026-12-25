@@ -65,7 +65,7 @@ ls ~/.local/share/hauth/store/<user>/<cli>/
 jq . ~/.local/share/hauth/store/<user>/<cli>/manifest.json
 ```
 
-The manifest lists file paths, hashes, and which files are identity files, with a hash of each login and of the ones it replaced. An empty `deleted` stands in for them after a sign-out. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
+The manifest lists file paths, hashes, and which files are identity files, with a hash of each login and of the ones it replaced. After a sign-out of everything, a file `deleted` with these hashes takes their place. The tarball is the credential material itself: treat access to it as access to the credentials. To share credentials across workspaces, point the store path at storage mounted in all of the user's workspaces.
 
 ## Changes in the vendors' CLIs
 

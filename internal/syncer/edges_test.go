@@ -3,6 +3,7 @@ package syncer_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,7 +136,7 @@ func TestNothingSignedIn(t *testing.T) {
 	}
 }
 
-// moving is a store that does something before or after the next Put.
+// moving is a store that does something before or after the next change.
 type moving struct {
 	store.Store
 	before, after func() error
@@ -164,6 +165,21 @@ func (s *moving) Put(ctx context.Context, user, harness string, b bundle.Bundle,
 		err = do()
 	}
 	return rev, err
+}
+
+func (s *moving) Delete(ctx context.Context, user, harness, rev string, last bundle.Manifest) error {
+	if do := s.before; do != nil {
+		s.before = nil
+		if err := do(); err != nil {
+			return err
+		}
+	}
+	err := s.Store.Delete(ctx, user, harness, rev, last)
+	if do := s.after; do != nil && err == nil {
+		s.after = nil
+		err = do()
+	}
+	return err
 }
 
 // A login renewed while the one before is being stored, or right after hauth is
@@ -310,19 +326,19 @@ func (s *down) Get(ctx context.Context, user, harness string) (bundle.Bundle, st
 	return s.Store.Get(ctx, user, harness)
 }
 
-func (s *down) Delete(ctx context.Context, user, harness string, last bundle.Manifest) error {
+func (s *down) Delete(ctx context.Context, user, harness, rev string, last bundle.Manifest) error {
 	if s.is {
 		return errDown
 	}
-	return s.Store.Delete(ctx, user, harness, last)
+	return s.Store.Delete(ctx, user, harness, rev, last)
 }
 
 // A sign-out that the store does not hear of holds here, and reaches the store
 // later.
 func TestSignedOutWithoutStore(t *testing.T) {
 	ctx := context.Background()
-	for _, host := range []string{"", "b"} {
-		a := newServersAdapter(adapter.RefreshRotating)
+	for i, host := range []string{"", "b", "", "b"} {
+		a := newServersAdapter([]adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable}[i/2])
 		st := &down{Store: file.New(t.TempDir())}
 		one := newWorkspace(t, st, "one")
 		one.put(t, a, "a=1 b=1")
@@ -331,7 +347,7 @@ func TestSignedOutWithoutStore(t *testing.T) {
 		left, err := "", error(nil)
 		if host == "" {
 			one.put(t, a, "")
-			err = one.sync.DeleteHarness(ctx, a.name)
+			err = one.sync.SignedOutOfAll(ctx, a.name, "a", "b")
 		} else {
 			left = "a=1"
 			one.put(t, a, left)
@@ -615,5 +631,573 @@ func TestSignInWithoutLogin(t *testing.T) {
 	one.follow(t, a)
 	if got := inStore(t, st, a); got != "" {
 		t.Errorf("stored %q", got)
+	}
+}
+
+// Workspaces that move from stores of their own to a new one that they share
+// bring their logins along.
+func TestMoveToANewStore(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	one, two := newWorkspace(t, file.New(t.TempDir()), "one"), newWorkspace(t, file.New(t.TempDir()), "two")
+	one.put(t, a, "a=1")
+	two.put(t, a, "b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	must(t, two.sync.Adopt(ctx, a.name))
+	st := file.New(t.TempDir())
+	one.sync, two.sync = one.with(st), two.with(st)
+	for range 2 {
+		one.follow(t, a)
+		two.follow(t, a)
+	}
+	if here, there, stored := one.logins(t, a), two.logins(t, a), inStore(t, st, a); here != "a=1 b=1" || there != here || stored != here {
+		t.Errorf("one %q, two %q, stored %q", here, there, stored)
+	}
+}
+
+// What a store lost comes back from the workspaces that have it, whichever comes
+// first.
+func TestLostStore(t *testing.T) {
+	ctx := context.Background()
+	for _, gone := range []bool{false, true} {
+		a := newServersAdapter(adapter.RefreshRotating)
+		st, root, one, two := pair(t)
+		two.put(t, a, "a=1 b=1")
+		must(t, two.sync.Adopt(ctx, a.name))
+		one.follow(t, a)
+		one.put(t, a, "a=1") // b by hand
+		one.follow(t, a)
+		dir := filepath.Join(root, "alice", a.name)
+		if gone {
+			must(t, os.RemoveAll(dir))
+		} else {
+			must(t, os.WriteFile(filepath.Join(dir, "bundle.tar.gz"), []byte("x"), 0o600))
+		}
+		one.put(t, a, "a=2")
+		one.follow(t, a)
+		two.follow(t, a)
+		one.follow(t, a)
+		if here, there, stored := one.logins(t, a), two.logins(t, a), inStore(t, st, a); here != "a=2" || there != "a=2 b=1" || stored != there {
+			t.Errorf("gone %v: one %q, two %q, stored %q", gone, here, there, stored)
+		}
+	}
+}
+
+// After a sign-out of everything, a sign-in to another server elsewhere brings
+// that one only, and takes the others away there too.
+func TestSignInAfterSignOutOfAll(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
+		for _, byHand := range []bool{false, true} {
+			a := newServersAdapter(policy)
+			st, _, one, two := pair(t)
+			one.put(t, a, "a=1 b=1")
+			must(t, one.sync.Adopt(ctx, a.name))
+			two.follow(t, a)
+			one.put(t, a, "")
+			must(t, one.sync.SignedOutOfAll(ctx, a.name, "a", "b"))
+			two.follow(t, a)
+			if src, _ := source.Resolve(a, two.home, two.state); src == adapter.SourceStore {
+				t.Errorf("%s: what is not stored any more is shown as stored", policy)
+			}
+			held, err := two.sync.Hold(ctx, a.name)
+			must(t, err)
+			two.put(t, a, "a=1 b=1 c=1")
+			if !byHand {
+				must(t, held.SignedIn(ctx, "c"))
+			}
+			held.Release()
+			for range 2 {
+				one.follow(t, a)
+				two.follow(t, a)
+			}
+			if here, there, stored := one.logins(t, a), two.logins(t, a), inStore(t, st, a); here != "c=1" || there != here || stored != here {
+				t.Errorf("%s, by hand %v: one %q, two %q, stored %q", policy, byHand, here, there, stored)
+			}
+		}
+	}
+}
+
+// Used-up logins that a CLI writes back beside a new one do not replace those
+// that this same workspace got since.
+func TestWritesBackItsOwnOldLogin(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, _ := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	one.put(t, a, "a=2")
+	one.push(t, a.name, true)
+	one.put(t, a, "a=1 c=1")
+	one.follow(t, a)
+	if here, stored := one.logins(t, a), inStore(t, st, a); here != "a=2 c=1" || stored != here {
+		t.Errorf("one %q, stored %q", here, stored)
+	}
+	one.put(t, a, "a=3 c=1")
+	one.push(t, a.name, true)
+	one.put(t, a, "a=2 c=1") // alone, it is a key that the user wants back
+	one.follow(t, a)
+	if stored := inStore(t, st, a); stored != "a=2 c=1" {
+		t.Errorf("stored %q", stored)
+	}
+}
+
+// A login that arrives while a CLI signs in to another server stays, although
+// that CLI writes its file twice without it.
+func TestArrivesDuringASignIn(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1 x=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	two.put(t, a, "a=1") // x by hand
+	two.follow(t, a)
+	held, err := two.sync.Hold(ctx, a.name)
+	must(t, err)
+	one.put(t, a, "a=1 b=1 x=1")
+	one.push(t, a.name, true)
+	for range 2 {
+		two.put(t, a, "a=1 c=1")
+		must(t, held.SignedIn(ctx, "c"))
+	}
+	held.Release()
+	if here, stored := two.logins(t, a), inStore(t, st, a); here != "a=1 b=1 c=1" || stored != "a=1 b=1 c=1 x=1" {
+		t.Errorf("two %q, stored %q", here, stored)
+	}
+}
+
+// Someone signs in elsewhere while the last sign-out here is on its way to the
+// store.
+func TestSignInDuringASignOut(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	inner := file.New(t.TempDir())
+	st := &moving{Store: inner}
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, inner, "two")
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	signIn := func() {
+		held, err := two.sync.Hold(ctx, a.name)
+		must(t, err)
+		two.put(t, a, "a=1 b=1")
+		must(t, held.SignedIn(ctx, "b"))
+		held.Release()
+	}
+	one.put(t, a, "")
+	st.got = signIn
+	must(t, one.sync.SignedOut(ctx, a.name, "a"))
+	if got := inStore(t, inner, a); got != "b=1" {
+		t.Errorf("stored %q", got)
+	}
+	// The same while someone empties the store: that is for what it had.
+	st.got = func() {
+		two.put(t, a, "a=1 b=2")
+		two.push(t, a.name, true)
+	}
+	must(t, one.sync.DeleteHarness(ctx, a.name))
+	if _, _, err := inner.Get(ctx, "alice", a.name); !errors.Is(err, store.ErrDeleted) {
+		t.Errorf("the store: %v", err)
+	}
+	two.follow(t, a)
+	if got := inStore(t, inner, a); got != "" {
+		t.Errorf("stored again: %q", got)
+	}
+}
+
+// An account that signs in to Claude elsewhere comes whole, also when Claude has
+// just written its settings here.
+func TestClaudeAccountFollows(t *testing.T) {
+	ctx := context.Background()
+	a := registered(t, claude.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}))
+	const login, settings = ".claude/.credentials.json", ".claude.json"
+	token := func(s string) string { return `{"claudeAiOauth":{"refreshToken":"` + s + `"}}` }
+	account := func(s string, starts int) string {
+		return fmt.Sprintf(`{"numStartups":%d,"oauthAccount":{"emailAddress":"%s"}}`, starts, s)
+	}
+	st, _, one, two := pair(t)
+	three := newWorkspace(t, st, "three")
+	one.write(t, login, token("1"))
+	one.write(t, settings, account("a@example.com", 1))
+	must(t, one.sync.Adopt(ctx, "claude"))
+	two.follow(t, a)
+	held, err := one.sync.Hold(ctx, "claude")
+	must(t, err)
+	one.write(t, login, token("2"))
+	one.write(t, settings, account("b@example.com", 1))
+	must(t, held.SignedIn(ctx, ""))
+	held.Release()
+	two.write(t, settings, account("a@example.com", 7))
+	_, err = two.sync.PushHarness(ctx, "claude", false)
+	must(t, err)
+	three.follow(t, a)
+	for _, ws := range []*workspace{two, three} {
+		if ws.read(login) != token("2") || !strings.Contains(ws.read(settings), "b@example.com") {
+			t.Errorf("%s has %s and %s", ws.name, ws.read(login), ws.read(settings))
+		}
+	}
+	if !strings.Contains(two.read(settings), "7") {
+		t.Errorf("two lost its own settings: %s", two.read(settings))
+	}
+}
+
+// Whoever empties the store with `hauth store delete` takes the next sign-in too.
+func TestNextSignInWhereTheStoreWasEmptied(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	must(t, one.sync.DeleteHarness(ctx, a.name))
+	for range 2 {
+		one.follow(t, a)
+		two.follow(t, a)
+	}
+	if here, stored := one.logins(t, a), inStore(t, st, a); here != "a=1" || stored != "" {
+		t.Errorf("one %q, stored %q", here, stored)
+	}
+	held, err := two.sync.Hold(ctx, a.name)
+	must(t, err)
+	two.put(t, a, "a=9")
+	must(t, held.SignedIn(ctx, "a"))
+	held.Release()
+	one.follow(t, a)
+	if got := one.logins(t, a); got != "a=9" {
+		t.Errorf("one has %q", got)
+	}
+}
+
+// A sign-out that the store did not hear of ends neither a later sign-in nor
+// what was renewed from it, however many renewals came before.
+func TestLateSignOutAfterASignIn(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	inner := file.New(t.TempDir())
+	st := &down{Store: inner}
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, inner, "two")
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	st.is = true
+	one.put(t, a, "a=1")
+	if err := one.sync.SignedOut(ctx, a.name, "b"); !errors.Is(err, errDown) {
+		t.Error(err)
+	}
+	for _, token := range []string{"2", "3", "4"} {
+		two.put(t, a, "a=1 b="+token)
+		two.push(t, a.name, true)
+	}
+	held, err := two.sync.Hold(ctx, a.name)
+	must(t, err)
+	two.put(t, a, "a=1 b=5")
+	must(t, held.SignedIn(ctx, "b"))
+	held.Release()
+	st.is = false
+	one.follow(t, a)
+	if got := inStore(t, inner, a); got != "a=1 b=5" {
+		t.Errorf("stored %q", got)
+	}
+}
+
+// hauth 0.2.0 stores whole files: what someone signed out of goes again.
+func TestSignedOutBeside020(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	one.put(t, a, "a=1 b=2")
+	one.push(t, a.name, true)
+	two.follow(t, a)
+	one.put(t, a, "a=1")
+	must(t, one.sync.SignedOut(ctx, a.name, "b"))
+	two.follow(t, a)
+	for _, token := range []string{"1", "2"} {
+		store020(t, st, a, "a=1 b="+token)
+		two.follow(t, a)
+		if here, stored := two.logins(t, a), inStore(t, st, a); here != "a=1" || stored != "a=1" {
+			t.Errorf("two %q, stored %q", here, stored)
+		}
+	}
+}
+
+// `hauth store delete` also empties a store that cannot be read, and what the
+// workspaces have of it stays out.
+func TestDeleteAnUnreadableStore(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, root, one, two := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	must(t, os.WriteFile(filepath.Join(root, "alice", a.name, "manifest.json"), []byte("{"), 0o600))
+	must(t, one.sync.DeleteHarness(ctx, a.name))
+	two.follow(t, a)
+	if _, _, err := st.Get(ctx, "alice", a.name); !errors.Is(err, store.ErrDeleted) {
+		t.Errorf("the store: %v", err)
+	}
+}
+
+// Restoring by hand counts more than a sign-out that the store has yet to hear
+// of.
+func TestRestoreAfterALateSignOut(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
+		a := newServersAdapter(policy)
+		st := &down{Store: file.New(t.TempDir())}
+		one := newWorkspace(t, st, "one")
+		one.put(t, a, "a=1 b=1")
+		must(t, one.sync.Adopt(ctx, a.name))
+		st.is = true
+		one.put(t, a, "a=1")
+		if err := one.sync.SignedOut(ctx, a.name, "b"); !errors.Is(err, errDown) {
+			t.Error(err)
+		}
+		st.is = false
+		must(t, one.sync.RestoreAll(ctx))
+		if here, stored := one.logins(t, a), inStore(t, st, a); here != "a=1 b=1" || stored != here {
+			t.Errorf("%s: one %q, stored %q", policy, here, stored)
+		}
+	}
+}
+
+// The same key, signed in to again, is not the one that someone signed out of.
+func TestSameKeyAgain(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
+		a := newServersAdapter(policy)
+		st, _, one, two := pair(t)
+		one.put(t, a, "a=1 b=1")
+		must(t, one.sync.Adopt(ctx, a.name))
+		two.follow(t, a)
+		one.put(t, a, "a=1")
+		must(t, one.sync.SignedOut(ctx, a.name, "b"))
+		two.follow(t, a)
+		held, err := two.sync.Hold(ctx, a.name)
+		must(t, err)
+		two.put(t, a, "a=1 b=1")
+		must(t, held.SignedIn(ctx, "b"))
+		held.Release()
+		for range 2 {
+			one.follow(t, a)
+			two.follow(t, a)
+		}
+		if here, there, stored := one.logins(t, a), two.logins(t, a), inStore(t, st, a); here != "a=1 b=1" || there != here || stored != here {
+			t.Errorf("%s: one %q, two %q, stored %q", policy, here, there, stored)
+		}
+		for _, ws := range []*workspace{one, two} {
+			if src, _ := source.Resolve(a, ws.home, ws.state); src != adapter.SourceStore {
+				t.Errorf("%s: %s takes it for one that is not stored", policy, ws.name)
+			}
+		}
+	}
+}
+
+// After a sign-out of everything, a login that someone gets in a terminal is no
+// business of hauth.
+func TestTerminalSignInAfterSignOutOfAll(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, _ := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	one.put(t, a, "")
+	must(t, one.sync.SignedOutOfAll(ctx, a.name, "a"))
+	one.put(t, a, "a=mine")
+	for range 2 {
+		one.follow(t, a)
+	}
+	if here, stored := one.logins(t, a), inStore(t, st, a); here != "a=mine" || stored != "" {
+		t.Errorf("one %q, stored %q", here, stored)
+	}
+}
+
+// A sign-out of a login that is not hauth's concerns this workspace only.
+func TestSignOutOfNothingOfOurs(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	one.put(t, a, "a=2")
+	one.push(t, a.name, true)
+	two.put(t, a, "a=3")
+	two.follow(t, a) // a tie
+	two.put(t, a, "")
+	must(t, two.sync.SignedOutOfAll(ctx, a.name))
+	for range 2 {
+		two.follow(t, a)
+		one.follow(t, a)
+	}
+	if here, there, stored := one.logins(t, a), two.logins(t, a), inStore(t, st, a); here != "a=2" || there != "" || stored != "a=2" {
+		t.Errorf("one %q, two %q, stored %q", here, there, stored)
+	}
+}
+
+// Old logins that come back after their day.
+func TestOldLoginsComeBack(t *testing.T) {
+	ctx := context.Background()
+	const rotating, stable = adapter.RefreshRotating, adapter.RefreshStable
+	for _, c := range []struct {
+		name                 string
+		policy               adapter.RefreshPolicy
+		signOut              bool // one signs out of b, or else renews it
+		seen                 bool // by two, before its file changes
+		here                 string
+		wantHere, wantStored string
+	}{
+		{"by hand, alone", rotating, true, true, "a=1 b=1", "a=1 b=1", "a=1"},
+		{"by hand, alone", stable, true, true, "a=1 b=1", "a=1 b=1", "a=1"},
+		{"beside a new one", rotating, true, true, "a=1 b=1 c=1", "a=1 c=1", "a=1 c=1"},
+		{"renewed since", rotating, true, false, "a=1 b=2", "a=1", "a=1"},
+		{"changed by someone", stable, true, false, "a=1 b=2", "a=1 b=2", "a=1 b=2"},
+		{"two of them, replaced", rotating, false, true, "a=0 b=1", "a=1 b=3", "a=1 b=3"},
+		{"older than what two had", rotating, false, false, "a=1 b=0", "a=1 b=3", "a=1 b=3"},
+		{"older than what two had", stable, false, false, "a=1 b=0", "a=1 b=3", "a=1 b=3"},
+	} {
+		a := newServersAdapter(c.policy)
+		st, _, one, two := pair(t)
+		one.put(t, a, "a=0 b=0")
+		must(t, one.sync.Adopt(ctx, a.name))
+		one.put(t, a, "a=1 b=1")
+		one.push(t, a.name, true)
+		two.follow(t, a)
+		if c.signOut {
+			one.put(t, a, "a=1")
+			must(t, one.sync.SignedOut(ctx, a.name, "b"))
+		} else {
+			one.put(t, a, "a=1 b=3")
+			one.push(t, a.name, true)
+		}
+		if c.seen {
+			two.follow(t, a)
+		}
+		two.put(t, a, c.here)
+		for range 2 {
+			two.follow(t, a)
+		}
+		if here, stored := two.logins(t, a), inStore(t, st, a); here != c.wantHere || stored != c.wantStored {
+			t.Errorf("%s, %s: two %q, stored %q", c.name, c.policy, here, stored)
+		}
+	}
+}
+
+// A renewal that lost to a sign-in is an old login too, although the store never
+// had it.
+func TestLostRenewalComesBack(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	two.put(t, a, "a=1 b=2")
+	held, err := one.sync.Hold(ctx, a.name)
+	must(t, err)
+	one.put(t, a, "a=1 b=9")
+	must(t, held.SignedIn(ctx, "b"))
+	held.Release()
+	two.follow(t, a)
+	one.put(t, a, "a=1")
+	must(t, one.sync.SignedOut(ctx, a.name, "b"))
+	two.follow(t, a)
+	two.put(t, a, "a=1 b=2 c=1")
+	two.follow(t, a)
+	if here, stored := two.logins(t, a), inStore(t, st, a); here != "a=1 c=1" || stored != here {
+		t.Errorf("two %q, stored %q", here, stored)
+	}
+}
+
+// A late sign-out ends what others renewed of that login: the next sign-in is
+// another one, also in a terminal.
+func TestLateSignOutEndsRenewals(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	inner := file.New(t.TempDir())
+	st := &down{Store: inner}
+	one, two := newWorkspace(t, st, "one"), newWorkspace(t, inner, "two")
+	one.put(t, a, "a=1 b=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	two.follow(t, a)
+	st.is = true
+	one.put(t, a, "a=1")
+	if err := one.sync.SignedOut(ctx, a.name, "b"); !errors.Is(err, errDown) {
+		t.Error(err)
+	}
+	st.is = false
+	one.follow(t, a)
+	one.put(t, a, "a=1 b=9")
+	one.push(t, a.name, true)
+	two.put(t, a, "a=1 b=2") // from the login before
+	two.follow(t, a)
+	if here, stored := two.logins(t, a), inStore(t, st, a); here != "a=1 b=9" || stored != here {
+		t.Errorf("two %q, stored %q", here, stored)
+	}
+}
+
+// The store and the workspaces remember the last logins, however many there were
+// before.
+func TestManyRenewals(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	st, _, one, two := pair(t)
+	one.put(t, a, "a=0")
+	must(t, one.sync.Adopt(ctx, a.name))
+	for i := range 230 {
+		one.put(t, a, fmt.Sprintf("a=%d", i+1))
+		one.push(t, a.name, true)
+		if _, err := two.sync.PushHarness(ctx, a.name, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	two.put(t, a, "a=228 c=1")
+	two.follow(t, a)
+	if here, stored := two.logins(t, a), inStore(t, st, a); here != "a=230 c=1" || stored != here {
+		t.Errorf("two %q, stored %q", here, stored)
+	}
+	if b, _, _ := st.Get(ctx, "alice", a.name); len(b.Manifest.Past["a"]) > 200 {
+		t.Errorf("%d old logins are kept", len(b.Manifest.Past["a"]))
+	}
+}
+
+// hauth is killed in the last sign-out, which goes on at the next start.
+func TestKilledInTheLastSignOut(t *testing.T) {
+	ctx := context.Background()
+	for _, policy := range []adapter.RefreshPolicy{adapter.RefreshRotating, adapter.RefreshStable} {
+		a := newServersAdapter(policy)
+		st, _, one, _ := pair(t)
+		one.put(t, a, "a=1")
+		must(t, one.sync.Adopt(ctx, a.name))
+		must(t, one.sync.Leave(ctx, a.name, "a"))
+		one.put(t, a, "")
+		time.Sleep(11 * time.Millisecond) // the file is settled
+		one.sync = one.with(st)
+		one.run(t)
+		eventually(t, "the store follows", func() bool { return inStore(t, st, a) == "" })
+		if got := one.logins(t, a); got != "" {
+			t.Errorf("%s: one has %q", policy, got)
+		}
+	}
+}
+
+// A store emptied from a workspace that is signed out: the next sign-in is for
+// it too.
+func TestDeleteWithNothingHere(t *testing.T) {
+	ctx := context.Background()
+	a := newServersAdapter(adapter.RefreshRotating)
+	_, _, one, two := pair(t)
+	one.put(t, a, "a=1")
+	must(t, one.sync.Adopt(ctx, a.name))
+	one.put(t, a, "#nobody")
+	one.follow(t, a)
+	must(t, one.sync.DeleteHarness(ctx, a.name))
+	two.put(t, a, "a=2")
+	must(t, two.sync.Adopt(ctx, a.name))
+	one.follow(t, a)
+	if got := one.logins(t, a); got != "#nobody a=2" {
+		t.Errorf("one has %q", got)
 	}
 }

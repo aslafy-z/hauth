@@ -81,7 +81,7 @@ CLIs that are not present yet can be installed by hauth itself, with no package 
 
 ## Source detection
 
-Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (there is a login that hauth neither restored nor stored), `store` (every login here is as hauth left it), `none`. Examples on the page:
+Every status probe resolves a source, in order: `env` (a CLI-honored env var is set), `file-external` (there is a login that hauth neither restored nor stored, or that is no longer in the store), `store` (every login here is as hauth left it), `none`. Examples on the page:
 
 ```
 gh       managed externally (env GH_TOKEN)     valid     (log out disabled: env)
@@ -105,14 +105,15 @@ What workspaces that run at the same time do with a shared store:
 
 - A login that a CLI renews in one reaches the others in about half a minute. So does a first sign-in on the page. Any of them can sign in and out, at the same time too.
 - Each login goes its own way: the one to each server for gh and glab, to each provider for OpenCode. Two workspaces that renew different ones both get both.
-- When two change the same login before they saw each other, a sign-in that hauth ran, on the page or with `hauth login`, wins over a renewal, and an old login does not replace a newer one. For gh and Antigravity, whose logins do not change by themselves, the last change wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
-- Signing out on the page signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in. If the store does not answer, this workspace is signed out at once, and the others as soon as the store is back.
+- When two change the same login before they saw each other, an old login does not replace a newer one, and a sign-in that hauth ran, on the page or with `hauth login`, wins over what others renew of the login before it, from the moment it is stored. For gh and Antigravity, whose logins do not change by themselves, the last one to reach the store wins. What is left is a tie: the first one is stored, the other workspace keeps its own, and the page offers to store that one instead.
+- Signing out on the page signs out for all: no other workspace puts the login back in the store. Out of one server of several, it goes from all of them. After a full sign-out, each keeps the files it has until the next sign-in. What is stored but was not here stays in the store, and does not come here. If the store does not answer, this workspace is signed out at once, and the others as soon as the store is back.
+- An empty store, a new one or one that got lost, gets the logins of the workspaces again, without those that someone signed out of.
 - A sign-out in a terminal stays in its workspace, and so does a token that a CLI keeps in the keyring of the machine. `hauth store restore` brings back what was signed out this way.
 - A login file that is empty, or JSON cut short, is filled again from the store. One of gh or glab that stops in the middle of a line is left alone, and not stored.
 - Settings beside the login stay as they are in each workspace: the projects, MCP servers and theme of Claude, the settings of glab. Those that gh and glab have per server come with the next login to it.
 - During a sign-in on the page, the files of that CLI are left alone. What another workspace renewed meanwhile is taken at the end.
 
-Update all workspaces of a user together: hauth 0.2.0 stores whole files and may put an old login back, which a newer one then replaces again within half a minute.
+Update all workspaces of a user together: hauth 0.2.0 stores whole files and may put an old login back, which a newer one then replaces again within half a minute. After a sign-out of everything, it may put the login back for good.
 
 ## Coder integration
 

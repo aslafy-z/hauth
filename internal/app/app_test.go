@@ -468,11 +468,11 @@ type noDelete struct {
 	down atomic.Bool
 }
 
-func (s *noDelete) Delete(ctx context.Context, user, harness string, last bundle.Manifest) error {
+func (s *noDelete) Delete(ctx context.Context, user, harness, rev string, last bundle.Manifest) error {
 	if s.down.Load() {
 		return errors.New("stale NFS handle")
 	}
-	return s.Store.Delete(ctx, user, harness, last)
+	return s.Store.Delete(ctx, user, harness, rev, last)
 }
 
 // A sign-out holds here when the store fails, and the store follows later.
@@ -494,6 +494,9 @@ func TestLogoutWithoutStore(t *testing.T) {
 	st.down.Store(true)
 	if err := one.Logout(ctx, "glab"); err == nil || !strings.Contains(err.Error(), "still has it for now") {
 		t.Errorf("got %v", err)
+	}
+	if err := one.Logout(ctx, "glab"); err == nil { // once more
+		t.Error("no word of the store")
 	}
 	ad, _ := adapter.Get("glab")
 	time.Sleep(11 * time.Millisecond)
@@ -600,5 +603,176 @@ func TestTokenForScripts(t *testing.T) {
 	}
 	if len(a.needs.needs) != 1 {
 		t.Error("the need for a sign-in is forgotten")
+	}
+}
+
+// out is a glab whose sign-out leaves some logins.
+func out(m **glabMachine, t *testing.T, left ...string) common.Runner {
+	return func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+		if args[1] == "logout" {
+			(*m).write(t, left...)
+		}
+		return "", "", 0, nil
+	}
+}
+
+func follow(t *testing.T, all ...*glabMachine) {
+	t.Helper()
+	ad, _ := adapter.Get("glab")
+	for _, m := range all {
+		time.Sleep(11 * time.Millisecond)
+		if err := m.cfg.Syncer.Follow(context.Background(), ad); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Signing out of the only server that is here leaves the others in the store:
+// they do not come here, and the other workspace keeps them.
+func TestLogoutOfTheOnlyServerHere(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	for _, whole := range []bool{false, true} {
+		st := file.New(t.TempDir())
+		var one *glabMachine
+		one = newGlabMachine(t, st, "one", out(&one, t))
+		two := newGlabMachine(t, st, "two", nil)
+		two.write(t, "gitlab.com", "a1", "git.example.com", "b1")
+		if err := two.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+			t.Fatal(err)
+		}
+		follow(t, one)
+		one.write(t, "gitlab.com", "a1") // the other one in a terminal
+		follow(t, one)
+		sign := func() error { return one.LogoutHost(ctx, "glab", "gitlab.com") }
+		if whole {
+			sign = func() error { return one.Logout(ctx, "glab") }
+		}
+		if err := sign(); err != nil {
+			t.Fatal(err)
+		}
+		follow(t, two, one, two, one)
+		if !one.has("") || !two.has("git.example.com=b1") {
+			t.Errorf("all %v: one or two is wrong", whole)
+		}
+		held, err := one.cfg.Syncer.Hold(ctx, "glab")
+		if err != nil {
+			t.Fatal(err)
+		}
+		one.write(t, "gitlab.com", "a9")
+		if err := held.SignedIn(ctx, "gitlab.com"); err != nil {
+			t.Fatal(err)
+		}
+		held.Release()
+		follow(t, two)
+		if !two.has("git.example.com=b1 gitlab.com=a9") {
+			t.Errorf("all %v: two did not get the next sign-in, or lost the other server", whole)
+		}
+	}
+}
+
+// A sign-out of everything takes a login that is not hauth's away too, and the
+// stored one in its place does not come here.
+func TestLogoutOfAllBesideAnotherLogin(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	var one *glabMachine
+	one = newGlabMachine(t, st, "one", func(ctx context.Context, name string, args ...string) (string, string, int, error) {
+		defer func() {
+			if args[1] == "logout" {
+				follow(t, one) // the stored login does not come in between
+				if !one.has("") {
+					t.Error("another login came while glab was signing out")
+				}
+			}
+		}()
+		return out(&one, t)(ctx, name, args...)
+	})
+	two := newGlabMachine(t, st, "two", nil)
+	two.write(t, "gitlab.com", "a1", "git.example.com", "team")
+	if err := two.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	one.write(t, "git.example.com", "mine")
+	held, _ := one.cfg.Syncer.Hold(ctx, "glab")
+	one.write(t, "git.example.com", "mine", "c.example.com", "c1")
+	if err := held.SignedIn(ctx, "c.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	held.Release()
+	follow(t, one, two)
+	if err := one.Logout(ctx, "glab"); err != nil {
+		t.Error(err)
+	}
+	follow(t, one, two, one, two)
+	if !one.has("") {
+		t.Error("one is signed in after Sign out")
+	}
+	if !two.has("git.example.com=team") {
+		t.Error("two did not follow, or lost what one did not have")
+	}
+}
+
+// A login renewed right before the sign-out is hauth's as well.
+func TestLogoutRightAfterARenewal(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	for _, left := range [][]string{nil, {"git.example.com", "b1"}} {
+		st := file.New(t.TempDir())
+		var one *glabMachine
+		one = newGlabMachine(t, st, "one", out(&one, t, left...))
+		one.write(t, append([]string{"gitlab.com", "a1"}, left...)...)
+		if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+			t.Fatal(err)
+		}
+		one.write(t, append([]string{"gitlab.com", "a2"}, left...)...)
+		if err := one.LogoutHost(ctx, "glab", "gitlab.com"); err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := st.Get(ctx, "me", "glab")
+		if b.Manifest.Logins["gitlab.com"] != "" || (left == nil) != errors.Is(err, store.ErrDeleted) {
+			t.Errorf("left %v: stored %v, %v", left, b.Manifest.Logins, err)
+		}
+	}
+}
+
+// A CLI that keeps the login says so, and not that the store has it.
+func TestLogoutThatLeavesTheLogin(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	var one *glabMachine
+	one = newGlabMachine(t, st, "one", out(&one, t, "gitlab.com", "a1", "git.example.com", "b1"))
+	one.write(t, "gitlab.com", "a1", "git.example.com", "b1")
+	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := one.LogoutHost(ctx, "glab", "gitlab.com"); err == nil || strings.Contains(err.Error(), "signed out here") || !strings.Contains(err.Error(), "still signed in: glab gitlab.com") {
+		t.Error(err)
+	}
+	follow(t, one)
+	if b, _, err := st.Get(ctx, "me", "glab"); err != nil || b.Manifest.Logins["gitlab.com"] == "" {
+		t.Errorf("stored %v, %v", b.Manifest.Logins, err)
+	}
+}
+
+// hauth is killed between the sign-out of the CLI and the store.
+func TestKilledInASignOut(t *testing.T) {
+	noGlabEnv(t)
+	ctx := context.Background()
+	st := file.New(t.TempDir())
+	one := newGlabMachine(t, st, "one", nil)
+	one.write(t, "gitlab.com", "a1", "git.example.com", "b1")
+	if err := one.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	ad, _ := adapter.Get("glab")
+	one.signsOut(ctx, ad, []string{"gitlab.com"})
+	one.write(t, "git.example.com", "b1")
+	one.cfg.Syncer = syncer.New(syncer.Config{Store: st, User: "me", Instance: "one", Home: one.home, StateDir: one.cfg.StateDir, Debounce: 10 * time.Millisecond})
+	follow(t, one)
+	if b, _, err := st.Get(ctx, "me", "glab"); err != nil || b.Manifest.Logins["gitlab.com"] != "" || b.Manifest.Logins["git.example.com"] == "" {
+		t.Errorf("stored %v, %v", b.Manifest.Logins, err)
 	}
 }

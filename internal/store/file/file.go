@@ -276,10 +276,13 @@ func (s *Store) List(ctx context.Context, user string) ([]store.Entry, error) {
 	return entries, nil
 }
 
-func (s *Store) Delete(ctx context.Context, user, harness string, last bundle.Manifest) error {
+func (s *Store) Delete(ctx context.Context, user, harness, expectRev string, last bundle.Manifest) error {
 	dir := s.harnessDir(user, harness)
 	return s.withLock(ctx, dir, func() error {
 		rev := readRev(dir)
+		if rev != "" && expectRev != store.AnyRev && expectRev != rev {
+			return store.ErrCASConflict
+		}
 		if rev != "" {
 			data, err := json.MarshalIndent(deleted{Rev: rev, Last: last}, "", "  ")
 			if err != nil {

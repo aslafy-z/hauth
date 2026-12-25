@@ -252,7 +252,7 @@ func TestDeleteHarness(t *testing.T) {
 	if _, err := ws.sync.PushHarness(ctx, fa.Name(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Delete(ctx, "alice", fa.Name(), bundle.Manifest{}); err != nil {
+	if err := st.Delete(ctx, "alice", fa.Name(), store.AnyRev, bundle.Manifest{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := ws.sync.DeleteHarness(ctx, fa.Name()); !errors.Is(err, store.ErrNotFound) {

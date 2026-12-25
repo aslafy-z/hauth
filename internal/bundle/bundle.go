@@ -41,12 +41,12 @@ type Manifest struct {
 	// Logins has the hash of each login, by server or provider, or under "" for
 	// a CLI that has only one. hauth 0.2.0 writes none.
 	Logins map[string]string `json:"logins"`
-	// Past has the hashes of the last logins that these replaced, so that an old
-	// one is known for what it is.
-	Past []string `json:"past,omitempty"`
-	// Ended has those of Past that someone replaced by signing in: what renews
-	// one of them does not count any more.
-	Ended []string `json:"ended,omitempty"`
+	// Past has the hashes of the last logins that these replaced, by name as in
+	// Logins, so that an old one is known for what it is.
+	Past map[string][]string `json:"past,omitempty"`
+	// Ended has those of Past that a sign-in or a sign-out put an end to: what
+	// renews one of them does not count any more.
+	Ended map[string][]string `json:"ended,omitempty"`
 }
 
 // Bundle is a manifest plus the tar.gz of the files it describes.

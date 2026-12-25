@@ -22,6 +22,9 @@ var (
 	ErrCASConflict = errors.New("store: revision conflict")
 )
 
+// AnyRev is for a Delete whatever the revision is.
+const AnyRev = "*"
+
 // Entry summarizes one stored harness for listings.
 type Entry struct {
 	Harness   string    `json:"harness"`
@@ -46,7 +49,7 @@ type Store interface {
 	// List returns entries for all harnesses stored for user.
 	List(ctx context.Context, user string) ([]Entry, error)
 
-	// Delete removes the bundle for user/harness and keeps last, or returns
-	// ErrNotFound when there was no bundle.
-	Delete(ctx context.Context, user, harness string, last bundle.Manifest) error
+	// Delete removes the bundle for user/harness and keeps last, under the CAS
+	// semantics of Put, or returns ErrNotFound when there was no bundle.
+	Delete(ctx context.Context, user, harness, expectRev string, last bundle.Manifest) error
 }

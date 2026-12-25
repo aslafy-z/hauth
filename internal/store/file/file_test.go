@@ -86,7 +86,7 @@ func TestListAndDelete(t *testing.T) {
 			t.Fatalf("entry metadata: %+v", e)
 		}
 	}
-	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{Past: []string{"x"}}); err != nil {
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{Past: map[string][]string{"": {"x"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Get(ctx, "alice", "gh"); !errors.Is(err, store.ErrNotFound) {
@@ -96,7 +96,7 @@ func TestListAndDelete(t *testing.T) {
 		t.Fatalf("list after delete: want 1 entry, got %v", entries)
 	}
 	for _, name := range []string{"gh", "never-stored"} {
-		if err := s.Delete(ctx, "alice", name, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
+		if err := s.Delete(ctx, "alice", name, store.AnyRev, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("deleting %s, which is not there: want ErrNotFound, got %v", name, err)
 		}
 	}
@@ -128,14 +128,14 @@ func TestRevisionsAfterADelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{Past: []string{"x"}}); err != nil {
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{Past: map[string][]string{"": {"x"}}}); err != nil {
 		t.Fatal(err)
 	}
 	b, rev, err := s.Get(ctx, "alice", "gh")
 	if !errors.Is(err, store.ErrDeleted) || rev != "" || len(b.Manifest.Past) != 1 {
 		t.Errorf("after a delete: %+v, rev %q, %v", b.Manifest, rev, err)
 	}
-	if err := s.Delete(ctx, "alice", "gh", bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Delete(ctx, "alice", "gh", store.AnyRev, bundle.Manifest{}); !errors.Is(err, store.ErrNotFound) {
 		t.Error(err)
 	}
 	if b, _, _ := s.Get(ctx, "alice", "gh"); len(b.Manifest.Past) != 1 {

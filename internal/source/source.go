@@ -40,15 +40,14 @@ type Record struct {
 	// Manifest describes the last bundle taken or stored. Its Logins are those
 	// that were last the same here and in the store.
 	bundle.Manifest
-	// Replaced has the hashes of the last logins whose place a stored one took
-	// here.
-	Replaced []string `json:"replaced,omitempty"`
+	// Replaced has those of Past whose place a stored one took here.
+	Replaced map[string][]string `json:"replaced,omitempty"`
 	// Sent has the logins that a sync was about to store, as in Logins, with ""
 	// for one it took out. It is there until that sync has ended: what of it is
 	// stored came from here.
 	Sent map[string]string `json:"sent,omitempty"`
-	// Leaving names the logins that hauth signed out of here, and that the store
-	// has not heard of yet.
+	// Leaving names the logins that hauth signs out of here, until the store has
+	// heard of it.
 	Leaving []string `json:"leaving,omitempty"`
 }
 
@@ -166,7 +165,8 @@ func managed(a adapter.Adapter, home string, r Record, here map[string]string) b
 		return Matches(a, home, r.Manifest)
 	}
 	for name, hash := range here {
-		if r.Logins[name] != hash {
+		// One that others signed out of stays here for a while.
+		if r.Logins[name] != hash || slices.Contains(r.Past[name], hash) {
 			return false
 		}
 	}

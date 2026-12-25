@@ -12,8 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,44 +190,67 @@ func (s *Syncer) Adopt(ctx context.Context, harness string) error {
 	return err
 }
 
+// ErrStillHere says that a CLI kept a login after its sign-out.
+var ErrStillHere = errors.New("still signed in")
+
 // SignedOut takes a login out of the store after the sign-out of one server. If
 // the store does not answer, that is done as soon as it does.
 func (s *Syncer) SignedOut(ctx context.Context, harness, host string) error {
-	if a, ok := adapter.Get(harness); ok {
-		if here, err := source.LocalLogins(a, s.cfg.Home); err != nil || here[host] != "" {
-			return errors.Join(err, fmt.Errorf("%s is still signed in to %s", harness, host))
-		}
-	}
-	_, err := s.decide(ctx, harness, how{mine: func(name, hash string) bool { return name == host && hash == "" }})
-	if err != nil {
-		return errors.Join(err, s.leave(harness, func(name string) bool { return name == host }))
-	}
-	return nil
+	return s.signedOut(ctx, harness, how{}, host)
 }
 
-// leave notes logins that are gone from here, and that the store still has.
-func (s *Syncer) leave(harness string, which func(name string) bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+// SignedOutOfAll takes some logins out of the store after a sign-out of all that
+// is here. The stored ones that are not among them stay there, and do not come
+// here.
+func (s *Syncer) SignedOutOfAll(ctx context.Context, harness string, hosts ...string) error {
+	if err := source.MarkSignedOut(s.cfg.StateDir, harness); err != nil {
+		return err
+	}
+	if _, managed := source.LoadRestored(s.cfg.StateDir, harness); !managed {
+		return nil
+	}
+	return s.signedOut(ctx, harness, how{out: true}, hosts...)
+}
+
+func (s *Syncer) signedOut(ctx context.Context, harness string, h how, hosts ...string) error {
+	if a, ok := adapter.Get(harness); ok {
+		here, err := source.LocalLogins(a, s.cfg.Home)
+		if err != nil {
+			return err
+		}
+		for _, host := range hosts {
+			if here[host] != "" {
+				return fmt.Errorf("%w: %s", ErrStillHere, strings.TrimSpace(harness+" "+host))
+			}
+		}
+	}
+	if err := s.Leave(ctx, harness, hosts...); err != nil {
+		return err
+	}
+	h.mine = func(name, hash string) bool { return hash == "" && slices.Contains(hosts, name) }
+	_, err := s.decide(ctx, harness, h)
+	return err
+}
+
+// Leave notes that hauth is about to sign out of some logins here: whatever
+// happens before SignedOut, the store hears of it.
+func (s *Syncer) Leave(ctx context.Context, harness string, hosts ...string) error {
 	free, err := s.take(ctx, harness)
 	if err != nil {
 		return err
 	}
 	defer free()
-	return s.leaveNow(harness, which)
-}
-
-// leaveNow is leave for who has the turn of this harness.
-func (s *Syncer) leaveNow(harness string, which func(name string) bool) error {
-	r, ok := source.LoadRestored(s.cfg.StateDir, harness)
-	if !ok {
-		return nil
-	}
-	for name := range r.Logins {
-		if which(name) && !slices.Contains(r.Leaving, name) {
-			r.Leaving = append(r.Leaving, name)
+	r, managed := source.LoadRestored(s.cfg.StateDir, harness)
+	leaving := slices.Clone(r.Leaving)
+	for _, host := range hosts {
+		if !slices.Contains(leaving, host) {
+			leaving = append(leaving, host)
 		}
 	}
+	if !managed || len(leaving) == len(r.Leaving) {
+		return nil
+	}
+	r.Leaving = leaving
 	return source.SaveRestored(s.cfg.StateDir, r)
 }
 
@@ -236,7 +259,8 @@ func (s *Syncer) leaveNow(harness string, which func(name string) bool) error {
 type Held struct {
 	s       *Syncer
 	harness string
-	before  map[string]string
+	before  map[string]string // the logins here
+	known   map[string]string // those of the record, some of them signed out of by hand
 	Release func()
 }
 
@@ -259,6 +283,8 @@ func (s *Syncer) Hold(ctx context.Context, harness string) (*Held, error) {
 	h := &Held{s: s, harness: harness, Release: s.Pause(harness)}
 	if a, ok := adapter.Get(harness); ok {
 		h.before, _ = source.LocalLogins(a, s.cfg.Home)
+		r, _ := source.LoadRestored(s.cfg.StateDir, harness)
+		h.known = r.Logins
 	}
 	return h, err
 }
@@ -271,7 +297,7 @@ func (h *Held) SignedIn(ctx context.Context, host string) error {
 			return name == host && hash != ""
 		}
 		return hash != "" && hash != h.before[name]
-	}})
+	}, came: func(name string) bool { return h.before[name] == "" && h.known[name] == "" }})
 	if _, managed := source.LoadRestored(h.s.cfg.StateDir, h.harness); err != nil && !errors.Is(err, ErrNoLogin) && !managed {
 		// Stored later, then: hauth got this login, nobody has to adopt it.
 		r := source.Record{Manifest: bundle.Manifest{Harness: h.harness, Logins: map[string]string{}}}
@@ -280,10 +306,9 @@ func (h *Held) SignedIn(ctx context.Context, host string) error {
 	return err
 }
 
-// DeleteHarness removes the stored bundle and forgets the local record, after a
-// sign-out of everything. It returns store.ErrNotFound when nothing was stored.
-// If the store does not answer, this workspace stays signed out, and the logins
-// it knows of are taken out of the store as soon as it does.
+// DeleteHarness removes what is stored of a CLI. The logins that are here stay
+// until the next sign-in, as in the other workspaces. It returns
+// store.ErrNotFound when nothing was stored.
 func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
 	free, err := s.take(ctx, harness)
 	if err != nil {
@@ -291,22 +316,34 @@ func (s *Syncer) DeleteHarness(ctx context.Context, harness string) error {
 	}
 	defer free()
 	r, managed := source.LoadRestored(s.cfg.StateDir, harness)
-	gone := slices.Collect(maps.Values(r.Logins))
-	b, _, err := s.cfg.Store.Get(ctx, s.cfg.User, harness)
-	if a, ok := adapter.Get(harness); ok && err == nil {
-		files, _ := bundle.Open(b)
-		gone = slices.AppendSeq(gone, maps.Values(source.Logins(a, files)))
-	}
-	err = s.cfg.Store.Delete(ctx, s.cfg.User, harness, bundle.Manifest{
-		Past:  remember(b.Manifest.Past, gone...),
-		Ended: remember(b.Manifest.Ended, gone...),
-	})
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		if managed {
-			err = errors.Join(err, s.leaveNow(harness, func(string) bool { return true }), source.MarkSignedOut(s.cfg.StateDir, harness))
+	a, _ := adapter.Get(harness)
+	for range 5 {
+		b, rev, gerr := s.cfg.Store.Get(ctx, s.cfg.User, harness)
+		stored := map[string]string{}
+		if gerr != nil {
+			rev = store.AnyRev // one that cannot be read goes too
+		} else if a != nil {
+			files, _ := bundle.Open(b)
+			stored = source.Logins(a, files)
 		}
-		return err
+		past := join(b.Manifest.Past, r.Past, each(r.Logins), each(stored))
+		last := bundle.Manifest{Past: past, Ended: past}
+		if err = s.cfg.Store.Delete(ctx, s.cfg.User, harness, rev, last); errors.Is(err, store.ErrCASConflict) {
+			continue
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		var here map[string]string
+		if a != nil {
+			here, _ = source.LocalLogins(a, s.cfg.Home)
+		}
+		if !managed || len(here) == 0 {
+			source.ClearRestored(s.cfg.StateDir, harness)
+			return err
+		}
+		r.Past, r.Ended = past, past
+		return errors.Join(err, source.SaveRestored(s.cfg.StateDir, r))
 	}
-	source.ClearRestored(s.cfg.StateDir, harness)
 	return err
 }
