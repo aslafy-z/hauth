@@ -687,7 +687,7 @@ function projectPicker(picked, onChange) {
   // "projects/shop" reads as shop, in ~/projects.
   const local = (p) => {
     const cut = p.name.lastIndexOf("/");
-    return { ...p, name: p.name.slice(cut + 1), about: `On this server, in ~${cut > 0 ? `/${p.name.slice(0, cut)}` : ""}${p.read_only ? ", read-only" : ""}` };
+    return { ...p, name: p.name.slice(cut + 1), about: `${p.read_only ? "Read-only" : "On this server"}, in ~${cut > 0 ? `/${p.name.slice(0, cut)}` : ""}` };
   };
 
   const draw = () => {
