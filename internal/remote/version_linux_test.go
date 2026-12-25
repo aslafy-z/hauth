@@ -91,8 +91,9 @@ func TestUpdate(t *testing.T) {
 	mkdir(t, versions)
 	link := filepath.Join(home, ".local/bin/claude")
 	// The update puts a new version in place once, then finds nothing.
+	starts := filepath.Join(t.TempDir(), "starts")
 	script := "#!/bin/sh\ncd " + versions + `
-if [ "$1" != update ]; then exec sleep 60; fi
+if [ "$1" != update ]; then echo >>` + starts + `; exec sleep 60; fi
 [ -e 2.1.2 ] || { cp 2.1.1 2.1.2; ln -sfn "$PWD/2.1.2" ` + link + "; }\n"
 	if err := os.WriteFile(filepath.Join(versions, "2.1.1"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -111,10 +112,15 @@ if [ "$1" != update ]; then exec sleep 60; fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "it runs", func() bool { return only(t, m).State == StateRunning })
+	// Its time is settled once the program runs: "running" is also said before.
+	started := func(times int) bool {
+		data, _ := os.ReadFile(starts)
+		return len(data) == times
+	}
+	eventually(t, "it runs", func() bool { return started(1) })
 	before := only(t, m)
-	if before.Version != "2.1.1" || before.Behind {
-		t.Fatalf("just started: %q, behind %v", before.Version, before.Behind)
+	if before.State != StateRunning || before.Version != "2.1.1" || before.Behind {
+		t.Fatalf("just started: %s, %q, behind %v", before.State, before.Version, before.Behind)
 	}
 
 	update := func() {
@@ -136,12 +142,12 @@ if [ "$1" != update ]; then exec sleep 60; fi
 	if known, err := m.CatchUp(ctx, id); err != nil || !known {
 		t.Fatal(known, err)
 	}
-	eventually(t, "it runs the new one", func() bool {
-		r := only(t, m)
-		return r.State == StateRunning && !r.Behind && r.Since.After(before.Since)
-	})
-
+	eventually(t, "it starts again", func() bool { return started(2) })
 	now := only(t, m).Since
+	if r := only(t, m); r.State != StateRunning || r.Behind {
+		t.Errorf("started again: %s, behind %v", r.State, r.Behind)
+	}
+
 	update()
 	if known, err := m.CatchUp(ctx, id); err != nil || !known {
 		t.Fatal(known, err)
