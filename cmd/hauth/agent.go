@@ -107,6 +107,9 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			// would leave them running with nobody to look after them.
 			work, end := context.WithCancel(ctx)
 			defer end()
+			if remotes.Unkept() {
+				logf("sign-ins, agents and projects are lost with this container; to keep them, run it with a volume: -v hauth:%s", e.home)
+			}
 			agentsDone := remotes.Supervise(work, logf)
 			err = a.RunAgent(work, kiosk.Options{
 				Listen:         listen,

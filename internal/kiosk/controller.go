@@ -131,6 +131,9 @@ type RemotesView struct {
 	NoContainer string `json:"no_container,omitempty"`
 	// NoMicroVM is the same for micro-VMs.
 	NoMicroVM string `json:"no_microvm,omitempty"`
+	// Unkept is the home directory when it goes with the container that hauth
+	// runs in, for want of a volume.
+	Unkept string `json:"unkept,omitempty"`
 	// Host names this machine.
 	Host string `json:"host,omitempty"`
 	// Newer is the latest release of hauth, when it is newer than this one.

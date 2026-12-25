@@ -696,6 +696,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 /* ---------- new agent ---------- */
 
 .help { display: block; margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+#unkept { margin: 12px 4px 0; color: var(--brass); }
+#unkept code { display: inline-block; overflow-wrap: anywhere; }
 .hint { margin: 0 0 16px; color: var(--muted); font-size: 15px; }
 
 .log {

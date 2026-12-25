@@ -254,6 +254,9 @@ function renderRemotes() {
     $("#newer").textContent = `${newer} is out`;
     $("#newer").href = `https://github.com/aslafy-z/hauth/releases/tag/v${newer}`;
   }
+  const { unkept } = state.remotes;
+  $("#unkept").hidden = !unkept;
+  $("#unkept-volume").textContent = `-v hauth:${unkept}`;
   nextStepEl.textContent = "";
   sharedEl.hidden = true;
   if (!available) { accountsEl.open = true; return; }
