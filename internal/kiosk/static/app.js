@@ -313,6 +313,7 @@ function closeSheet() {
   state.selected = null;
   state.remote = null;
   closeTerm();
+  setTimeout(makeWay, 400); // once it slid away
   const from = state.returnFocus;
   if (from) (from.isConnected ? from : alike(from, $("main")) || $("#new-agent")).focus({ preventScroll: true });
 }
@@ -1252,8 +1253,26 @@ function checkStream() {
   dial(t);
   dead.close();
 }
-setInterval(checkStream, 5000);
+setInterval(() => { checkStream(); makeWay(); }, 5000);
 document.addEventListener("visibilitychange", checkStream);
+
+// An updated hauth serves another page. This one makes way for it once a reload
+// loses nothing: no form or session open, no error on it, no failed setup to
+// read. Once for each build, in case something on the way keeps old copies.
+let newBuild = "";
+
+function makeWay() {
+  if (!newBuild || newBuild === document.documentElement.dataset.build) return;
+  const agent = state.remotes.remotes.some((r) => r.id === state.remote) && !state.sessions[state.remote] ? state.remote : "";
+  if ((document.body.classList.contains("sheet-open") && !agent) || errorsAt().length || Object.keys(state.doing).length
+    || pendingAgents().some((p) => p.failed)) return;
+  try {
+    if (sessionStorage.getItem("hauth.build") === newBuild) return;
+    sessionStorage.setItem("hauth.build", newBuild);
+    sessionStorage.setItem("hauth.agent", agent); // to open again
+  } catch { return; } // blocked: nothing would stop it
+  location.reload();
+}
 
 function connect() {
   if (stream) stream.close();
@@ -1274,7 +1293,8 @@ function connect() {
     switch (ev.type) {
       case "snapshot":
         liveStatuses(ev.statuses);
-        catchUp();
+        newBuild = ev.build;
+        catchUp().then(makeWay);
         break;
       case "status_changed":
         refreshSoon();

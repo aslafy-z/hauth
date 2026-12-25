@@ -22,9 +22,12 @@ type asset struct {
 
 // assets serves the page's files, compressed for browsers that take it. A
 // browser asks each time whether its copy is still good, which it is until
-// hauth is updated.
-func assets(static fs.FS) http.Handler {
+// hauth is updated. The returned build names these files: the page carries it,
+// and learns from /events when hauth serves another.
+func assets(static fs.FS) (http.Handler, string) {
 	files := map[string]asset{}
+	all := sha256.New()
+	_, _ = all.Write([]byte(version.Version)) // the page shows it
 	err := fs.WalkDir(static, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -33,24 +36,17 @@ func assets(static fs.FS) http.Handler {
 		if err != nil {
 			return err
 		}
-		if name == "index.html" {
-			plain = bytes.Replace(plain, []byte("{{version}}"), []byte(html.EscapeString(version.Version)), 1)
-		}
-		sum := sha256.Sum256(plain)
-		a := asset{name: path.Base(name), etag: hex.EncodeToString(sum[:8]), plain: plain}
-		var small bytes.Buffer
-		z := gzip.NewWriter(&small)
-		_, _ = z.Write(plain) // a buffer takes everything
-		_ = z.Close()
-		if small.Len() < len(plain) {
-			a.gzip = small.Bytes()
-		}
-		files["/"+name] = a
+		_, _ = all.Write(plain)
+		files["/"+name] = newAsset(name, plain)
 		return nil
 	})
 	if err != nil {
 		panic(err) // the files are part of the binary
 	}
+	build := hex.EncodeToString(all.Sum(nil)[:8])
+	index := strings.NewReplacer("{{version}}", html.EscapeString(version.Version), "{{build}}", build).
+		Replace(string(files["/index.html"].plain))
+	files["/index.html"] = newAsset("index.html", []byte(index))
 	files["/"] = files["/index.html"]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a, ok := files[r.URL.Path]
@@ -67,7 +63,20 @@ func assets(static fs.FS) http.Handler {
 		}
 		h.Set("ETag", `"`+tag+`"`)
 		http.ServeContent(w, r, a.name, time.Time{}, bytes.NewReader(body))
-	})
+	}), build
+}
+
+func newAsset(name string, plain []byte) asset {
+	sum := sha256.Sum256(plain)
+	a := asset{name: path.Base(name), etag: hex.EncodeToString(sum[:8]), plain: plain}
+	var small bytes.Buffer
+	z := gzip.NewWriter(&small)
+	_, _ = z.Write(plain) // a buffer takes everything
+	_ = z.Close()
+	if small.Len() < len(plain) {
+		a.gzip = small.Bytes()
+	}
+	return a
 }
 
 func takesGzip(r *http.Request) bool {

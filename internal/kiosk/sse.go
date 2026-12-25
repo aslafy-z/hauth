@@ -13,6 +13,7 @@ import (
 type sseSnapshot struct {
 	Type     string        `json:"type"`
 	Statuses []HarnessView `json:"statuses"`
+	Build    string        `json:"build"` // of the page that hauth serves now
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +44,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	statuses := s.ctrl.Statuses(r.Context())
-	if !send(sseSnapshot{Type: "snapshot", Statuses: statuses}) {
+	if !send(sseSnapshot{Type: "snapshot", Statuses: statuses, Build: s.build}) {
 		return
 	}
 	// Where the page shows no agents, neither do its events.
