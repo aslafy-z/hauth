@@ -2,7 +2,6 @@ package remote
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +34,9 @@ func TestSetAuthors(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	m, _, home := newTest(t)
+	for _, cli := range []string{"gh", "glab"} {
+		writeUnder(t, "#!/bin/sh\n", home, ".local", "bin", cli) // found, never run
+	}
 	answers := map[string]string{
 		"github.com":              `{"id":7,"login":"me","name":"Jo \"J\" Do\\e\n","email":null}`,
 		"ghe.example.com":         `{"id":8,"login":"jo","name":"","email":"jo@corp.example"}`,
@@ -141,8 +143,10 @@ func TestSetAuthors(t *testing.T) {
 		t.Error("the second site still does not answer")
 	}
 	for k, v := range map[string]string{"user.name": "Mine", "user.email": "me@mine.example"} {
-		if out, err := exec.Command("git", "config", "--file", filepath.Join(home, ".gitconfig"), k, v).CombinedOutput(); err != nil {
-			t.Fatal(errors.Join(err, errors.New(string(out))))
+		cmd := exec.Command("git", "config", "--file", filepath.Join(home, ".gitconfig"), k, v)
+		cmd.Dir = home
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
 		}
 	}
 	expect("with a name of their own", map[string]string{"": "Mine <me@mine.example>", "https://github.com/a/b": "Mine <me@mine.example>"})
