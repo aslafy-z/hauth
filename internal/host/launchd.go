@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -120,7 +121,9 @@ func launchAgent(home, self, log string, env []string) string {
 	key("ProgramArguments", "<array>"+xmlString(self)+xmlString("agent")+"</array>")
 	b.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
 	path := home + "/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-	for _, e := range slices.Concat([]string{"PATH=" + path, "HAUTH_STORE=none"}, env) {
+	// Without a language, the terminals of the page garble accents.
+	lang := cmp.Or(os.Getenv("LANG"), "en_US.UTF-8")
+	for _, e := range slices.Concat([]string{"PATH=" + path, "LANG=" + lang, "HAUTH_STORE=none"}, env) {
 		name, value, _ := strings.Cut(e, "=")
 		fmt.Fprintf(&b, "\t\t<key>%s</key>%s\n", name, xmlString(value))
 	}
