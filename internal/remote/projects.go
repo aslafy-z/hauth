@@ -53,10 +53,14 @@ func whyReadOnly(dir, chown string) string {
 	quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
 	var st unix.Stat_t
 	if unix.Stat(dir, &st) == nil {
-		if int(st.Uid) == os.Getuid() {
+		switch keep := KeepID(); {
+		case int(st.Uid) == os.Getuid():
 			return "chmod u+w " + quoted
-		} else if keep := KeepID(); keep != "" && st.Uid == 0 {
-			return "run the container with " + keep
+		case st.Uid == Unmapped && inContainer():
+			// Even root is refused in here.
+			return fmt.Sprintf("sudo %s %s <this folder>, on the machine it is mounted from", chown, OnMachine())
+		case keep != "" && st.Uid == 0 && !onOwnMount(dir):
+			return "run the container with " + keep + ", and :U at the end of the mount of a volume already used"
 		}
 	}
 	return fmt.Sprintf("sudo %s %d:%d %s", chown, os.Getuid(), os.Getgid(), quoted)

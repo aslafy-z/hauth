@@ -104,7 +104,7 @@ func setup(f *rootFlags, logf func(string, ...any)) (*env, error) {
 		}
 	}
 	if e.user == "" {
-		return nil, fmt.Errorf("this system has no user with the id %d: run hauth as one it knows (in a container, without --user), or name it with HAUTH_USER", os.Getuid())
+		return nil, fmt.Errorf("this system has no user with the id %d: run hauth as one it knows (in a container, without --read-only or --user), or say who with HAUTH_USER and HOME", os.Getuid())
 	}
 	if e.instance == "" {
 		host, _ := os.Hostname()
