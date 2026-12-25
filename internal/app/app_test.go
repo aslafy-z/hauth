@@ -334,12 +334,20 @@ printf 'hosts:\n    git.example.com:\n        token: new\n        user: me\n' >"
 	st := file.New(t.TempDir())
 	ran := func(context.Context, string, ...string) (string, string, int, error) { return "", "", 0, nil }
 	one, two := newGlabMachine(t, st, "one", ran), newGlabMachine(t, st, "two", ran)
+	events, unsubscribe := one.Subscribe()
+	defer unsubscribe()
 	if _, err := one.StartLogin(ctx, "glab", "git.example.com", "device"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the login is stored", func() bool {
 		return two.cfg.Syncer.RestoreAll(ctx) == nil && two.has("git.example.com=new")
 	})
+	// The next test changes the adapter that the end of the sign-in reads.
+	for ev := range events {
+		if ev.Type == "session_state" && ev.State == string(session.StateSucceeded) {
+			break
+		}
+	}
 }
 
 // The stored login does not come back while the CLI signs out.

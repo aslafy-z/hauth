@@ -238,6 +238,7 @@ body.sheet-open .backdrop {
 
 body.sheet-open .sheet { transform: translateY(0); }
 
+#sheet-top { flex: none; touch-action: none; }
 .sheet-grip {
   width: 36px;
   height: 4px;

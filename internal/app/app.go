@@ -711,11 +711,22 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 		}
 		a.cfg.Logf("the page listens on http://%s", srv.Addr())
 		go func() { errCh <- srv.Serve(ctx) }()
-		go a.pollStatus(ctx)
-		go a.pollRemotes(ctx)
+		wctx, stop := context.WithCancel(ctx)
+		var watches sync.WaitGroup
+		watches.Go(func() { a.pollStatus(wctx) })
+		watches.Go(func() { a.pollRemotes(wctx) })
 		if a.cfg.Latest != nil {
-			go a.watchReleases(ctx)
+			watches.Go(func() { a.watchReleases(wctx) })
 		}
+		defer func() {
+			stop()
+			done := make(chan struct{})
+			go func() { watches.Wait(); close(done) }()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+			}
+		}()
 	}
 	if a.cfg.Ready != nil {
 		a.cfg.Ready()

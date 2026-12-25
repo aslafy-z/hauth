@@ -42,6 +42,10 @@ const state = {
   sessions: {},
   // harnesses with an auto-check in flight
   checking: {},
+  // agents that were just told to try again
+  trying: {},
+  // what a sign-in on the server took the place of
+  goBack: null,
   term: null,
 };
 
@@ -224,12 +228,27 @@ function setSheetOpen(on) {
   document.body.classList.toggle("sheet-open", on);
   $("main").inert = on;
   $("#sheet").inert = !on;
+  if (on && !history.state?.sheet) history.pushState({ sheet: true }, "");
+  if (!on && history.state?.sheet && !leaving) { leaving = true; history.back(); }
 }
 
+// An open sheet is a page of its own in the history: Back closes it.
+let leaving = false; // the sheet closed, and its page is about to be left
+if (history.state?.sheet) history.replaceState(null, ""); // the page was reloaded
+addEventListener("popstate", () => {
+  const open = document.body.classList.contains("sheet-open");
+  if (!leaving && open && !history.state?.sheet) closeSheet();
+  if (leaving && open) history.pushState({ sheet: true }, ""); // another one opened meanwhile
+  leaving = false;
+});
+
 function closeSheet() {
+  const s = state.sessions[state.remote || state.selected];
+  if (s && s.state !== "running" && isTerminal(s)) dropSession(state.remote || state.selected); // it was read
   setSheetOpen(false);
   state.selected = null;
   state.remote = null;
+  state.goBack = null;
   closeTerm();
   const from = state.returnFocus;
   if (from) (from.isConnected ? from : alike(from, $("main")) || $("#new-agent")).focus({ preventScroll: true });
@@ -256,6 +275,19 @@ new MutationObserver(() => {
 
 $("#sheet-close").addEventListener("click", closeSheet);
 $("#backdrop").addEventListener("click", closeSheet);
+
+// On a phone, its top can be pulled down.
+{
+  const sheet = $("#sheet");
+  let from = null;
+  let by = 0;
+  const pull = (px) => { by = px; sheet.style.transform = px ? `translateY(${px}px)` : ""; sheet.style.transition = px ? "none" : ""; };
+  const end = () => { const far = by > 80; from = null; pull(0); if (far) closeSheet(); };
+  $("#sheet-top").addEventListener("touchstart", (e) => { from = dockMedia.matches || e.touches.length > 1 ? null : e.touches[0].clientY; }, { passive: true });
+  $("#sheet-top").addEventListener("touchmove", (e) => { if (from !== null) pull(Math.max(0, e.touches[0].clientY - from)); }, { passive: true });
+  $("#sheet-top").addEventListener("touchend", end);
+  $("#sheet-top").addEventListener("touchcancel", () => { by = 0; end(); });
+}
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && (state.selected || state.remote)) closeSheet();
 });
@@ -507,7 +539,8 @@ function renderDetail(h) {
     }
   } else if (h.can_logout) {
     menu.append(menuItem("Sign out", "Removes the account from here", async () => {
-      const extra = h.source === "file-external" ? " You did not sign in through hauth." : "";
+      const users = state.remotes.remotes.filter((r) => r.harness === h.name && loginOf(r) === h.name).map(nameOfAgent);
+      const extra = (h.source === "file-external" ? " You did not sign in through hauth." : "") + (users.length ? `\n\nThese agents stop working: ${users.join(", ")}.` : "");
       if (!confirm(`Sign out of ${nameOf(h.name)}${everywhere ? " here, and stop sharing it with your other machines" : ""}?${extra}`)) return;
       await api(`/api/harness/${h.name}/logout`);
       await refreshStatus();
@@ -567,6 +600,15 @@ function over(s) {
   return s.state === "succeeded";
 }
 
+const isTerminal = (s) => s.tool === "connect" || s.tool === "shell";
+
+// goBack shows what the sheet was on before a sign-in, or else what is open.
+function goBack(done) {
+  const to = state.goBack;
+  state.goBack = null;
+  if (to) to(done); else renderOpen();
+}
+
 // What the sheet shows of a session. The page redraws with each event, whatever
 // it is about: only a change here redraws the sheet, so that the focus, the
 // scroll and an error stay.
@@ -578,7 +620,7 @@ function renderFlow(h, s) {
     // Back to where the sign-in started.
     dropSession(h.name);
     closeTerm();
-    renderOpen();
+    goBack();
     return;
   }
   if (over(s)) {
@@ -589,12 +631,12 @@ function renderFlow(h, s) {
         await (state.remote ? refreshRemotes() : refreshStatus());
         if (state.sessions[h.name] === s) dropSession(h.name);
         closeTerm();
-        if (state.remote || state.selected) renderOpen();
+        if (state.remote || state.selected) s.install ? renderOpen() : goBack(!s.tool);
       })();
     }
     return;
   }
-  const terminal = s.tool === "connect" || s.tool === "shell";
+  const terminal = isTerminal(s);
   if (terminal) state.termOpen = true; // it is all there is to see
   const shows = JSON.stringify([h.name, { ...s, typed: "" }, state.termOpen, dockMedia.matches]);
   if (drawn && drawn.shows === shows && drawn.mark.isConnected) return;
@@ -690,13 +732,23 @@ function renderFlow(h, s) {
     // A server run by others may not offer the sign-in with a code.
     const canToken = s.site && s.method !== "token" && s.state === "failed";
     const again = s.tool === "create" && s.state === "failed" && !s.lost;
+    const retry = async () => {
+      const res = await api(`/api/remotes/${h.name}/session/retry`);
+      putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title, link: s.link });
+      closeTerm();
+      renderOpen();
+    };
     if (again) {
-      done.append(actionBtn("Try again", "primary wide", async () => {
-        const res = await api(`/api/remotes/${h.name}/session/retry`);
-        putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title });
-        closeTerm();
-        renderOpen();
-      }));
+      // hauth names the site when it has no account there.
+      const site = /sign in to (\S+) if it is private/.exec(s.error || "")?.[1];
+      const cli = Object.keys(SITES).find((k) => SITES[k] === site);
+      if (cli) {
+        done.append(actionBtn(`Sign in to ${NAMES[cli]}`, "primary wide", async () => {
+          await signInOnServer(cli);
+          state.goBack = (signedIn) => { openRemote(h.name); if (signedIn) retry().catch(toastError); };
+        }));
+      }
+      done.append(actionBtn("Try again", cli ? "wide" : "primary wide", retry));
     }
     if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
     done.append(actionBtn("Back", canToken || again ? "wide" : "primary wide", async () => {
@@ -704,7 +756,7 @@ function renderFlow(h, s) {
       dropSession(h.name);
       closeTerm();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
-      renderOpen();
+      if (s.link) renderRemoteForm(s.link); else renderOpen();
     }));
     sheetBody.append(done);
   }
@@ -745,10 +797,10 @@ function renderFlow(h, s) {
     termPanel.append(host);
     mountTerm(s, host);
   } else if (state.termOpen) {
-    sheetBody.append(keybar());
+    if (!finished) sheetBody.append(keybar());
     mountTerm(s, termHost);
   }
-  if (typing && state.term) state.term.term.focus();
+  if (typing && state.term && !finished) state.term.term.focus();
 }
 
 const termPanel = $("#term-panel");
@@ -842,15 +894,16 @@ async function mountTerm(s, host) {
   term.loadAddon(fit);
   term.open(holder);
   fit.fit();
-  // Every other key is for the program, Tab and Escape included.
+  // Every other key is for the program, Tab and Escape included, while it runs.
   term.attachCustomKeyEventHandler((e) => {
+    if (s.state !== "running") return false;
     if (e.key !== "F6" || !e.shiftKey) return true;
     if (e.type === "keydown") { e.preventDefault(); sheetName.focus(); }
     return false;
   });
   term.textarea.setAttribute("aria-label", "Terminal. Shift and F6 leave it.");
   // On a phone, the focus would bring the keyboard over what it shows.
-  if ((s.tool === "shell" || s.tool === "connect") && matchMedia("(hover: hover)").matches) term.focus();
+  if (isTerminal(s) && s.state === "running" && matchMedia("(hover: hover)").matches) term.focus();
   const ro = new ResizeObserver(() => fit.fit());
   ro.observe(host);
   const t = state.term = { sid: s.id, term, fit, ro, el: holder, refused: 0 };

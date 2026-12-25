@@ -711,6 +711,28 @@ func TestCloneUsesTheSiteLogin(t *testing.T) {
 	}
 }
 
+// The page offers a sign-in only where one can help.
+func TestFailedCloneSaysWhatToDo(t *testing.T) {
+	noSiteEnv(t)
+	m, _, home := newTest(t)
+	writeUnder(t, "", home, ".local", "bin", "gh")
+	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
+	const signIn = "or sign in to gitlab.com if it is private"
+	for _, c := range []struct{ repo, git, want string }{
+		{"https://gitlab.com/a/b", "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled", signIn},
+		{"https://gitlab.com/a/b", "fatal: repository 'https://gitlab.com/a/b/' not found", signIn},
+		{"https://github.com/a/b", "fatal: repository 'https://github.com/a/b/' not found", "what your account on github.com can open"},
+		{"https://gitlab.com/a/b", "fatal: unable to access 'https://gitlab.com/a/b/': Could not resolve host: gitlab.com", ": unable to access 'https://gitlab.com/a/b/': Could not resolve host: gitlab.com"},
+		{"https://gitlab.com/a/b", "", ": exit status 128"},
+	} {
+		fakeGit(t, home, "cat <<'E' >&2\n"+c.git+"\nE\nexit 128")
+		err := m.gitClone(context.Background(), Spec{Repo: c.repo}, "dir", io.Discard)
+		if err == nil || !strings.HasSuffix(err.Error(), c.want) {
+			t.Errorf("git said %q, hauth %v", c.git, err)
+		}
+	}
+}
+
 func TestHoldCodex(t *testing.T) {
 	run := func(ctx context.Context, start int, checks []int) ([]string, error) {
 		var calls []string

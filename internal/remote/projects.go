@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -371,17 +372,29 @@ func settle(staging, dir string) error {
 	return os.Rename(staging, dir)
 }
 
+// noAccess is git without the right account, or with a wrong address: sites do
+// not tell one from the other.
+var noAccess = regexp.MustCompile(`could not read (Username|Password)|' not found|Authentication failed|error: 40[13]`)
+
 func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Writer) error {
 	u, err := parseRepo(s.Repo)
 	if err != nil {
 		return err
 	}
 	args := []string{"clone", "--", s.Repo, dir}
+	if f, ok := out.(*os.File); ok {
+		// git only sees a pipe.
+		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			args = slices.Insert(args, 1, "--progress")
+		}
+	}
+	known := false
 	for _, site := range m.Sites() {
 		bin, err := m.lookPath(site.CLI)
 		if err != nil || !strings.EqualFold(site.Host, u.Host) {
 			continue
 		}
+		known = true
 		// A token about to end is renewed here, under the lock, rather than by
 		// the helper. When this fails, git says what is wrong.
 		_, _ = m.ask(ctx, site, bin, "user")
@@ -390,15 +403,28 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(bin, "'", `'\''`) + "' auth git-credential"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if s.Parent != "" {
 		// A repository can send the download of its large files to any
 		// address, and an agent chose this one.
 		cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
 	}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not clone %s (if it is private, sign in to %s first): %w", s.Repo, u.Host, err)
+	var said strings.Builder
+	w := io.MultiWriter(out, &said)
+	cmd.Stdout, cmd.Stderr = w, w
+	if err = cmd.Run(); err == nil {
+		return nil
 	}
-	return nil
+	if !noAccess.MatchString(said.String()) {
+		if _, fatal, ok := strings.Cut(said.String(), "fatal: "); ok {
+			fatal, _, _ = strings.Cut(fatal, "\n")
+			err = errors.New(strings.TrimSpace(fatal))
+		}
+		return fmt.Errorf("could not clone %s: %w", s.Repo, err)
+	}
+	if known {
+		return fmt.Errorf("could not clone %s: check the link, and what your account on %s can open", s.Repo, u.Host)
+	}
+	// The page offers the sign-in when it reads this.
+	return fmt.Errorf("could not clone %s: check the link, or sign in to %s if it is private", s.Repo, u.Host)
 }

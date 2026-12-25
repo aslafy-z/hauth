@@ -103,7 +103,7 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 		t.Error("nothing was set up")
 	}
 	count := filepath.Join(t.TempDir(), "runs")
-	m := adapter.Method{ID: "create", Argv: []string{"sh", "-c", "echo run >>" + count + "; echo error: no network; exit 1"}}
+	m := adapter.Method{ID: "create", Title: "shop", Argv: []string{"sh", "-c", "echo run >>" + count + "; echo error: no network; exit 1"}}
 	for range 2 {
 		id, err := a.startTool(t.Context(), "claude-x", m, nil)
 		if err != nil {
@@ -117,6 +117,9 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(count); strings.Count(string(data), "run") != 4 {
 		t.Errorf("ran %q", data)
+	}
+	if v := a.Remotes(t.Context()).Sessions["claude-x"]; v.Title != "shop" || v.Error != "no network" {
+		t.Errorf("the page reads %+v", v)
 	}
 }
 
