@@ -35,8 +35,8 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 		Use:   "setup",
 		Short: "Start hauth now and at every boot",
 		Long: "Makes hauth and its agents start at boot as systemd user services of\n" +
-			"the current user. Credentials stay where each CLI keeps them: the store\n" +
-			"is off. Safe to run again.\n\n" +
+			"the current user, or on a Mac when that user logs in. Credentials stay\n" +
+			"where each CLI keeps them: the store is off. Safe to run again.\n\n" +
 			"With --as, run by root (an install script, cloud-init), it first\n" +
 			"prepares that user.",
 		Args: cobra.NoArgs,
