@@ -327,6 +327,12 @@ func TestListMapsStates(t *testing.T) {
 	if f.called("restart") {
 		t.Errorf("Wake restarted a running remote: %v", f.calls)
 	}
+	if err := m.DropLogin(ctx, func(r Remote) bool { return r.Harness == "codex" }); err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("restart --no-block "+unitName("codex")) || f.called("restart --no-block "+unitName(cl)) {
+		t.Errorf("DropLogin did not restart the running remote alone: %v", f.calls)
+	}
 }
 
 func TestRefreshFollowsTheBinary(t *testing.T) {

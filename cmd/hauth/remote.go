@@ -261,7 +261,10 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			return err
 		}
 		fmt.Printf("signed out of %s\n", cmp.Or(from.Host, from.CLI, "claude"))
-		return nil
+		if from.CLI != "" {
+			return nil
+		}
+		return m.DropLogin(ctx, func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
 	})
 	logout.Flags().StringVar(&from.CLI, "with", "", "gh for GitHub, glab for GitLab")
 	logout.Flags().StringVar(&from.Host, "host", "", "GitHub Enterprise or GitLab Self-Managed server")

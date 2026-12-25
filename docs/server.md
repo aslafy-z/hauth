@@ -165,7 +165,7 @@ hauth login gh --host github.example.com --method token
 hauth logout glab --host gitlab.example.com
 ```
 
-To sign your sandboxed agents out, tap the account under "Accounts for your agents", then "Sign out". This takes it from all of them. From a terminal, with the name of any of them:
+To sign your sandboxed agents out, tap the account under "Accounts for your agents", then "Sign out". This takes it from all of them, and those that use this Claude account stop until you sign in again. From a terminal, with the name of any of them:
 
 ```sh
 hauth remote logout shop                                  # Claude

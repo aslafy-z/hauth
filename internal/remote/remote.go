@@ -1029,13 +1029,23 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 // Wake restarts the matching remotes that wait for their next try, so a fresh
 // login takes effect at once. Those their owner stopped stay stopped.
 func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
+	return m.restartEach(ctx, func(r Remote) bool { return r.State != StateRunning && match(r) })
+}
+
+// DropLogin restarts the matching remotes after a sign-out: a server that runs
+// keeps the login it started with in memory. They then wait for the next one.
+func (m *Manager) DropLogin(ctx context.Context, match func(Remote) bool) error {
+	return m.restartEach(ctx, match)
+}
+
+func (m *Manager) restartEach(ctx context.Context, match func(Remote) bool) error {
 	remotes, err := m.List(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, r := range remotes {
-		if r.State != StateRunning && r.State != StateStopped && match(r) {
+		if r.State != StateStopped && match(r) {
 			errs = append(errs, m.restart(ctx, r.ID, false))
 		}
 	}

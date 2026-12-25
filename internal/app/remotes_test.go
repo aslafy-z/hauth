@@ -3,15 +3,18 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/adapter/claude"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/kiosk"
@@ -336,5 +339,46 @@ func TestRemoveForgetsAll(t *testing.T) {
 	}
 	if a.byHarness[id] != "" || len(a.sessions) != 0 {
 		t.Error("it shows as an agent whose setup failed")
+	}
+}
+
+// A server keeps its login in memory. Those that worked with the one that
+// ended start again, and only those.
+func TestSignOutReachesTheAgents(t *testing.T) {
+	for _, k := range []string{"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	_, home := newRemotes(t, nil)
+	var restarted []string
+	m := remote.New(remote.Config{Home: home, Self: "/usr/local/bin/hauth",
+		Stream: func(context.Context, io.Writer, string, string, ...string) error { return nil },
+		Runner: func(_ context.Context, _ string, args ...string) (string, string, int, error) {
+			if slices.Contains(args, "restart") {
+				restarted = append(restarted, args[len(args)-1])
+			}
+			var show strings.Builder
+			for _, arg := range args {
+				if strings.HasSuffix(arg, ".service") {
+					fmt.Fprintf(&show, "Id=%s\nActiveState=active\nSubState=running\n\n", arg)
+				}
+			}
+			return show.String(), "", 0, nil
+		},
+	})
+	for dir, place := range map[string]string{"shop": remote.PlaceHost, "blog": remote.PlaceContainer} {
+		if _, err := m.Add(t.Context(), remote.Spec{Harness: "claude", Dir: dir, Place: place}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := adapter.Get("claude"); !ok {
+		adapter.Register(claude.New(common.Config{Home: home, StateDir: t.TempDir()}))
+	}
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	restarted = nil
+	if err := a.logout(t.Context(), "claude", func() {}); err != nil || len(restarted) != 0 {
+		t.Errorf("signing in again interrupts %q, %v", restarted, err)
+	}
+	if err := a.Logout(t.Context(), "claude"); err != nil || len(restarted) != 1 || !strings.Contains(restarted[0], "shop") {
+		t.Errorf("the server's account ended, restarted %q, %v", restarted, err)
 	}
 }
