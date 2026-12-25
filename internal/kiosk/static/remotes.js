@@ -270,7 +270,7 @@ function renderRemotes() {
   // What needs its owner comes first, what was stopped last.
   const rank = { wait: 0, bad: 0, off: 2 };
   const agents = state.remotes.remotes.map((r) => ({ r, status: remoteStatus(r) }))
-    .sort((a, b) => (rank[a.status[1]] ?? 1) - (rank[b.status[1]] ?? 1) || a.r.name.localeCompare(b.r.name));
+    .sort((a, b) => (rank[a.status[1]] ?? 1) - (rank[b.status[1]] ?? 1) || a.r.name.localeCompare(b.r.name, undefined, { numeric: true }));
   const setups = pendingAgents();
   for (const p of setups) {
     remoteListEl.append(agentRow(p.id, p.name, p.failed && p.why && capital(p.why), p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
@@ -795,7 +795,12 @@ function projectPicker(picked, onChange, text, leave) {
       list.append(row(p, about));
     };
     const agentOf = (p) => state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
-    const here = data ? data.folders.filter(match) : [];
+    // A plain name is a folder of ~/projects; a path is taken as it is.
+    const path = text.replace(/\/+$/, "");
+    const dir = !path || path === "~" ? "" : /^(~\/|\/)/.test(path) ? path : path.includes("/") ? `~/${path}` : `~/projects/${path}`;
+    const is = (test) => (p) => test(p.dir) || test(`~/${p.name}`);
+    const typed = is((d) => d === dir);
+    const here = data ? data.folders.filter((p) => match(p) || typed(p)) : [];
     const busy = here.filter(agentOf);
     // What is typed leads to one project only: no need to tick it. A new name
     // may be the beginning of one that has an agent.
@@ -812,13 +817,12 @@ function projectPicker(picked, onChange, text, leave) {
     if (!data) { note.textContent = "Looking for your projects…"; guessed(); return; }
     for (const p of here.filter((p) => !agentOf(p)).map(local)) put(p, p.about);
     for (const p of data.online.filter(match)) put(p, `On ${siteName(p.host)}${p.private ? ", private" : ""}`);
-    // A plain name becomes a folder of ~/projects; a path is taken as it is.
-    if (text && !link && !/:\/\//.test(text)) {
-      const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
-      if (!data.folders.some((p) => p.dir === dir || `~/${p.name}` === dir)) {
-        const cut = dir.lastIndexOf("/");
-        put({ name: dir.slice(cut + 1) || dir, dir, typed: true }, `New project in ${dir.slice(0, cut) || "/"}`);
-      }
+    if (dir && !link && !/:\/\//.test(text) && !data.folders.some(typed)) {
+      const cut = dir.lastIndexOf("/");
+      const holds = data.folders.filter(is((d) => d.startsWith(`${dir}/`))).length;
+      const where = dir.slice(0, cut) || "/";
+      put({ name: dir.slice(cut + 1), dir, typed: true }, holds ? `One agent for the ${holds > 1 ? `${holds} projects` : "project"} in it`
+        : path.includes("/") ? `In ${where}, created if missing` : `New project in ${where}`);
     }
     guessed();
     busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));

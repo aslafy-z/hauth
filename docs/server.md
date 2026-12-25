@@ -117,7 +117,7 @@ Whoever opens the page can run commands on the server. Never put a page without 
 
 <img src="screenshots/start-agent.png" alt="Choosing a project, then where the agent runs and what it may do" width="600" />
 
-Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub or GitLab repositories (see [below](#github-gitlab-and-your-own-servers)), any `https://` repository, or a new name, which creates the folder. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change its settings". From a terminal:
+Tap "New agent" and pick one or more projects: a folder of the server, one of your GitHub or GitLab repositories (see [below](#github-gitlab-and-your-own-servers)), any `https://` repository, or a new name, which creates the folder. A folder that holds several projects works too: type `~/projects`, for example, and one agent sees them all. Those projects can then have no sandboxed agent of their own. All of them start with the same settings, those of your last agent unless you tap "Change". To change an agent later, open it and tap "Change its settings". From a terminal:
 
 ```sh
 hauth remote add claude https://github.com/you/shop --in container --access full
