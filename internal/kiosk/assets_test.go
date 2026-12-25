@@ -50,6 +50,9 @@ func TestAssets(t *testing.T) {
 	if page := get("/", "", "").Body.String(); !strings.Contains(page, ">hauth "+version.Version+"<") {
 		t.Error("the page does not say its version")
 	}
+	if !strings.Contains(get("/style.css", "", "").Body.String(), "[hidden] { display: none !important; }") {
+		t.Error("what is hidden may show")
+	}
 	if get("/app.js", "gzip;q=0", "").Header().Get("Content-Encoding") != "" {
 		t.Error("compressed for a client that refuses it")
 	}
