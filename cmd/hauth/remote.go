@@ -276,6 +276,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 		newServeCmd(f),
 		newLoginInsideCmd(f),
 		newQuietlyCmd(),
+		newSetAuthorsCmd(manager),
 		newFencedCmd(manager),
 		newAskCmd(),
 		newWatchCmd(manager),
@@ -356,7 +357,40 @@ func newQuietlyCmd() *cobra.Command {
 		Short:  "Run a server without the repeats of its status (used by units)",
 		Hidden: true,
 		Args:   cobra.MinimumNArgs(1),
-		RunE:   func(_ *cobra.Command, args []string) error { return remote.ServeQuietly(args) },
+		RunE: func(_ *cobra.Command, args []string) error {
+			useAuthors()
+			return remote.ServeQuietly(args)
+		},
+	}
+}
+
+// useAuthors is for the servers that a unit starts. They run without it too.
+func useAuthors() {
+	home, err := os.UserHomeDir()
+	if err == nil {
+		err = remote.UseAuthors(home)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "who makes commits:", err)
+	}
+}
+
+func newSetAuthorsCmd(manager func() (*remote.Manager, error)) *cobra.Command {
+	return &cobra.Command{
+		Use:    "set-authors",
+		Short:  "Have git make commits as the accounts signed in to (used in sandboxes)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			m, err := manager()
+			if err != nil {
+				return err
+			}
+			if _, err = m.SetAuthors(cmd.Context()); err != nil {
+				return fmt.Errorf("who makes commits: %w", err)
+			}
+			return nil
+		},
 	}
 }
 
@@ -454,6 +488,7 @@ func newHoldCodexCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
+			useAuthors()
 			return remote.HoldCodex(ctx, func(ctx context.Context, args ...string) (int, error) {
 				c := exec.CommandContext(ctx, "codex", args...)
 				if args[len(args)-1] == "start" {

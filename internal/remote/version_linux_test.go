@@ -44,6 +44,7 @@ func TestConnectLeavesTheVersionInUse(t *testing.T) {
 	m, home := newContainer(t, "")
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", filepath.Join(home, ".local", "bin")+":/usr/bin:/bin")
+	writeUnder(t, "#!/bin/sh\n", home, ".local", "bin", "podman")
 	m.cfg.Install = func(context.Context, string, func(string, ...any)) error { return errors.New("no network") }
 	bin := filepath.Join(mkdir(t, home, ".local/share/claude/versions"), "2.1.1")
 	link := filepath.Join(home, ".local/bin/claude")

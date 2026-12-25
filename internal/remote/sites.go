@@ -17,6 +17,7 @@ type Site struct {
 	CLI     string `json:"cli"` // "gh" or "glab"
 	Host    string `json:"host"`
 	Account string `json:"account,omitempty"`
+	SSH     string `json:"-"` // its server for ssh, when that is another one
 }
 
 // SignIn chooses a site to sign in to, and how. Without a host it is the
@@ -54,7 +55,7 @@ func sitesIn(home string) []Site {
 			continue
 		}
 		for _, e := range c.logins(data) {
-			sites = append(sites, Site{CLI: c.name, Host: e.Host, Account: e.Fields["user"]})
+			sites = append(sites, Site{CLI: c.name, Host: e.Host, Account: e.Fields["user"], SSH: e.Fields["ssh_host"]})
 		}
 	}
 	return sites

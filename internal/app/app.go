@@ -64,6 +64,7 @@ type App struct {
 	latest    string                        // release of hauth, "" until it is known
 
 	follows sync.WaitGroup // what goes on once a session has ended
+	authors chan struct{}  // says that an account changed
 
 	projects projectList
 	alerts   *alert.Sender
@@ -106,6 +107,7 @@ func New(cfg Config) *App {
 		status:    map[string]cachedStatus{},
 		subs:      map[int]chan kiosk.Event{},
 		alerts:    alert.New(cfg.Home),
+		authors:   make(chan struct{}, 1),
 	}
 }
 
@@ -201,7 +203,11 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 	if h, ok := ad.(adapter.Hosted); ok {
 		v.DefaultHost = h.DefaultHost()
 		for _, s := range st.Hosts {
-			v.Hosts = append(v.Hosts, kiosk.HostView{Host: s.Host, Account: s.Account, Validity: s.Valid.String()})
+			hv := kiosk.HostView{Host: s.Host, Account: s.Account, Validity: s.Valid.String()}
+			if a.cfg.Remotes != nil {
+				hv.Author = a.cfg.Remotes.Author(ctx, s.Host)
+			}
+			v.Hosts = append(v.Hosts, hv)
 		}
 	}
 	// A cheap probe that cannot decide validity means a real check costs a
@@ -367,6 +373,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			// hauth ran this login itself, so recording and pushing the
 			// result is not silent adoption.
 			signedIn()
+			a.accountsChanged()
 			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
@@ -495,6 +502,7 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		return err
 	}
 	defer func() {
+		a.accountsChanged()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
@@ -538,6 +546,40 @@ func stillStored(err error) error {
 	return fmt.Errorf("signed out here; the store does not answer and still has it for now: %w", err)
 }
 
+// followAuthors has git make commits as the accounts signed in to, whoever
+// changes them: the page, a terminal, or the store.
+func (a *App) followAuthors(ctx context.Context) {
+	said := ""
+	for {
+		changed, err := a.cfg.Remotes.SetAuthors(ctx)
+		if err != nil && err.Error() != said {
+			said = err.Error()
+			a.cfg.Logf("who makes commits: %v", err)
+		}
+		if changed {
+			for _, ad := range adapter.All() {
+				if _, ok := ad.(adapter.Hosted); ok {
+					a.publish(kiosk.Event{Type: "status_changed", Harness: ad.Name()})
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.authors:
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+// accountsChanged spares followAuthors the wait.
+func (a *App) accountsChanged() {
+	select {
+	case a.authors <- struct{}{}:
+	default:
+	}
+}
+
 // LogoutHost implements kiosk.Controller. The store follows: it gets the file
 // that is left.
 func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
@@ -559,6 +601,7 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		return err
 	}
 	defer func() {
+		a.accountsChanged()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
@@ -684,6 +727,11 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 // poller publishes status_changed when the logins of a CLI change without the
 // page.
 func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
+	if a.cfg.Remotes != nil {
+		following, stop := context.WithCancel(ctx)
+		defer stop()
+		a.follows.Go(func() { a.followAuthors(following) })
+	}
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
 		sctx, stop := context.WithCancel(ctx)

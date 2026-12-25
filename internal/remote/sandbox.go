@@ -52,10 +52,11 @@ const (
 // home, where their own updaters keep them current. apt's own download user is
 // off because it does not exist where the host maps few user IDs.
 const containerfile = `FROM docker.io/library/debian:stable-slim
+ENV LANG=C.UTF-8
 RUN echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/90hauth \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client sudo \
-    build-essential python3 python3-venv ripgrep jq less procps unzip xz-utils \
+    build-essential python3 python3-venv ripgrep jq less nano file procps zip unzip xz-utils \
  && rm -rf /var/lib/apt/lists/* \
  && echo 'ALL ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers.d/agent
 `
@@ -217,6 +218,7 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--security-opt", "label=disable",
 		"--env", "HOME=" + home,
 		"--env", "PATH=" + servicePath(home),
+		"--env", gitSystem + "=" + authorConfig(home),
 		"--volume", m.sandboxHome() + ":" + home,
 		"--volume", s.Dir + ":" + s.Dir,
 		"--volume", m.cfg.Self + ":" + sandboxSelf + ":ro",
@@ -612,6 +614,14 @@ func (m *Manager) serve(ctx context.Context, s Spec, as ServeAs, out io.Writer, 
 	if err := m.noteLogin(ctx); err != nil {
 		logf("login end date: %v", err)
 	}
+	if err := UseAuthors(m.cfg.Home); err != nil {
+		logf("who makes commits: %v", err)
+	}
+	if !as.Beside {
+		following, stop := context.WithCancel(ctx)
+		defer stop()
+		go m.followAuthors(following)
+	}
 	if as.Pod {
 		if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
 			defer func() { _ = os.Remove(servingFile) }()
@@ -659,7 +669,14 @@ func (m *Manager) ServeLogin(ctx context.Context, to SignIn, logf func(string, .
 	}
 	if name == "gh" {
 		// Lets git push and pull with the same login.
-		return runAsInit(cli, []string{"gh", "auth", "setup-git", "--hostname", am.Site}, false)
+		if err := runAsInit(cli, []string{"gh", "auth", "setup-git", "--hostname", am.Site}, false); err != nil {
+			return err
+		}
+	}
+	if isSiteCLI(name) {
+		if _, err := m.SetAuthors(ctx); err != nil {
+			logf("who makes commits: %v", err)
+		}
 	}
 	return nil
 }

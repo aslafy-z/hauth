@@ -340,6 +340,9 @@ function facts(rows) {
   return dl;
 }
 
+// author puts who makes commits on a site, "name <address>", on two lines.
+const author = (site) => (site.author || "").replace(/ <(.*)>$/, "\n$1");
+
 function toastError(err, where) {
   const n = el("div", "note error", String(err.message || err));
   n.setAttribute("role", "alert");
@@ -497,8 +500,8 @@ function renderDetail(h) {
   }
 
   sheetBody.append(facts([
-    ...(hosts.length > 1 ? hosts.map((x) => [siteName(x.host), x.validity === "invalid" ? "Signed out" : x.account || "Signed in"])
-      : [["Account", h.account], ["Server", hosts.length && hosts[0].host !== h.default_host ? hosts[0].host : ""]]),
+    ...(hosts.length > 1 ? hosts.flatMap((x) => [[siteName(x.host), x.validity === "invalid" ? "Signed out" : x.account || "Signed in"], ["Commits as", author(x)]])
+      : [["Account", h.account], ["Server", hosts.length && hosts[0].host !== h.default_host ? hosts[0].host : ""], ["Commits as", hosts.length && author(hosts[0])]]),
     ["Valid until", h.login_ends_at ? new Date(h.login_ends_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" }) : ""],
     ["Checked", h.source === "none" ? "" : state.checking[h.name] ? "now…" : relTime(h.checked_at)],
   ]));

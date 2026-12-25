@@ -218,7 +218,8 @@ func (m *Manager) render(s Spec) (string, error) {
 				"ExecStopPost=-" + podman + " container cleanup " + name + "\n"
 		}
 	case "opencode":
-		extra = "EnvironmentFile=" + escapeValue(m.opencodeEnvPath()) + "\n"
+		extra = "Environment=" + quoteEnv(gitSystem+"="+authorConfig(m.cfg.Home)) + "\n" +
+			"EnvironmentFile=" + escapeValue(m.opencodeEnvPath()) + "\n"
 	}
 
 	var b strings.Builder

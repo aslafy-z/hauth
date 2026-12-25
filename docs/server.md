@@ -165,6 +165,8 @@ hauth login gh --host github.example.com --method token
 hauth logout glab --host gitlab.example.com
 ```
 
+Commits carry the name of these accounts: in a repository of a site, that of your account there, with the address that the site gives for commits; anywhere else, that of the first account. While a site has not told the name yet, git refuses to commit in its repositories. A name of your own always comes first: `git config --global user.name` and `user.email`, on the server, or in the terminal of an agent that sees only its project. The page of the account and `hauth doctor` say who commits. hauth writes nothing in your git settings: it gives its own to agents and to the terminals of the page, through `GIT_CONFIG_SYSTEM`. This takes git 2.32. Before 2.36, which cannot choose by site, one account signs everywhere, and with several there is no name.
+
 Only `https://` addresses work, and only servers at the root of their address, not under a path such as `example.com/gitlab`. A server whose certificate comes from an authority of your own is accepted once this host trusts that authority (`update-ca-certificates` or your distribution's equivalent). Containers get it from the host when they are created: for an agent that exists already, change one of its settings to have its container made again. In a cluster, it has to be in the image.
 
 ### Agents that start others

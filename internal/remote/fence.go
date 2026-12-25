@@ -200,7 +200,7 @@ func (m *Manager) fenceEnv(from []string, home, tmp string) []string {
 			env = append(env, name+"="+bundle)
 		}
 	}
-	return append(env, "HOME="+home, "PATH="+strings.Join(path, ":"),
+	return append(env, "HOME="+home, "PATH="+strings.Join(path, ":"), gitSystem+"="+authorConfig(home),
 		// Claude and Java do not read the usual variable.
 		"TMPDIR="+tmp, "CLAUDE_CODE_TMPDIR="+tmp, "JAVA_TOOL_OPTIONS=-Djava.io.tmpdir="+tmp)
 }
