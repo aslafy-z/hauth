@@ -97,6 +97,25 @@ func TestLastWords(t *testing.T) {
 	}
 }
 
+func TestRefusal(t *testing.T) {
+	const link = "https://claude.ai/oauth/authorize?code=true"
+	transcript, err := os.ReadFile("../../testdata/claude-auth-login.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string]string{
+		"": "",
+		"Visit: " + link + "\r\nPaste code here if prompted > ":                                                  "",
+		"Paste code here if prompted > Invalid code.\r\nerror: claude exited with 1\r\nerror: exit status 1\r\n": "Invalid code.",
+		"error: could not download glab: no answer\r\n":                                                          "could not download glab: no answer",
+		string(transcript): "That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.",
+	} {
+		if got := refusal([]byte(in), link); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
 func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 	m, home := newRemotes(t, func() error { return nil })
 	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
@@ -121,6 +140,15 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 	}
 	if v := a.Remotes(t.Context()).Sessions["claude-x"]; v.Title != "shop" || v.Error != "no network" {
 		t.Errorf("the page reads %+v", v)
+	}
+	if err := a.RemoveRemote(t.Context(), "claude-x", false); err != nil {
+		t.Errorf("remove what never became an agent: %v", err)
+	}
+	if _, there := a.Remotes(t.Context()).Sessions["claude-x"]; there {
+		t.Error("the failed setup is still there")
+	}
+	if err := a.RemoveRemote(t.Context(), "claude-x", false); err == nil {
+		t.Error("removed nothing")
 	}
 }
 

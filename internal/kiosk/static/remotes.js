@@ -148,7 +148,10 @@ function waitingGroups() {
 }
 
 function signInTo(r) {
-  if (!isolated(r)) return signInOnServer(r.harness);
+  if (!isolated(r)) {
+    state.goBack = () => openRemote(r.id);
+    return signInOnServer(r.harness);
+  }
   if (state.remote !== r.id) openRemote(r.id);
   return state.sessions[r.id] && state.sessions[r.id].state === "running" ? undefined : remoteSession(r, "login");
 }
@@ -307,12 +310,12 @@ function renderRemotes() {
   sharedEl.hidden = false;
   sharedListEl.textContent = "";
   const shared = state.remotes.shared || {};
-  const account = (name, about, on, soon, start) => {
+  const account = (name, about, on, soon, start, off = "Not signed in") => {
     const row = el("button", "row");
     row.type = "button";
     const label = el("span", "name", name);
     label.append(el("span", "account", about));
-    row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : "Not signed in")), icon("chevron"));
+    row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : off)), icon("chevron"));
     row.addEventListener("click", async () => {
       if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it. Those at work move to it once you restart them.`)) return;
       openRemote(first.id, row);
@@ -325,17 +328,22 @@ function renderRemotes() {
   const signIn = (cli, host) => () => signInToSite(first, { cli, host });
   for (const [cli, host] of Object.entries(SITES)) {
     const on = sites.find((s) => s.host === host);
-    account(NAMES[cli], on && on.account || "Optional, to push code", !!on, "", signIn(cli, host));
+    account(NAMES[cli], on ? on.account || "Signed in" : "Optional, so that they can push", !!on, "", signIn(cli, host), "Off");
   }
   for (const s of sites) {
     if (!Object.values(SITES).includes(s.host)) account(s.host, s.account || NAMES[s.cli], true, "", signIn(s.cli, s.host));
   }
   const more = el("button", "row more");
   more.type = "button";
-  more.append(el("span", "name", "GitLab Self-Managed or GitHub Enterprise"), el("span"), icon("chevron"));
+  const site = el("span", "name", ADD_SITE);
+  site.append(el("span", "account", OWN_SITES));
+  more.append(site, el("span"), icon("chevron"));
   more.addEventListener("click", () => ownSite(first, more));
   sharedListEl.append(more);
 }
+
+const ADD_SITE = "Add a site";
+const OWN_SITES = "GitLab Self-Managed or GitHub Enterprise";
 
 // signInToSite lets the agents that share r's login push to a site.
 async function signInToSite(r, to) {
@@ -437,6 +445,10 @@ function showSheet(id, focusOrigin) {
 
 function openRemote(id, focusOrigin) {
   showSheet(id, focusOrigin);
+  // A terminal goes on when the sheet closes. It is one of the things to do
+  // with an agent, not in the way of the others.
+  const s = state.sessions[id];
+  if (s?.tool === "shell" && s.state === "running") s.aside = true;
   if (id === "new") renderRemoteForm(); else renderRemoteSheet();
 }
 
@@ -445,7 +457,9 @@ function openRemote(id, focusOrigin) {
 function renderRemoteSheet() {
   const id = state.remote;
   const r = state.remotes.remotes.find((x) => x.id === id);
-  const s = state.sessions[id];
+  if (state.sessions[id]?.aside && state.sessions[id].state !== "running") dropSession(id);
+  const open = state.sessions[id];
+  const s = open?.aside ? undefined : open; // what takes the sheet
   if (!r && !s) { closeSheet(); return; }
   const name = r ? nameOfAgent(r) : s.title || "New agent";
   sheetName.textContent = s && !s.tool ? `Sign in to ${s.site ? siteName(s.site) : r ? NAMES[r.harness] : "Claude"}` : name;
@@ -518,12 +532,13 @@ function renderRemoteSheet() {
   }
   if (r.url) menu.append(menuItem("Change its address", r.url, async () => renderAddress(r)));
   if (isolated(r)) {
-    menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
+    if (open) menu.append(menuItem("Back to the terminal", "Still open", async () => { open.aside = false; toggleTerm(true); }));
+    else menu.append(menuItem("Open a terminal", "Look around or install tools where the agent works", () => remoteSession(r, "shell")));
     if (!sharesLogin(r)) {
       for (const [cli, host] of Object.entries(SITES)) {
         menu.append(menuItem(`Sign in to ${NAMES[cli]}`, "Lets it push code", () => signInToSite(r, { cli, host })));
       }
-      menu.append(menuItem("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", async () => ownSite(r, state.returnFocus)));
+      menu.append(menuItem(ADD_SITE, OWN_SITES, async () => ownSite(r, state.returnFocus)));
     }
     if (!waiting && r.state !== "running") menu.append(menuItem("Sign in again", "If Claude says the account is not valid", () => remoteSession(r, "login")));
   }
@@ -797,11 +812,11 @@ function projectPicker(picked, onChange, text, leave) {
     if (data.sites && !text) {
       const missing = Object.entries(SITES).filter(([, host]) => !data.sites.some((s) => s.host === host)).map(([cli]) => cli);
       if (data.sites.length) {
-        connect("Add a site", missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : "GitLab Self-Managed or GitHub Enterprise",
+        connect(ADD_SITE, missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : OWN_SITES,
           back(() => addressForm(["glab", "gh"], own, missing.map((cli) => [NAMES[cli], () => signInOnServer(cli)]))));
       } else {
-        for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, `Sign in to ${NAMES[cli]} on the server`, back(() => signInOnServer(cli)));
-        connect("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", back(() => addressForm(["glab", "gh"], own)));
+        for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, view(cli)?.can_install ? `Installs ${cli} on the server, then signs in` : `Sign in to ${NAMES[cli]} on the server`, back(() => signInOnServer(cli)));
+        connect(ADD_SITE, OWN_SITES, back(() => addressForm(["glab", "gh"], own)));
       }
     }
     list.hidden = !list.childElementCount;
@@ -832,12 +847,13 @@ function projectPicker(picked, onChange, text, leave) {
 // settingsFields edits what an agent sees and may do, in req.
 function settingsFields(req, clusters, onChange, canParent = true) {
   const box = el("div");
+  let wish = req.access; // what was chosen, whatever the place allows
   const { no_container: noContainer, no_microvm: noMicroVM, fence } = state.remotes;
   const places = [
     fence || req.place === "fence"
       ? ["fence", "Only its project", fence ? "Recommended. The rest of the server is out of reach, and so is sudo." : "Not available any more: `hauth doctor` says why.", !fence]
       : ["container", "Only its project", noContainer ? `Not available: ${noContainer}` : "Recommended. The rest of the server is out of reach.", noContainer],
-    ["host", "The whole server", "All your files, tools and accounts."],
+    ["host", "The whole server", `All your files, tools and accounts.${signedOut("claude") ? " Needs a sign-in of its own." : ""}`],
   ];
   if (!noMicroVM || req.place === "microvm") places.push(["microvm", "Only its project, better protected", "Inside its own small virtual machine. Experimental.", false]);
   if (clusters.length) places.push(["kubernetes", "Only its project, in a Kubernetes cluster", "Goes on when this server is off. Online projects only. Experimental.", false]);
@@ -850,9 +866,9 @@ function settingsFields(req, clusters, onChange, canParent = true) {
   const accessBox = el("div");
   const clusterBox = el("div");
   const drawAccess = () => accessBox.replaceChildren(choice("Does it ask you first?", [
-    ["full", "Never asks", isolated(req) ? "It works without stopping." : "Risky here: it can delete anything without asking."],
+    ["full", "Never asks", isolated(req) ? "It can delete this project's files, or push, without asking." : "Risky here: it can delete anything without asking."],
     ["ask", "Asks first", "You approve sensitive actions on your phone."],
-  ], req.access, (v) => { req.access = v; onChange(); }));
+  ], req.access, (v) => { req.access = wish = v; onChange(); }));
   const drawCluster = () => {
     clusterBox.textContent = "";
     if (req.place !== "kubernetes") return;
@@ -869,8 +885,8 @@ function settingsFields(req, clusters, onChange, canParent = true) {
   if (!onlyPlace(req)) {
     box.append(choice("What can it see?", places, req.place, (v) => {
       req.place = v;
-      // Each place has its own sensible default.
-      req.access = isolated(req) ? "full" : "ask";
+      // Never asking is not carried over to the whole server.
+      req.access = isolated(req) ? wish : "ask";
       drawAccess(); drawCluster(); drawParent(); onChange();
     }), clusterBox);
   }

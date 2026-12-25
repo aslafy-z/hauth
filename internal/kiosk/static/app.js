@@ -383,6 +383,14 @@ function signInWithToken(h, s) {
   return remoteSession(r, "site", { cli: s.cli, host: s.site, method: "token" });
 }
 
+// startAgain begins a sign-in that failed once more: its link was for one try.
+function startAgain(h, s) {
+  if (s.install) return install(h, s.then);
+  if (!state.remote) return startLogin(h, s.method, s.site);
+  const r = state.remotes.remotes.find((x) => x.id === h.name);
+  return s.site ? remoteSession(r, "site", { cli: s.cli, host: s.site, method: s.method }) : remoteSession(r, "login");
+}
+
 function methodInput(h, id) {
   const m = (h.methods || []).find((m) => m.id === id) || (h.methods || [])[0];
   return m ? m.input : "none";
@@ -591,7 +599,7 @@ function copyButton(text, cls, label) {
 const TOOL_HINTS = {
   create: "Setting up your agent. The very first one takes a few minutes. You can close this page.",
   connect: "Follow what the terminal says, then close it.",
-  shell: "This terminal is where the agent works. What you install here stays.",
+  shell: `${matchMedia("(hover: none)").matches ? "Tap it to type" : "This is where the agent works"}. What you install here stays.`,
   update: "Getting the latest version. It takes a minute.",
 };
 
@@ -707,12 +715,17 @@ function renderFlow(h, s) {
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!input.value) return;
+        // The CLI can refuse it before this request ends.
+        const text = input.value;
+        Object.assign(s, { refused: "", sent: true, typed: "" });
         try {
-          await api(`/api/sessions/${s.id}/input`, { text: input.value });
-          input.value = s.typed = "";
-        } catch (err) { toastError(err); }
+          await api(`/api/sessions/${s.id}/input`, { text });
+          input.value = "";
+          renderOpen();
+        } catch (err) { Object.assign(s, { sent: false, typed: text }); toastError(err); }
       });
       st3.append(form);
+      if (s.refused) st3.append(el("p", "note error", s.refused));
       input.value = s.typed || "";
       input.addEventListener("input", () => { s.typed = input.value; });
       if (s.prompt) setTimeout(() => input.focus({ preventScroll: true }), 50);
@@ -723,7 +736,7 @@ function renderFlow(h, s) {
     const last = step(n, "Done", "pending");
     if (s.url) {
       const w = el("div", "waiting");
-      w.append(el("span", "spinner"), el("span", null, "This page updates by itself."));
+      w.append(el("span", "spinner"), el("span", null, s.sent ? "Checking…" : "This page updates by itself."));
       last.append(w);
     }
     steps.append(last);
@@ -738,6 +751,8 @@ function renderFlow(h, s) {
     // A server run by others may not offer the sign-in with a code.
     const canToken = s.site && s.method !== "token" && s.state === "failed";
     const again = s.tool === "create" && s.state === "failed" && !s.lost;
+    // It never became an agent: nothing else can take it away.
+    const stillborn = again && !state.remotes.remotes.some((r) => r.id === h.name);
     const retry = async () => {
       const res = await api(`/api/remotes/${h.name}/session/retry`);
       putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title, from: s.from });
@@ -762,11 +777,18 @@ function renderFlow(h, s) {
       done.append(actionBtn("Try again", cli ? "wide" : "primary wide", retry));
     }
     if (canToken) done.append(actionBtn("Use an access token", "primary wide", () => signInWithToken(h, s)));
-    done.append(actionBtn("Back", canToken || again ? "wide" : "primary wide", async () => {
+    const once = !s.tool && s.state === "failed";
+    if (once) done.append(actionBtn("Try again", canToken ? "wide" : "primary wide", () => startAgain(h, s)));
+    if (stillborn) done.append(actionBtn(s.from ? "Change the link" : "Remove", "wide", async () => {
+      await api(`/api/remotes/${h.name}/remove`, {});
+      dropSession(h.name);
+      if (s.from) { closeTerm(); renderRemoteForm(s.from); } else closeSheet();
+      await refreshRemotes();
+    }));
+    else done.append(actionBtn("Back", once || again ? "wide" : "primary wide", async () => {
       if (s.tool === "create" || s.tool === "update") markRead(s.id);
       dropSession(h.name);
       closeTerm();
-      if (s.from) { renderRemoteForm(s.from); refreshRemotes(); return; }
       if (state.remote) await refreshRemotes(); else await refreshStatus();
       goBack();
     }));
@@ -784,6 +806,11 @@ function renderFlow(h, s) {
     const other = el("button", "linkish", "Use an access token");
     other.addEventListener("click", () => signInWithToken(h, s).catch(toastError));
     tools.append(other);
+  }
+  if (s.tool === "shell" && !finished) {
+    const leave = el("button", "linkish", "Back");
+    leave.addEventListener("click", () => { s.aside = true; renderOpen(); });
+    tools.append(leave);
   }
   if (!finished) {
     const cancel = el("button", "linkish", s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel");
@@ -1104,6 +1131,13 @@ function connect() {
         render();
         break;
       }
+      case "session_refused": {
+        const s = session(ev);
+        if (!s) break;
+        Object.assign(s, { refused: ev.prompt, sent: false });
+        render();
+        break;
+      }
       case "session_state": {
         const s = session(ev);
         if (!s) break;
@@ -1151,6 +1185,7 @@ function seedSessions() {
         prompt: h.session_prompt,
       });
     } else if (s && s.id === h.session_id) {
+      s.error = h.session_error;
       s.tool = TOOL_OF_METHOD[h.session_method];
       s.site = h.session_site || s.site;
       s.input = h.session_input || s.input;

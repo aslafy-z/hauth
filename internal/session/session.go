@@ -307,6 +307,13 @@ func (s *Session) State() (State, int) {
 	return s.state, s.exitCode
 }
 
+// TimedOut reports whether the session ended because it took too long.
+func (s *Session) TimedOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timedOut
+}
+
 // Ring returns a copy of the redacted output ring buffer (last 64 KiB).
 func (s *Session) Ring() []byte {
 	s.mu.Lock()

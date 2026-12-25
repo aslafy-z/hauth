@@ -165,6 +165,9 @@ footer .newer { color: var(--brass); }
   color: var(--muted);
 }
 
+/* What went wrong often ends with what to do. */
+.row:has(> .status.bad) .account { -webkit-line-clamp: 5; }
+
 /* One word on how things are. The dot only repeats it in color. */
 .status {
   display: inline-flex;
@@ -507,6 +510,7 @@ body.sheet-open .sheet { transform: translateY(0); }
   gap: 8px;
   margin-top: 4px;
 }
+.input-row + .note { margin-top: 10px; }
 
 .input-row input {
   flex: 1;

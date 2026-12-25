@@ -81,8 +81,8 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		if sv.Method == "create" {
 			sv.Title = s.Method().Title
 		}
-		if (sv.Method == "create" || sv.Method == "update") && state == session.StateFailed {
-			sv.Error = lastWords(s.Ring())
+		if state == session.StateFailed {
+			sv.Error = whyFailed(s, sv.URL)
 		}
 		v.Sessions[slot] = sv
 	}
@@ -243,10 +243,50 @@ func lastWords(output []byte) string {
 			last = line
 		}
 	}
-	if r := []rune(last); len(r) > 300 {
-		last = string(r[:300]) + "…"
+	return short(last)
+}
+
+func short(text string) string {
+	if r := []rune(text); len(r) > 300 {
+		return string(r[:300]) + "…"
 	}
-	return last
+	return text
+}
+
+// whyFailed is what the page says of a session that failed, or nothing for a
+// terminal, which shows it. link is the address that a sign-in printed.
+func whyFailed(s *session.Session, link string) string {
+	switch s.Method().ID {
+	case "shell", "remote":
+		return ""
+	case "create", "update", "install":
+		return lastWords(s.Ring())
+	}
+	if s.TimedOut() {
+		return "it took too long"
+	}
+	return refusal(s.Ring(), link)
+}
+
+var exitLine = regexp.MustCompile(`^(\S+ exited with|exit status) -?\d+$`)
+
+// refusal is the last thing that a CLI said of a sign-in: neither its question,
+// which the answer can follow on the same line, nor how it ended.
+func refusal(output []byte, link string) string {
+	last := ""
+	for line := range strings.Lines(string(output)) {
+		line = strings.TrimSpace(session.StripANSI(line))
+		if i := strings.LastIndex(line, "> "); i >= 0 {
+			line = strings.TrimSpace(line[i+2:])
+		}
+		line = strings.TrimPrefix(line[len(errorMark.FindString(line)):], "Couldn't log in: ")
+		question := strings.HasSuffix(line, ">") || strings.HasSuffix(line, ":")
+		if line == "" || question || exitLine.MatchString(line) || link != "" && strings.Contains(line, link) {
+			continue
+		}
+		last = line
+	}
+	return short(last)
 }
 
 // RestartRemote implements kiosk.Controller.
@@ -292,6 +332,9 @@ func (a *App) RemoveRemote(ctx context.Context, id string, force bool) error {
 	defer a.remotesChanged()
 	ctx, cancel := detached(ctx)
 	defer cancel()
+	if !a.cfg.Remotes.Has(id) && a.dropSetup(id) {
+		return nil
+	}
 	err := a.cfg.Remotes.Remove(ctx, id, force)
 	if _, left := errors.AsType[*remote.LeftError](err); left && force {
 		a.cfg.Logf("removed %s: %v", id, err)
@@ -304,21 +347,23 @@ func (a *App) RemoveRemote(ctx context.Context, id string, force bool) error {
 	return nil
 }
 
-// dropSetup forgets a setup that ended: the page would show it as an agent
-// that failed.
-func (a *App) dropSetup(slot string) {
+// dropSetup forgets a setup that ended, if there is one: the page would show it
+// as an agent that failed.
+func (a *App) dropSetup(slot string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	id := a.byHarness[slot]
 	s := a.sessions[id]
 	if s == nil || s.Method().ID != "create" {
-		return
+		return false
 	}
-	if state, _ := s.State(); state != session.StateRunning {
-		delete(a.sessions, id)
-		delete(a.byHarness, slot)
-		delete(a.artifacts, slot)
+	if state, _ := s.State(); state == session.StateRunning {
+		return false
 	}
+	delete(a.sessions, id)
+	delete(a.byHarness, slot)
+	delete(a.artifacts, slot)
+	return true
 }
 
 // answerAgain is how long an agent whose question was answered may ask it

@@ -258,6 +258,9 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 				v.SessionCode = art.code
 				v.SessionPrompt = art.prompt
 			}
+			if state == session.StateFailed {
+				v.SessionError = whyFailed(s, v.SessionURL)
+			}
 		}
 	}
 	a.mu.Unlock()
@@ -449,6 +452,8 @@ func (a *App) sessionEvents(slot, id string, success func()) func(adapter.Event)
 		case adapter.EventPrompt:
 			art.prompt = ev.Prompt
 			out.Type = "session_prompt"
+		case adapter.EventRefused:
+			out.Type = "session_refused"
 		}
 		a.mu.Unlock()
 		if out.Type != "" {

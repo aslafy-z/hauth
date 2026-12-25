@@ -165,19 +165,21 @@ func TestAuthLoginDetector(t *testing.T) {
 	if got := strings.Join(m.Argv, " "); got != "claude auth login --claudeai" {
 		t.Fatalf("default login = %q", got)
 	}
-	var url, prompt, failure bool
+	var url, prompt, refused, failure bool
 	for _, e := range common.ReplayTranscript(m.Detect(), raw) {
 		switch e.Kind {
 		case adapter.EventURL:
 			url = strings.HasPrefix(e.URL, "https://claude.ai/oauth/authorize")
 		case adapter.EventPrompt:
 			prompt = true
+		case adapter.EventRefused:
+			refused = strings.Contains(e.Prompt, "including the #")
 		case adapter.EventFailure:
 			failure = true
 		}
 	}
-	if !url || !prompt || !failure {
-		t.Fatalf("url=%v prompt=%v failure=%v", url, prompt, failure)
+	if !url || !prompt || !refused || !failure {
+		t.Fatalf("url=%v prompt=%v refused=%v failure=%v", url, prompt, refused, failure)
 	}
 }
 

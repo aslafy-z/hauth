@@ -97,6 +97,7 @@ type HarnessView struct {
 	SessionURL    string `json:"session_url,omitempty"`
 	SessionCode   string `json:"session_code,omitempty"`
 	SessionPrompt string `json:"session_prompt,omitempty"`
+	SessionError  string `json:"session_error,omitempty"` // why it failed
 
 	// Installed reports whether the harness's CLI is on PATH; CanInstall
 	// is set when hauth knows how to install it.
@@ -225,7 +226,8 @@ type AttachedSession interface {
 }
 
 // Event is pushed to SSE clients. Type is one of: status_changed,
-// remotes_changed, session_url, session_code, session_prompt, session_state.
+// remotes_changed, session_url, session_code, session_prompt,
+// session_refused, session_state.
 type Event struct {
 	Type      string `json:"type"`
 	Harness   string `json:"harness,omitempty"`
