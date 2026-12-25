@@ -106,6 +106,19 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
+	mux.HandleFunc("POST /api/remotes/{id}/logout", func(w http.ResponseWriter, r *http.Request) {
+		var to remote.SignIn
+		if err := decodeBody(r, &to); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.ctrl.LogoutRemote(r.Context(), r.PathValue("id"), to); err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	mux.HandleFunc("POST /api/remotes/{id}/session/{kind}", func(w http.ResponseWriter, r *http.Request) {
 		var to remote.SignIn
 		if r.PathValue("kind") == "site" {

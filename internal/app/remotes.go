@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -445,6 +446,32 @@ func (a *App) AllowRemote(ctx context.Context, id string) error {
 		return errors.New("could not start Claude: start it in a terminal to see why")
 	}
 	a.wakeRemotes(func(r remote.Remote) bool { return r.AsksConsent || r.ID == id })
+	return nil
+}
+
+// LogoutRemote implements kiosk.Controller.
+func (a *App) LogoutRemote(ctx context.Context, id string, to remote.SignIn) error {
+	if a.cfg.Remotes == nil {
+		return errNoRemotes
+	}
+	m, err := a.cfg.Remotes.Logout(id, to)
+	if err != nil {
+		return err
+	}
+	defer a.remotesChanged()
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	s, err := session.Start(ctx, id, m, session.Options{Home: a.cfg.Home, StateDir: a.cfg.StateDir})
+	if err != nil {
+		return err
+	}
+	<-s.Done()
+	if err := a.cfg.Remotes.EndTool(ctx, m); err != nil {
+		a.cfg.Logf("could not remove the container of %s: %v", id, err)
+	}
+	if state, _ := s.State(); state != session.StateSucceeded {
+		return errors.New(cmp.Or(refusal(s.Ring(), ""), "could not sign out"))
+	}
 	return nil
 }
 

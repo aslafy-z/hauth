@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -681,39 +682,44 @@ func (m *Manager) ServeLogin(ctx context.Context, to SignIn, logf func(string, .
 	return nil
 }
 
+// ServeLogout signs out of a CLI, or of one of its sites, inside a container.
+func (m *Manager) ServeLogout(ctx context.Context, to SignIn, logf func(string, ...any)) error {
+	ad, ok := adapter.Get(to.CLI)
+	if !ok {
+		return fmt.Errorf("unknown CLI %q", to.CLI)
+	}
+	if h, ok := ad.(adapter.Hosted); ok {
+		if err := h.LogoutHost(ctx, to.Host); err != nil {
+			return err
+		}
+		if _, err := m.SetAuthors(ctx); err != nil {
+			logf("who makes commits: %v", err)
+		}
+		return nil
+	}
+	if err := ad.Logout(ctx, adapter.SourceFileExternal); err != nil {
+		return err
+	}
+	return m.noteLogin(ctx)
+}
+
 // Login returns the sign-in of the remote's own CLI, or to a site, for the
 // sandboxes, run inside a container so that nothing from the sandbox home
 // executes on the host.
 func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
-	s, err := m.known(id)
+	s, err := m.loginIn(id, &to)
 	if err != nil {
 		return adapter.Method{}, err
-	}
-	if s.Place == PlaceHost {
-		return adapter.Method{}, fmt.Errorf("%s uses this host's own %s login", id, s.Harness)
-	}
-	if to.CLI == "" {
-		to.CLI = s.Harness
-	}
-	if to.CLI != s.Harness && !isSiteCLI(to.CLI) {
-		return adapter.Method{}, fmt.Errorf("cannot sign in to %s in a sandbox", to.CLI)
 	}
 	am, err := loginMethod(to)
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	am.Argv = []string{"hauth", "remote", "login-inside", to.CLI, "--method", am.ID}
+	argv := []string{"hauth", "remote", "login-inside", to.CLI, "--method", am.ID}
 	if am.Site != "" {
-		am.Argv = append(am.Argv, "--host", am.Site)
+		argv = append(argv, "--host", am.Site)
 	}
-	switch s.Place {
-	case PlaceKubernetes:
-		am.Argv = s.kubeTool(am.Argv...)
-	case PlaceFence:
-		am = m.fenceMethod(am, id, am.Argv...)
-	default:
-		am.Argv = m.runArgs(s, am.Argv...)
-	}
+	am = m.apart(s, am, argv...)
 	am.Env = nil
 	// The CLI comes from the home that sandboxes share, where any of them can
 	// replace it: it does not get to choose where the owner types a password.
@@ -722,6 +728,55 @@ func (m *Manager) Login(id string, to SignIn) (adapter.Method, error) {
 		am.Links = []string{strings.ToLower(am.Site)}
 	}
 	return am, nil
+}
+
+// Logout returns the command that signs the sandboxes out of the remote's own
+// CLI, or of a site. The vendor's CLI does it, inside, so that the login ends
+// for the vendor too.
+func (m *Manager) Logout(id string, to SignIn) (adapter.Method, error) {
+	s, err := m.loginIn(id, &to)
+	if err != nil {
+		return adapter.Method{}, err
+	}
+	argv := []string{"hauth", "remote", "logout-inside", to.CLI}
+	if isSiteCLI(to.CLI) {
+		am, err := loginMethod(to) // for the site it means
+		if err != nil {
+			return adapter.Method{}, err
+		}
+		argv = append(argv, "--host", am.Site)
+	}
+	return m.apart(s, adapter.Method{ID: "logout", Title: "Sign out", Timeout: 2 * time.Minute}, argv...), nil
+}
+
+// loginIn is the agent through which the logins of sandboxes change, with the
+// CLI that is meant.
+func (m *Manager) loginIn(id string, to *SignIn) (Spec, error) {
+	s, err := m.known(id)
+	if err != nil {
+		return s, err
+	}
+	if s.Place == PlaceHost {
+		return s, fmt.Errorf("%s uses this host's own %s login", id, s.Harness)
+	}
+	to.CLI = cmp.Or(to.CLI, s.Harness)
+	if to.CLI != s.Harness && !isSiteCLI(to.CLI) {
+		return s, fmt.Errorf("%s has no sign-in for sandboxes", to.CLI)
+	}
+	return s, nil
+}
+
+// apart has a method run a command where the agent works.
+func (m *Manager) apart(s Spec, am adapter.Method, argv ...string) adapter.Method {
+	switch s.Place {
+	case PlaceKubernetes:
+		am.Argv = s.kubeTool(argv...)
+	case PlaceFence:
+		am = m.fenceMethod(am, s.ID(), argv...)
+	default:
+		am.Argv = m.runArgs(s, argv...)
+	}
+	return am
 }
 
 func loginMethod(to SignIn) (adapter.Method, error) {

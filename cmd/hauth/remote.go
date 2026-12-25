@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -253,6 +254,18 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	login.Flags().StringVar(&to.CLI, "with", "", "gh for GitHub, glab for GitLab")
 	signInFlags(login, &to)
 
+	var from remote.SignIn
+	logout := byID("logout", "Sign the sandboxes out of their CLI, or of GitHub or GitLab", func(ctx context.Context, m *remote.Manager, id string) error {
+		am, err := m.Logout(id, from)
+		if err := runMethod(ctx, am, err); err != nil {
+			return err
+		}
+		fmt.Printf("signed out of %s\n", cmp.Or(from.Host, from.CLI, "claude"))
+		return nil
+	})
+	logout.Flags().StringVar(&from.CLI, "with", "", "gh for GitHub, glab for GitLab")
+	logout.Flags().StringVar(&from.Host, "host", "", "GitHub Enterprise or GitLab Self-Managed server")
+
 	cmd.AddCommand(list, add,
 		byID("stop", "Stop an agent until you start it again", func(ctx context.Context, m *remote.Manager, id string) error {
 			return said(id, "stopped", m.Stop(ctx, id))
@@ -276,6 +289,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			return runMethod(ctx, am, err)
 		}),
 		login,
+		logout,
 		byID("update", "Update Claude, then restart this agent if it ran an older one", func(ctx context.Context, m *remote.Manager, id string) error {
 			am, err := m.Update(id)
 			if err := runMethod(ctx, am, err); err != nil {
@@ -292,7 +306,8 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			return runMethod(ctx, am, err)
 		}),
 		newServeCmd(f),
-		newLoginInsideCmd(f),
+		newInsideCmd(f, "login-inside", "Sign in to a CLI (used inside containers)", (*remote.Manager).ServeLogin),
+		newInsideCmd(f, "logout-inside", "Sign out of a CLI (used inside containers)", (*remote.Manager).ServeLogout),
 		newQuietlyCmd(),
 		newSetAuthorsCmd(manager),
 		newFencedCmd(manager),
@@ -494,11 +509,11 @@ func newAskCmd() *cobra.Command {
 	}
 }
 
-func newLoginInsideCmd(f *rootFlags) *cobra.Command {
+func newInsideCmd(f *rootFlags, use, short string, run func(*remote.Manager, context.Context, remote.SignIn, func(string, ...any)) error) *cobra.Command {
 	var to remote.SignIn
 	cmd := &cobra.Command{
-		Use:    "login-inside <cli>",
-		Short:  "Sign in to a CLI (used inside containers)",
+		Use:    use + " <cli>",
+		Short:  short,
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -511,7 +526,7 @@ func newLoginInsideCmd(f *rootFlags) *cobra.Command {
 				return err
 			}
 			to.CLI = args[0]
-			return m.ServeLogin(cmd.Context(), to, func(format string, args ...any) {
+			return run(m, cmd.Context(), to, func(format string, args ...any) {
 				fmt.Fprintf(cmd.OutOrStdout(), format+"\n", args...)
 			})
 		},

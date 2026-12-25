@@ -54,6 +54,9 @@ type Controller interface {
 	// AllowRemote answers yes to Claude's one-time question about Remote
 	// Control. It is there for when the answer hauth gives by itself failed.
 	AllowRemote(ctx context.Context, id string) error
+	// LogoutRemote signs the containers out of the remote's CLI, or of a site.
+	// Those that share the login of this one lose it too.
+	LogoutRemote(ctx context.Context, id string, to remote.SignIn) error
 	// RemoteSession opens a session for a remote: "connect" is the
 	// vendor's pairing or first-run confirmation, "login" the sign-in of its
 	// CLI in a container, "site" the one to a GitHub or a GitLab, "shell" a
