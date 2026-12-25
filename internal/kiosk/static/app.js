@@ -1253,8 +1253,22 @@ function checkStream() {
   dial(t);
   dead.close();
 }
-setInterval(() => { checkStream(); makeWay(); }, 5000);
-document.addEventListener("visibilitychange", checkStream);
+
+// A browser keeps six connections for a site, and each page holds one. A page
+// out of sight where nothing runs gives its own back, or a seventh would not load.
+let turned = Date.now(); // to the page, or away from it
+
+function rest() {
+  if (!stream || !document.hidden || Date.now() - turned < 10000 || Object.values(state.sessions).some((s) => s.state === "running")) return;
+  stream.close();
+  stream = null;
+}
+
+setInterval(() => { checkStream(); makeWay(); rest(); }, 5000);
+document.addEventListener("visibilitychange", () => {
+  turned = Date.now();
+  if (!document.hidden && !stream) connect(); else checkStream();
+});
 
 // An updated hauth serves another page. This one makes way for it once a reload
 // loses nothing: no form or session open, no error on it, no failed setup to
