@@ -105,6 +105,10 @@ func (c *stubController) AllowRemote(_ context.Context, id string) error {
 	c.remoteCalls = append(c.remoteCalls, "allow "+id)
 	return nil
 }
+func (c *stubController) LogoutRemote(_ context.Context, id string, to remote.SignIn) error {
+	c.remoteCalls = append(c.remoteCalls, strings.TrimSpace("logout "+id+" "+to.Host))
+	return nil
+}
 func (c *stubController) RemoveRemote(_ context.Context, id string, force bool) error {
 	if id == "claude-stuck" && !force {
 		return &remote.LeftError{Err: errors.New("podman is gone")}

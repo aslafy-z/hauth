@@ -223,6 +223,7 @@ func TestFenceCommands(t *testing.T) {
 	registerCLIs(home)
 	for what, get := range map[string]func() ([]string, error){
 		"login":  func() ([]string, error) { am, err := m.Login(id, SignIn{}); return am.Argv, err },
+		"logout": func() ([]string, error) { am, err := m.Logout(id, SignIn{}); return am.Argv, err },
 		"shell":  func() ([]string, error) { am, err := m.Shell(context.Background(), id); return am.Argv, err },
 		"pair":   func() ([]string, error) { am, err := m.Connect(id); return am.Argv, err },
 		"update": func() ([]string, error) { am, err := m.Update(id); return am.Argv, err },

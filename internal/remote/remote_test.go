@@ -1477,3 +1477,33 @@ func TestFind(t *testing.T) {
 		}
 	}
 }
+
+func TestLogout(t *testing.T) {
+	m, _, home := newTest(t)
+	mkdir(t, home, "projects/shop")
+	mkdir(t, home, "projects/blog")
+	shop := record(t, m, Spec{Harness: "claude", Dir: "~/projects/shop", Place: PlaceContainer})
+	blog := record(t, m, Spec{Harness: "claude", Dir: "~/projects/blog"})
+	registerCLIs(home)
+	for want, to := range map[string]SignIn{
+		"hauth remote logout-inside claude":                      {},
+		"hauth remote logout-inside gh --host github.com":        {CLI: "gh"},
+		"hauth remote logout-inside glab --host git.example.com": {CLI: "glab", Host: "https://git.example.com/me"},
+	} {
+		am, err := m.Logout(shop, to)
+		if err != nil || am.Argv[0] != "podman" || !strings.HasSuffix(strings.Join(am.Argv, " "), " "+want) {
+			t.Errorf("%+v runs %q, %v", to, am.Argv, err)
+		}
+	}
+	for what, err := range map[string]error{
+		"the login of the server": second(m.Logout(blog, SignIn{})),
+		"a CLI without a site":    second(m.Logout(shop, SignIn{CLI: "codex"})),
+		"no agent":                second(m.Logout("claude-x", SignIn{})),
+	} {
+		if err == nil {
+			t.Errorf("signed out through %s", what)
+		}
+	}
+}
+
+func second[T any](_ T, err error) error { return err }

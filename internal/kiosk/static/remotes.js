@@ -310,28 +310,28 @@ function renderRemotes() {
   sharedEl.hidden = false;
   sharedListEl.textContent = "";
   const shared = state.remotes.shared || {};
-  const account = (name, about, on, soon, start, off = "Not signed in") => {
+  // to is the site of the account, nothing for Claude.
+  const account = (name, about, on, soon, to, off = "Not signed in") => {
+    const start = async () => {
+      openRemote(first.id, row);
+      try { await (to ? signInToSite(first, to) : remoteSession(first, "login")); } catch (err) { toastError(err); }
+    };
     const row = el("button", "row");
     row.type = "button";
     const label = el("span", "name", name);
     label.append(el("span", "account", about));
     row.append(label, el("span", `status ${soon ? "wait" : on ? "ok" : "off"}`, soon || (on ? "Signed in" : off)), icon("chevron"));
-    row.addEventListener("click", async () => {
-      if (on && !soon && !confirm(`Sign in to ${name} again, or with another account? All your agents that see only their project use it. Those at work move to it once you restart them.`)) return;
-      openRemote(first.id, row);
-      try { await start(); } catch (err) { toastError(err); }
-    });
+    row.addEventListener("click", () => (on ? openAccount(first, name, to, start, row) : start()));
     sharedListEl.append(row);
   };
-  account("Claude", "One sign-in for all of them", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "", () => remoteSession(first, "login"));
+  account("Claude", "One sign-in for all of them", shared.claude, endsSoon({ login_ends_at: shared.claude_ends_at }) && shared.claude ? `Before ${shortDate(shared.claude_ends_at)}` : "");
   const sites = shared.sites || [];
-  const signIn = (cli, host) => () => signInToSite(first, { cli, host });
   for (const [cli, host] of Object.entries(SITES)) {
     const on = sites.find((s) => s.host === host);
-    account(NAMES[cli], on ? on.account || "Signed in" : "Optional, so that they can push", !!on, "", signIn(cli, host), "Off");
+    account(NAMES[cli], on ? on.account || "Signed in" : "Optional, so that they can push", !!on, "", { cli, host }, "Off");
   }
   for (const s of sites) {
-    if (!Object.values(SITES).includes(s.host)) account(s.host, s.account || NAMES[s.cli], true, "", signIn(s.cli, s.host));
+    if (!Object.values(SITES).includes(s.host)) account(s.host, s.account || NAMES[s.cli], true, "", { cli: s.cli, host: s.host });
   }
   const more = el("button", "row more");
   more.type = "button";
@@ -340,6 +340,29 @@ function renderRemotes() {
   more.append(site, el("span"), icon("chevron"));
   more.addEventListener("click", () => ownSite(first, more));
   sharedListEl.append(more);
+}
+
+// openAccount is the sheet of an account that agents share, reached through r.
+function openAccount(r, name, to, signIn, focusOrigin) {
+  showSheet("new", focusOrigin); // not redrawn: it has no news to show
+  sheetName.textContent = name;
+  sheetBody.textContent = "";
+  const { shared } = state.remotes;
+  const ends = to ? "" : shared.claude_ends_at;
+  const head = el("div", "state-head");
+  head.append(el("span", `status ${ends && endsSoon({ login_ends_at: ends }) ? "wait" : "ok"}`, "Signed in"));
+  const users = state.remotes.remotes.filter(sharesLogin).map(nameOfAgent).join(", ");
+  const menu = el("div", "menu");
+  menu.append(menuItem("Sign in again", "Or with another account. Agents at work use it once restarted.", signIn),
+    menuItem("Sign out", to ? "Your agents can no longer push there" : "Your agents stop", async () => {
+      if (!confirm(`Sign out of ${name}?\n\n${to ? "These agents can no longer push there" : "These agents stop working"}: ${users}.`)) return;
+      await api(`/api/remotes/${r.id}/logout`, to || {});
+      closeSheet();
+      await refreshRemotes();
+    }, "danger"));
+  sheetBody.append(head, el("p", "hint", "For your agents that see only their project."),
+    facts([["Account", to && shared.sites.find((s) => s.host === to.host)?.account],
+      ["Valid until", ends && new Date(ends).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })]]), menu);
 }
 
 const ADD_SITE = "Add a site";
@@ -552,9 +575,13 @@ function renderRemoteSheet() {
   }
   if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => interrupt(r, "stop")));
   menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : "Your project stays", async () => {
+    const { claude, sites = [] } = state.remotes.shared || {};
+    const kept = sharesLogin(r) && state.remotes.remotes.filter(sharesLogin).length === 1
+      ? [...(claude ? ["Claude"] : []), ...sites.map((x) => siteName(x.host))] : [];
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
       : isolated(r) && r.place !== "fence" ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
-    if (!confirm(`Remove ${name}?\n\n${lost}`)) return;
+    const accounts = kept.length ? `\n\nStill signed in, for your next agent: ${kept.join(", ")}. To sign out, do it first.` : "";
+    if (!confirm(`Remove ${name}?\n\n${lost}${accounts}`)) return;
     try {
       await api(`/api/remotes/${r.id}/remove`, {});
     } catch (err) {

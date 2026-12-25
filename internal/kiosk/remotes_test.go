@@ -183,13 +183,15 @@ func TestRemoteRoutes(t *testing.T) {
 		{"/api/remotes/claude-x/start", ""},
 		{"/api/remotes/claude-x/session/connect", ""},
 		{"/api/remotes/claude-x/allow", ""},
+		{"/api/remotes/claude-x/logout", ""},
+		{"/api/remotes/claude-x/logout", `{"cli":"gh","host":"github.com"}`},
 		{"/api/remotes/claude-x/remove", ""},
 	} {
 		if c := post(r[0], r[1]); c != http.StatusOK {
 			t.Errorf("POST %s: %d", r[0], c)
 		}
 	}
-	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,stop claude-x,alerts https://ntfy.example.com/x,start claude-x,connect claude-x,allow claude-x,remove claude-x" {
+	if got := strings.Join(ctrl.remoteCalls, ","); got != "add claude web,restart claude-x,stop claude-x,alerts https://ntfy.example.com/x,start claude-x,connect claude-x,allow claude-x,logout claude-x,logout claude-x github.com,remove claude-x" {
 		t.Errorf("calls = %q", got)
 	}
 }
