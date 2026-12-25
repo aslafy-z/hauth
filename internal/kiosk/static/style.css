@@ -331,7 +331,7 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
 }
 
 .state-head .status { font-size: 17px; font-weight: 600; color: var(--text); }
-.state-head + * { margin-top: 10px; }
+.sheet-body > .state-head + * { margin-top: 10px; }
 .sheet-body h3 { margin: 18px 0 6px; font-size: 15px; font-weight: 600; }
 
 .facts {
@@ -714,8 +714,10 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
 #unkept code { display: inline-block; overflow-wrap: anywhere; }
 .hint { margin: 0 0 16px; color: var(--muted); font-size: 15px; }
 
+.why { margin: 0 0 14px; overflow-wrap: anywhere; }
+
 .log {
-  margin: 10px 0 16px;
+  margin: 4px 0 16px;
   padding: 10px 12px;
   max-height: 180px;
   overflow: auto;
@@ -822,7 +824,7 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
 
 /* A phone keeps what was under the last tap hovered, on the next screen too. */
 @media (hover: hover) {
-  .row:hover { background: var(--surface-2); }
+  .row:not([aria-current]):hover { background: var(--surface-2); }
   .menu-item:not(.danger):hover .title { color: var(--brass); }
   .btn:hover { filter: brightness(1.15); }
   .copy:hover { border-color: color-mix(in srgb, var(--brass) 40%, var(--line)); }

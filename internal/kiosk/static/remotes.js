@@ -313,8 +313,14 @@ function renderRemotes() {
   // to is the site of the account, nothing for Claude.
   const account = (name, about, on, soon, to, off = "Not signed in") => {
     const start = async () => {
+      if (to && !mayPush(first, to)) return;
+      // Nobody asked for the sheet of that agent: back to the list at the end.
       openRemote(first.id, row);
-      try { await (to ? signInToSite(first, to) : remoteSession(first, "login")); } catch (err) { toastError(err); }
+      state.goBack = closeSheet;
+      try { await remoteSession(first, to ? "site" : "login", to); } catch (err) {
+        if (state.remote === first.id && !state.sessions[first.id]) closeSheet();
+        toastError(err);
+      }
     };
     const row = el("button", "row");
     row.type = "button";
@@ -368,18 +374,21 @@ function openAccount(r, name, to, signIn, focusOrigin) {
 const ADD_SITE = "Add a site";
 const OWN_SITES = "GitLab Self-Managed or GitHub Enterprise";
 
-// signInToSite lets the agents that share r's login push to a site.
-async function signInToSite(r, to) {
+// mayPush asks before the agents that share r's login get one more account.
+function mayPush(r, to) {
   const host = siteHost(to.cli, to.host);
   const known = (state.remotes.shared?.sites || []).some((s) => s.host === host);
-  if (!(known && sharesLogin(r)) && !confirm(`Your agents will be able to do anything you can on ${siteName(host)}.\n\nTo limit them, sign in with an access token that has fewer rights.`)) return;
-  await remoteSession(r, "site", to);
+  return known && sharesLogin(r) || confirm(`Your agents will be able to do anything you can on ${siteName(host)}.\n\nTo limit them, sign in with an access token that has fewer rights.`);
+}
+
+async function signInToSite(r, to) {
+  if (mayPush(r, to)) await remoteSession(r, "site", to);
 }
 
 function ownSite(r, focusOrigin) {
   openRemote(r.id, focusOrigin);
   state.remote = "new"; // keeps background refreshes from redrawing the form
-  addressForm(["glab", "gh"], (to) => signInToSite(r, to));
+  addressForm(["glab", "gh"], (to) => { state.goBack = closeSheet; return signInToSite(r, to); });
 }
 
 // topicOf reads the address of an ntfy topic, null for anything else.
@@ -521,9 +530,9 @@ function renderRemoteSheet() {
     sheetBody.append(el("p", "hint", `${noCLI(r)} on this server.`),
       actionBtn(`Install ${NAMES[r.harness]} again`, "primary wide", () => remoteSession(r, "update")));
   } else {
-    if (r.log && r.log.length) sheetBody.append(el("pre", "log", folded(r.log).join("\n")));
-    sheetBody.append(el("p", "hint", "It starts again by itself."),
-      actionBtn("Try now", "primary wide", async () => {
+    const log = folded(r.log || []).join("\n");
+    if (r.why) sheetBody.append(el("p", "why", capital(r.why)));
+    sheetBody.append(actionBtn("Try now", "primary wide", async () => {
         // One that fails at once would seem to have done nothing.
         state.trying[r.id] = true;
         const shown = setTimeout(() => { delete state.trying[r.id]; refreshRemotes(); }, 1500);
@@ -533,7 +542,21 @@ function renderRemoteSheet() {
           renderOpen();
           throw err;
         }
-      }));
+      }), el("p", "help", "It also starts again by itself."));
+    if (log) {
+      const shown = state.logOf === r.id;
+      const toggle = el("button", "linkish", shown ? "Hide details" : "Show details");
+      toggle.type = "button";
+      toggle.dataset.key = "log";
+      toggle.ariaExpanded = String(shown);
+      toggle.addEventListener("click", () => { state.logOf = shown ? "" : r.id; renderOpen(); });
+      sheetBody.append(toggle);
+      if (shown) {
+        const said = el("pre", "log", log);
+        sheetBody.append(said);
+        said.scrollTop = said.scrollHeight;
+      }
+    }
   }
 
   if (r.harness === "claude") {
