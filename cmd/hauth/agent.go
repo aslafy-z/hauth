@@ -42,6 +42,12 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				return remote.RunAsInit(os.Args)
 			}
 			logf := log.New(os.Stderr, "", log.LstdFlags).Printf
+			// Without a name, setup says what to do.
+			if home, err := nameUser("/etc/passwd", os.Getuid(), os.Getgid()); err == nil && home != "" {
+				if err := os.Setenv("HOME", home); err != nil {
+					return err
+				}
+			}
 			e, err := setup(f, logf)
 			if err != nil {
 				return err
@@ -158,11 +164,28 @@ func writable(home string) error {
 	}
 	switch {
 	case errors.Is(err, fs.ErrPermission):
-		return fmt.Errorf("hauth cannot save anything: %w. %s has to belong to the user %d: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", err, home, os.Getuid(), os.Getuid(), os.Getgid())
+		return fmt.Errorf("hauth cannot save anything: %w. %s", err, whoseHome(home, dir))
 	case errors.Is(err, syscall.EROFS):
 		return fmt.Errorf("hauth cannot save anything: %w. In a container, mount a volume on %s", err, home)
 	}
 	return nil
+}
+
+// whoseHome says how to make a home directory writable, where hauth cannot
+// save in dir.
+func whoseHome(home, dir string) string {
+	var st syscall.Stat_t
+	for syscall.Stat(dir, &st) != nil && dir != home {
+		dir = filepath.Dir(dir)
+	}
+	uid, gid := os.Getuid(), os.Getgid()
+	switch {
+	case int(st.Uid) == uid, st.Uid == 0:
+		return fmt.Sprintf("%s has to belong to the user %d: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", home, uid, uid, gid)
+	case dir != home:
+		return fmt.Sprintf("%s belongs to the user %d, and hauth runs as %d: as root, chown -R %d:%d %s", dir, st.Uid, uid, uid, gid, home)
+	}
+	return fmt.Sprintf("%s belongs to the user %d, and hauth runs as %d. In a container, run it as its owner: --user %d:%d", home, st.Uid, uid, st.Uid, st.Gid)
 }
 
 // installHarnesses resolves the --install flag value and installs the

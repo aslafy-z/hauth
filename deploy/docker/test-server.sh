@@ -7,8 +7,8 @@ cd "$(dirname "$0")/../.."
 name="hauth-server-test-$$"
 work="$(mktemp -d)"
 cleanup() {
-  docker rm -f "$name" "$name-bare" >/dev/null 2>&1 || true
-  docker volume rm "$name" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-bare" "$name-nas" >/dev/null 2>&1 || true
+  docker volume rm "$name" "$name-nas" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -83,6 +83,7 @@ if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$nam
     if inside "${try/ / /home/agent/}" >/dev/null 2>&1; then fail "allowed in a fence: $try"; fi
     docker exec "$name" sh -c "$try" >/dev/null || fail "nothing to refuse in a fence: $try"
   done
+  if inside ': >>/etc/passwd' >/dev/null 2>&1; then fail "an agent in a fence can name users"; fi
   hidden >/dev/null || fail "the agent has started nothing"
   docker exec "$name" hauth remote remove "$id" >/dev/null || fail "an agent in a fence stays"
   if hidden; then fail "what an agent in a fence started stays"; fi
@@ -96,6 +97,25 @@ if loses "$name"; then fail "doctor does not see the volume"; fi
 docker run -d --name "$name-bare" -e HAUTH_INSTALL= hauth-server:test >/dev/null
 until_ok loses "$name-bare" || fail "doctor says nothing of a missing volume"
 docker rm -f "$name-bare" >/dev/null
+
+# A NAS: the folder belongs to a user that the image does not know.
+docker run --rm --user root -v "$name-nas:/home/agent" hauth-server:test sh -c 'chown -R 1026:100 /home/agent && chmod 755 /home/agent'
+nas() { docker exec -i "$name-nas" "$@"; }
+start_nas() {
+  docker rm -f "$name-nas" >/dev/null 2>&1 || true
+  docker run -d --name "$name-nas" -e HAUTH_INSTALL= -v "$name-nas:/home/agent" "$@" hauth-server:test >/dev/null
+}
+start_nas
+told() { grep -q -- '--user 1026:100' <<<"$(docker logs "$name-nas" 2>&1)"; }
+until_ok told || fail "hauth does not say how to use the folder of another user"
+start_nas --user 1026:100 --cap-drop ALL --security-opt no-new-privileges
+until_ok nas hauth link || fail "hauth does not start as another user"
+nas sh -c 'mkdir -p ~/.local/bin ~/projects/shop && cat >~/.local/bin/claude && chmod +x ~/.local/bin/claude' <"$work/claude"
+nas hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts as another user"
+nas_runs() { nas hauth remote list | grep -q ' running '; }
+until_ok nas_runs || fail "the agent of another user does not run"
+[ "$(nas sh -c 'id -un; stat -c %u:%g ~/.local/share/hauth' | tr '\n' ' ')" = "agent 1026:100 " ] || fail "another user has no name, or not its own files"
+docker rm -f "$name-nas" >/dev/null
 
 docker restart "$name" >/dev/null
 until_ok running || fail "the agent does not come back after a restart"
