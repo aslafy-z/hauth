@@ -221,6 +221,24 @@ At the bottom, the page says when a newer hauth is out, with a link to what it b
 
 To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. To turn it off: `sudo -iu agent hauth setup --check-updates=false` on a server (on a Mac, without `sudo -iu agent`), which later updates keep, or `HAUTH_CHECK_UPDATES=false` in the environment of the container or of `hauth agent`. Claude has its own updates, [per agent](#day-to-day).
 
+## Back up
+
+[In one container](#in-one-container), the volume has everything, your logins included. To copy it to a file:
+
+```sh
+docker stop hauth
+docker run --rm --user root -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server tar -C /home/agent -czf - . > hauth.tgz
+docker start hauth
+```
+
+To restore it, on another machine too, fill a new volume, then start hauth with the usual `docker run`:
+
+```sh
+docker run --rm -i --user root -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server tar -C /home/agent -xzf - < hauth.tgz
+```
+
+Do not run hauth on both copies: a login renewed by one ends for the other.
+
 ## Uninstall
 
 Remove the agents with `hauth remote remove <id>`, then as the same user:
