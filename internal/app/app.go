@@ -54,6 +54,7 @@ type App struct {
 	mu        sync.Mutex
 	sessions  map[string]*session.Session // by session id
 	byHarness map[string]string           // harness -> active session id
+	given     map[string]bool             // what pages got of the agents since the last check
 	artifacts map[string]*sessionArtifacts
 	status    map[string]cachedStatus
 	answered  map[string]time.Time // remote -> when Claude's question was last answered
@@ -103,6 +104,7 @@ func New(cfg Config) *App {
 		cfg:       cfg,
 		sessions:  map[string]*session.Session{},
 		byHarness: map[string]string{},
+		given:     map[string]bool{},
 		artifacts: map[string]*sessionArtifacts{},
 		status:    map[string]cachedStatus{},
 		subs:      map[int]chan kiosk.Event{},
