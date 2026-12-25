@@ -131,13 +131,15 @@ function remoteStatus(r) {
 
 /* ---------- home ---------- */
 
+const loginOf = (r) => (sharesLogin(r) ? "shared" : isolated(r) ? r.id : r.harness);
+
 // waitingGroups are the sign-ins agents wait for. Several agents often wait for
 // the same one.
 function waitingGroups() {
   const groups = new Map();
   for (const r of state.remotes.remotes) {
     if (!waitsForLogin(r)) continue;
-    const key = sharesLogin(r) ? "shared" : isolated(r) ? r.id : r.harness;
+    const key = loginOf(r);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   }
@@ -176,7 +178,9 @@ function renderNextStep() {
       el("p", null, forWhom(group)));
     if (twice) text.append(el("p", null, whichLogin(group)));
     const started = group.find((r) => state.sessions[r.id] && state.sessions[r.id].state === "running" && !state.sessions[r.id].tool);
-    box.append(text, actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl));
+    const go = actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl);
+    go.dataset.key = `sign-in ${loginOf(group[0])}`;
+    box.append(text, go);
     nextStepEl.append(box);
   }
   const asking = state.remotes.remotes.filter((r) => r.asks_consent && !waitsForLogin(r));
@@ -224,6 +228,7 @@ function parentName(r) {
 function agentRow(id, name, about, [word, tone]) {
   const row = el("button", "row");
   row.type = "button";
+  row.dataset.key = id;
   const label = el("span", "name", name);
   if (about) label.append(el("span", "account", about));
   row.append(label, el("span", `status ${tone}`, word), icon("chevron"));
@@ -481,6 +486,7 @@ function renderRemoteSheet() {
   if (r.harness === "claude") {
     sheetBody.append(facts([
       ["Project", r.dir, true],
+      ["Read-only", r.read_only && `To let it write: ${r.read_only}`],
       ...(onlyPlace(r) ? [] : [["Sees", capital(sees(r.place))]]),
       ["Runs in", r.cluster ? `Cluster ${r.cluster}` : r.place === "microvm" ? "Its own virtual machine" : ""],
       ["Asks you", r.access === "full" ? "Never" : "Before sensitive actions"],
@@ -625,7 +631,7 @@ function choice(label, options, value, onChange) {
   }
   g.addEventListener("keydown", (e) => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-    if (!step) return;
+    if (!step || e.altKey || e.ctrlKey || e.metaKey) return; // Alt+Left goes back
     e.preventDefault();
     const on = all.filter((b) => !b.disabled);
     const next = on[(on.indexOf(document.activeElement) + step + on.length) % on.length];

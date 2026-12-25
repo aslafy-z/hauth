@@ -3,6 +3,7 @@
 package host
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,7 +83,7 @@ func (h *Host) unitPath() string {
 
 // Setup installs and starts the kiosk service and returns what to tell the
 // user. It only opens the page to the network, with a key, when listen says so.
-func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error) {
+func (h *Host) Setup(ctx context.Context, owner, listen, checkUpdates string) ([]string, error) {
 	if h.cfg.UID == 0 {
 		return nil, errors.New("run this as the user the agents will run as, or let root prepare one: hauth setup --as agent")
 	}
@@ -117,6 +118,9 @@ func (h *Host) Setup(ctx context.Context, owner, listen string) ([]string, error
 		env = append(env, "HAUTH_OWNER="+owner)
 	default:
 		env = append(env, "HAUTH_LOCAL_ONLY=true")
+	}
+	if cmp.Or(checkUpdates, h.setting("HAUTH_CHECK_UPDATES")) == "false" {
+		env = append(env, "HAUTH_CHECK_UPDATES=false")
 	}
 	if err := os.MkdirAll(filepath.Dir(h.unitPath()), 0o755); err != nil {
 		return nil, err
@@ -433,8 +437,8 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		if !r.Sandboxed() {
 			used[r.Harness] = r.Harness != "opencode"
 		}
-		if fix := remote.ReadOnly(r.Dir); fix != "" && r.Place != remote.PlaceKubernetes {
-			add(Warn, "agent "+r.ID, "it can change nothing in "+r.Dir, fix)
+		if r.ReadOnly != "" {
+			add(Warn, "agent "+r.ID, "it can change nothing in "+r.Dir, r.ReadOnly)
 		}
 		if r.State == remote.StateRunning {
 			add(OK, "agent "+r.ID, "running", "")

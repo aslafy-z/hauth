@@ -37,15 +37,31 @@ type Project struct {
 // ReadOnly returns what to do about a folder that is there but not for this
 // user to write in, as when it is mounted in a container and belongs to
 // somebody else. It is empty for any other.
-func ReadOnly(dir string) (fix string) {
-	switch err := unix.Access(dir, unix.W_OK); {
-	case errors.Is(err, unix.EACCES):
-		// Quoted, or a space in the name would hand over another folder.
-		return fmt.Sprintf("sudo chown -R %d:%d '%s'", os.Getuid(), os.Getgid(), strings.ReplaceAll(dir, "'", `'\''`))
-	case errors.Is(err, unix.EROFS):
+func ReadOnly(dir string) (fix string) { return whyReadOnly(dir, "chown -R") }
+
+func whyReadOnly(dir, chown string) string {
+	err := unix.Access(dir, unix.W_OK)
+	if errors.Is(err, unix.EROFS) {
 		return "mount it for writing"
+	} else if !errors.Is(err, unix.EACCES) {
+		return ""
 	}
-	return ""
+	// Quoted, or a space in the name would hand over another folder.
+	quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
+	var st unix.Stat_t
+	if unix.Stat(dir, &st) == nil && int(st.Uid) == os.Getuid() {
+		return "chmod u+w " + quoted
+	}
+	return fmt.Sprintf("sudo %s %d:%d %s", chown, os.Getuid(), os.Getgid(), quoted)
+}
+
+// creating explains why nothing can be created in a folder. What is in it
+// already can belong to others, so only the folder itself is to change hands.
+func creating(dir string, err error) error {
+	if fix := whyReadOnly(dir, "chown"); fix != "" {
+		return fmt.Errorf("nothing can be created in %s. To allow it: %s", dir, fix)
+	}
+	return err
 }
 
 // How far and how many repositories Folders looks for.
@@ -335,7 +351,7 @@ func (m *Manager) clone(ctx context.Context, s Spec, out io.Writer) (string, err
 	}
 	staging, err := os.MkdirTemp(parent, stagingPrefix)
 	if err != nil {
-		return "", err
+		return "", creating(parent, err)
 	}
 	if err := os.Chmod(staging, 0o755); err != nil {
 		return "", err

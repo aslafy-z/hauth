@@ -93,7 +93,7 @@ finish() {
   if [ $# -gt 0 ]; then
     "$bin_dir/hauth" setup "$@"
   elif [ "$os" = darwin ]; then
-    echo "next: $bin_dir/hauth agent"
+    echo "next: HAUTH_STORE=none $bin_dir/hauth agent"
   else
     echo "next: $bin_dir/hauth setup"
   fi

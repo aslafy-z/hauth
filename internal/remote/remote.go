@@ -81,6 +81,8 @@ type Remote struct {
 	// NeedsCLI is set when it cannot run because the CLI of the server is
 	// missing or damaged. In a sandbox, hauth installs it again by itself.
 	NeedsCLI bool `json:"needs_cli,omitempty"`
+	// ReadOnly is what to do about a project that it cannot change.
+	ReadOnly string `json:"read_only,omitempty"`
 	// Version is the installed Claude, where its own installer keeps it, and
 	// Behind is set while the agent still runs an older one.
 	Version string `json:"version,omitempty"`
@@ -216,6 +218,9 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		}
 		if info, err := os.Stat(filepath.Join(m.unitDir(), unitName(id))); err == nil {
 			r.ChangedAt = info.ModTime()
+		}
+		if s.Place != PlaceKubernetes {
+			r.ReadOnly = ReadOnly(s.Dir)
 		}
 		// The unit of a cluster remote is only active once the agent serves.
 		if s.Place == PlaceKubernetes {
@@ -489,10 +494,7 @@ func makeDir(dir string) error {
 		for _, err := os.Stat(up); err != nil && up != "/"; _, err = os.Stat(up) {
 			up = filepath.Dir(up)
 		}
-		if fix := ReadOnly(up); fix != "" {
-			return fmt.Errorf("nothing can be created in %s. To allow it: %s", up, fix)
-		}
-		return err
+		return creating(up, err)
 	}
 	if real, err := filepath.EvalSymlinks(dir); err != nil || real != dir {
 		return fmt.Errorf("%s changed while it was being prepared", dir)
