@@ -471,10 +471,22 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		add(Warn, "volume", "sign-ins, agents and projects are lost with this container", "run it with a volume: -v hauth:"+h.cfg.Home)
 	}
 
-	if author := h.cfg.Remotes.Author(ctx, ""); author != "" {
+	author := h.cfg.Remotes.Author(ctx, "")
+	sites := h.cfg.Remotes.Sites()
+	switch {
+	case author != "":
 		add(OK, "git", "commits as "+author, "")
-	} else {
+	case len(sites) == 0:
 		add(Warn, "git", "agents cannot commit: git does not know who you are", "sign in to GitHub or GitLab from the page, or: git config --global user.email <yours>, and user.name")
+	}
+	for _, s := range sites {
+		switch there := h.cfg.Remotes.Author(ctx, s.Host); there {
+		case "":
+			add(Warn, "git", "agents cannot commit in repositories of "+s.Host+": it did not say who you are", "hauth asks again by itself; or: git config --global user.email <yours>, and user.name")
+		case author:
+		default:
+			add(OK, "git", "on "+s.Host+", commits as "+there, "")
+		}
 	}
 
 	remotes, err := h.cfg.Remotes.List(ctx)

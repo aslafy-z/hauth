@@ -88,6 +88,7 @@ func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 	old := systemdDir
 	systemdDir = home
 	t.Cleanup(func() { systemdDir = old })
+	t.Setenv(gitSystem, "") // set by what serves an agent
 	stubs := t.TempDir()
 	if err := os.WriteFile(filepath.Join(stubs, "podman"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -626,7 +627,7 @@ func TestSites(t *testing.T) {
 	}
 	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
 	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
-	want := []Site{{"gh", "github.com", "me"}, {"gh", "ghe.example.com", "jo"}, {"glab", "gitlab.example.com:8443", "jo"}}
+	want := []Site{{CLI: "gh", Host: "github.com", Account: "me"}, {CLI: "gh", Host: "ghe.example.com", Account: "jo"}, {CLI: "glab", Host: "gitlab.example.com:8443", Account: "jo"}}
 	if got := m.Sites(); !slices.Equal(got, want) {
 		t.Errorf("Sites = %+v", got)
 	}

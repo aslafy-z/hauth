@@ -7,158 +7,306 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-// authorIn is who git makes commits as in a new repository with this remote.
-func authorIn(t *testing.T, home, remote string) string {
+const refused = "refused"
+
+// commitIn is who git makes a commit as in a new repository with these remotes,
+// started by hauth for this home.
+func commitIn(t *testing.T, home string, remotes ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	git := func(args ...string) string {
+	git := func(args ...string) (string, error) {
 		cmd := exec.Command("git", args...)
-		cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+home)
-		out, _ := cmd.CombinedOutput()
-		return strings.TrimSpace(string(out))
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+home, gitSystem+"="+authorConfig(home))
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
 	}
-	git("init", "-q")
-	if remote != "" {
-		git("remote", "add", "origin", remote)
+	if out, err := git("init", "-q"); err != nil {
+		t.Fatalf("git init: %s", out)
 	}
-	return git("config", "user.name") + " <" + git("config", "user.email") + ">"
+	for i, url := range remotes {
+		if out, err := git("remote", "add", string(rune('a'+i)), url); err != nil {
+			t.Fatalf("git remote add: %s", out)
+		}
+	}
+	if out, err := git("commit", "-q", "--allow-empty", "-m", "x"); err != nil {
+		if !strings.Contains(out, "tell me who you are") {
+			t.Errorf("git commit: %s", out)
+		}
+		return refused
+	}
+	out, _ := git("log", "-1", "--format=%an <%ae>")
+	return out
 }
 
-func TestSetAuthors(t *testing.T) {
+// authorTest is a home directory with git, and sites that answer from a map.
+type authorTest struct {
+	*testing.T
+	m       *Manager
+	home    string
+	answers map[string]string
+	asked   int
+}
+
+const (
+	asMe   = `Jo "J" Do\e <7+me@users.noreply.github.com>`
+	asCorp = "jo <jo@corp.example>"
+	asWork = "Jo at work <8-jo@users.noreply.gitlab.example.com>"
+)
+
+func newAuthorTest(t *testing.T) *authorTest {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git here")
 	}
 	noSiteEnv(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	m, _, home := newTest(t)
 	for _, cli := range []string{"gh", "glab"} {
 		writeUnder(t, "#!/bin/sh\n", home, ".local", "bin", cli) // found, never run
 	}
-	answers := map[string]string{
+	a := &authorTest{T: t, m: m, home: home, answers: map[string]string{
 		"github.com":              `{"id":7,"login":"me","name":"Jo \"J\" Do\\e\n","email":null}`,
 		"ghe.example.com":         `{"id":8,"login":"jo","name":"","email":"jo@corp.example"}`,
 		"gitlab.example.com:8443": `{"username":"jo","name":"Jo at work","email":"private@corp.example","commit_email":"8-jo@users.noreply.gitlab.example.com"}`,
-	}
-	asked := 0
+	}}
 	m.cfg.Runner = func(_ context.Context, name string, args ...string) (string, string, int, error) {
-		asked++
+		a.asked++
 		host := args[2]
 		if name == "env" {
 			host = strings.TrimPrefix(args[0], "GITLAB_HOST=")
 		}
-		if out, ok := answers[host]; ok && args[len(args)-1] == "user" {
+		if out, ok := a.answers[host]; ok && args[len(args)-1] == "user" {
 			return out, "", 0, nil
 		}
 		return "", "HTTP 502", 1, nil
 	}
-	set := func() error { t.Helper(); return m.SetAuthors(t.Context()) }
-	expect := func(when string, want map[string]string) {
-		t.Helper()
-		for remote, who := range want {
-			if got := authorIn(t, home, remote); got != who {
-				t.Errorf("%s, %q: %s, want %s", when, remote, got, who)
-			}
+	return a
+}
+
+func (a *authorTest) signIn(gh, glab string) {
+	a.Helper()
+	for path, text := range map[string]string{".config/gh/hosts.yml": gh, ".config/glab-cli/config.yml": glab} {
+		if text == "" {
+			_ = os.Remove(filepath.Join(a.home, path))
+			continue
+		}
+		writeUnder(a.T, text, a.home, path)
+	}
+}
+
+func (a *authorTest) set() {
+	a.Helper()
+	if _, err := a.m.SetAuthors(a.Context()); err != nil {
+		a.Error(err)
+	}
+}
+
+func (a *authorTest) expect(when string, want map[string]string) {
+	a.Helper()
+	for remotes, who := range want {
+		if got := commitIn(a.T, a.home, strings.Fields(remotes)...); got != who {
+			a.Errorf("%s, %q: %s, want %s", when, remotes, got, who)
 		}
 	}
+}
 
-	if err := set(); err != nil {
-		t.Error(err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".gitconfig")); err == nil {
-		t.Error("signed out, and git has new settings")
-	}
-
-	writeUnder(t, "[alias]\n\tst = status\n", home, "dotfiles", "gitconfig")
-	if err := os.Symlink("dotfiles/gitconfig", filepath.Join(home, ".gitconfig")); err != nil {
-		t.Fatal(err)
-	}
-	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
-	writeUnder(t, glabFile, home, ".config", "glab-cli", "config.yml")
-	const (
-		me   = `Jo "J" Do\e <7+me@users.noreply.github.com>`
-		corp = "jo <jo@corp.example>"
-		work = "Jo at work <8-jo@users.noreply.gitlab.example.com>"
-	)
-	for range 2 {
-		if err := set(); err != nil {
-			t.Error(err)
+// later makes what hauth wrote older than it is.
+func (a *authorTest) later(by time.Duration) {
+	a.Helper()
+	paths, _ := filepath.Glob(filepath.Join(a.home, authorDir, "*"))
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			a.Fatal(err)
+		}
+		if err := os.Chtimes(path, time.Time{}, info.ModTime().Add(-by)); err != nil {
+			a.Fatal(err)
 		}
 	}
-	if asked != 3 {
-		t.Errorf("asked %d times about three accounts", asked)
+}
+
+func TestCommitsCarryTheAccountOfTheSite(t *testing.T) {
+	a := newAuthorTest(t)
+	a.set()
+	if got := a.m.Author(t.Context(), ""); got != "" {
+		t.Errorf("signed out, commits as %s", got)
 	}
-	expect("signed in", map[string]string{
-		"":                            me,
-		"https://github.com/a/b.git":  me,
-		"https://other.example/a/b":   me,
-		"https://ghe.example.com/a/b": corp,
-		"git@ghe.example.com:a/b.git": corp,
-		"https://gitlab.example.com:8443/a/sub/b.git":    work,
-		"https://x@gitlab.example.com:8443/a/b":          work,
-		"git@gitlab.example.com:a/sub/b.git":             work,
-		"ssh://git@gitlab.example.com:2222/a/sub/b.git":  work,
-		"https://gitlab.example.com.evil.example:8443/a": me,
+
+	a.signIn(ghFile, strings.Replace(glabFile, "gitlab.example.com:8443:\n", "gitlab.example.com:8443:\n        ssh_host: ssh.example.com\n", 1))
+	for range 3 {
+		a.set()
+	}
+	if a.asked != 3 {
+		t.Errorf("asked %d times about three accounts", a.asked)
+	}
+	a.expect("signed in", map[string]string{
+		"":                                     asMe,
+		"https://github.com/a/b.git":           asMe,
+		"git@github.com:a/b":                   asMe,
+		"github.com:a/b":                       asMe,
+		"https://ghe.example.com/a/b":          asCorp,
+		"git@ghe.example.com:a/b.git":          asCorp,
+		"ssh://git@ssh.github.com:443/a/b.git": asMe,
+		"https://gitlab.example.com:8443/a/sub/b.git":   asWork,
+		"https://x@gitlab.example.com:8443/a/b":         asWork,
+		"git@gitlab.example.com:a/sub/b.git":            asWork,
+		"git@ssh.example.com:a/sub/b.git":               asWork,
+		"ssh://git@gitlab.example.com:2222/a/sub/b.git": asWork,
+		"https://github.com/a/b git@github.com:me/b":    asMe,
+		// No name rather than that of another account.
+		"https://github.com/a/b https://ghe.example.com/a/b": refused,
+		"https://ghe.example.com/a/b https://github.com/a/b": refused,
+		"https://codeberg.org/a/b":                           refused,
+		"gh:a/b":                                             refused,
+		"/srv/git/b.git":                                     refused,
+		"https://gitlab.example.com.evil.example:8443/a":     refused,
 	})
-	for host, want := range map[string]string{"": me, "github.com": me, "ghe.example.com": corp, "gitlab.example.com:8443": work} {
-		if got := m.Author(t.Context(), host); got != want {
+	for host, want := range map[string]string{"": asMe, "github.com": asMe, "ghe.example.com": asCorp, "gitlab.example.com:8443": asWork, "codeberg.org": ""} {
+		if got := a.m.Author(t.Context(), host); got != want {
 			t.Errorf("Author(%q) = %s, want %s", host, got, want)
 		}
 	}
-	if to, err := os.Readlink(filepath.Join(home, ".gitconfig")); err != nil || to != "dotfiles/gitconfig" {
-		t.Errorf("the link to the user's settings is gone: %v", err)
-	}
-	if raw, _ := os.ReadFile(filepath.Join(home, ".gitconfig")); strings.Count(string(raw), "[include]") != 1 || !strings.Contains(string(raw), "st = status") {
-		t.Errorf("settings:\n%s", raw)
-	}
-
-	// Another account on one site, whose name cannot be read now: rather none
-	// than that of the one before, or of another site.
-	writeUnder(t, strings.Replace(ghFile, "user: jo", "user: ann", 1), home, ".config", "gh", "hosts.yml")
-	delete(answers, "ghe.example.com")
-	if err := set(); err == nil || !strings.Contains(err.Error(), "ghe.example.com: HTTP 502") {
-		t.Errorf("a site that does not answer: %v", err)
-	}
-	expect("another account", map[string]string{"": me, "https://ghe.example.com/a/b": " <>", "https://gitlab.example.com:8443/a/b": work})
-
-	if err := os.Remove(filepath.Join(home, ".config", "gh", "hosts.yml")); err != nil {
-		t.Fatal(err)
-	}
-	if err := set(); err != nil {
-		t.Error(err)
-	}
-	expect("signed out of GitHub", map[string]string{"": work, "https://github.com/a/b": work})
-	if err := os.Remove(filepath.Join(home, ".config", "glab-cli", "config.yml")); err != nil {
-		t.Fatal(err)
-	}
-	if err := set(); err != nil {
-		t.Error(err)
-	}
-	expect("signed out", map[string]string{"": " <>"})
-
-	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
-	if err := set(); err == nil {
-		t.Error("the second site still does not answer")
-	}
-	for k, v := range map[string]string{"user.name": "Mine", "user.email": "me@mine.example"} {
-		cmd := exec.Command("git", "config", "--file", filepath.Join(home, ".gitconfig"), k, v)
-		cmd.Dir = home
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %s", err, out)
+	for _, path := range ownSettings(a.home) {
+		if _, err := os.Lstat(path); err == nil {
+			t.Errorf("hauth wrote in the user's %s", path)
 		}
 	}
-	expect("with a name of their own", map[string]string{"": "Mine <me@mine.example>", "https://github.com/a/b": "Mine <me@mine.example>"})
-	asked = 0
-	if err := set(); err != nil || asked != 0 {
-		t.Errorf("asked %d times for somebody who has a name: %v", asked, err)
+
+	a.signIn("", glabFile)
+	a.set()
+	a.expect("signed out of GitHub", map[string]string{"": asWork, "https://github.com/a/b": refused, "https://gitlab.example.com:8443/a/b": asWork})
+	a.signIn("", "")
+	a.set()
+	if got := a.m.Author(t.Context(), "gitlab.example.com:8443"); got != "" {
+		t.Errorf("signed out again, commits as %s", got)
+	}
+	if left, _ := os.ReadDir(filepath.Join(a.home, authorDir)); len(left) != 1 {
+		t.Errorf("left once signed out: %v", left)
+	}
+}
+
+func TestSiteThatDoesNotAnswer(t *testing.T) {
+	a := newAuthorTest(t)
+	a.signIn(ghFile, "")
+	delete(a.answers, "ghe.example.com")
+	try := func(asked int) {
+		t.Helper()
+		a.asked = 0
+		_, err := a.m.SetAuthors(t.Context())
+		if a.asked != asked || asked > 0 != (err != nil) {
+			t.Errorf("asked %d times, want %d: %v", a.asked, asked, err)
+		}
+	}
+	a.asked = 0
+	if _, err := a.m.SetAuthors(t.Context()); err == nil || !strings.Contains(err.Error(), "ghe.example.com: HTTP 502") {
+		t.Errorf("a site that does not answer: %v", err)
+	}
+	a.expect("no answer", map[string]string{"": asMe, "https://ghe.example.com/a/b": refused})
+	try(0)
+	a.later(61 * time.Second)
+	try(1)
+	a.later(61 * time.Second)
+	try(0) // less and less often
+	a.later(61 * time.Second)
+	a.answers["ghe.example.com"] = `{"id":8,"login":"jo","name":"","email":"jo@corp.example"}`
+	a.set()
+	a.expect("it answers again", map[string]string{"https://ghe.example.com/a/b": asCorp})
+
+	// Its last answer about the same account stays good.
+	delete(a.answers, "ghe.example.com")
+	a.answers["github.com"] = `{"id":7,"login":"me","name":"Jo New","email":null}`
+	a.later(authorAge + time.Minute)
+	a.set()
+	a.expect("a day later", map[string]string{"": "Jo New <7+me@users.noreply.github.com>", "https://ghe.example.com/a/b": asCorp})
+
+	// It does not for another account.
+	a.signIn(strings.Replace(ghFile, "user: jo", "user: ann", 1), "")
+	if _, err := a.m.SetAuthors(t.Context()); err == nil {
+		t.Error("nobody told the name of the new account")
+	}
+	a.expect("another account", map[string]string{"https://ghe.example.com/a/b": refused})
+}
+
+// A token of the environment does not say whose it is.
+func TestAuthorOfAToken(t *testing.T) {
+	a := newAuthorTest(t)
+	t.Setenv("GH_TOKEN", "one")
+	a.set()
+	a.expect("a token", map[string]string{"https://github.com/a/b": asMe})
+	delete(a.answers, "github.com")
+	a.later(authorAge + time.Minute)
+	a.set()
+	a.expect("the same token, no answer", map[string]string{"https://github.com/a/b": asMe})
+	t.Setenv("GH_TOKEN", "two")
+	if _, err := a.m.SetAuthors(t.Context()); err == nil {
+		t.Error("nobody told whose the new token is")
+	}
+	a.expect("another token, no answer", map[string]string{"https://github.com/a/b": refused})
+}
+
+// Whatever the user tells git wins, wherever they do, before or after hauth.
+func TestOwnNameWins(t *testing.T) {
+	const mine, asMine = "[user]\n\tname = Mine\n\temail = me@mine.example\n", "Mine <me@mine.example>"
+	for name, test := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"usual file":          {map[string]string{".gitconfig": mine}, asMine},
+		"XDG file":            {map[string]string{".config/git/config": mine}, asMine},
+		"XDG beside usual":    {map[string]string{".config/git/config": mine, ".gitconfig": "[alias]\n\tst = status\n"}, asMine},
+		"byte order mark":     {map[string]string{".gitconfig": "\xef\xbb\xbf" + mine}, asMine},
+		"included":            {map[string]string{".gitconfig": "[include]\n\tpath = mine\n", "mine": mine}, asMine},
+		"no name on purpose":  {map[string]string{".gitconfig": "[user]\n\tuseConfigOnly = true\n"}, refused},
+		"name, no address":    {map[string]string{".gitconfig": "[user]\n\tname = Mine\n\tuseConfigOnly = true\n"}, refused},
+		"only other settings": {map[string]string{".gitconfig": "[alias]\n\tst = status\n"}, asMe},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAuthorTest(t)
+			a.signIn(ghFile, "")
+			a.set()
+			for path, text := range test.files {
+				writeUnder(t, text, a.home, path)
+			}
+			if test.want == asMine {
+				a.expect("at once", map[string]string{"": asMine, "https://github.com/a/b": asMine})
+			}
+			a.set()
+			a.expect("then", map[string]string{"": test.want, "https://github.com/a/b": test.want})
+			for path, text := range test.files {
+				if now, _ := os.ReadFile(filepath.Join(a.home, path)); string(now) != text {
+					t.Errorf("%s changed: %q", path, now)
+				}
+			}
+		})
+	}
+}
+
+func TestUseAuthors(t *testing.T) {
+	a := newAuthorTest(t)
+	if err := UseAuthors(a.home); err != nil || os.Getenv(gitSystem) != authorConfig(a.home) {
+		t.Errorf("git reads %q: %v", os.Getenv(gitSystem), err)
+	}
+	data, err := os.ReadFile(authorConfig(a.home))
+	if err != nil || !strings.Contains(string(data), includeSystem(systemSettings(t.Context()))) {
+		t.Errorf("the settings of the system are left out: %q, %v", data, err)
+	}
+	a.signIn(ghFile, "")
+	a.set()
+	if data, _ := os.ReadFile(authorConfig(a.home)); !strings.HasSuffix(string(data), includeSystem(systemSettings(t.Context()))) {
+		t.Errorf("they do not come last: %s", data)
+	}
+	t.Setenv(gitSystem, "/srv/gitconfig")
+	if err := UseAuthors(a.home); err != nil || os.Getenv(gitSystem) != "/srv/gitconfig" {
+		t.Errorf("a choice of the user became %q: %v", os.Getenv(gitSystem), err)
 	}
 }
 
 func TestChoosesBySite(t *testing.T) {
 	for version, want := range map[string]bool{
-		"git version 2.34.1": false, "git version 2.36.0": true, "git version 2.39.5 (Apple Git-154)": true, "git version 3.0": true, "git version 1.99.2": false, "": false,
+		"git version 2.34.1\n": false, "git version 2.36.0": true, "git version 2.39.5 (Apple Git-154)": true, "git version 3.0": true, "git version 1.99.2": false, "": false,
 	} {
 		if got := choosesBySite(version); got != want {
 			t.Errorf("%q: %v", version, got)

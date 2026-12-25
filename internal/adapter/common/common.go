@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aslafy-z/hauth/internal/bundle"
 	"github.com/aslafy-z/hauth/internal/source"
@@ -42,7 +43,11 @@ func ExecRunner(ctx context.Context, name string, args ...string) (string, strin
 	var out, errb cappedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
+	cmd.WaitDelay = 2 * time.Second // what it leaves running can hold its output open
 	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
 	code := 0
 	if err != nil {
 		var ee *exec.ExitError

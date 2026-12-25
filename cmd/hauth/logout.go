@@ -54,7 +54,6 @@ func newLogoutCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			setAuthors(cmd.Context(), e, harness, cmd.ErrOrStderr())
 			fmt.Fprintf(cmd.OutOrStdout(), "signed out of %s\n", from)
 			return nil
 		},

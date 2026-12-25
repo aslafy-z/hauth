@@ -6,6 +6,7 @@ FROM ${BASE}
 ENV HAUTH_STORE=none \
     HAUTH_LISTEN=0.0.0.0:43117 \
     HAUTH_INSTALL=claude \
+    GIT_CONFIG_SYSTEM=/home/agent/.config/git/hauth/config \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # `docker run --user 1026:100`: that user gets a name when hauth starts, and can

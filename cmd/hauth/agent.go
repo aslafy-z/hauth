@@ -55,6 +55,9 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			if err := writable(e.home); err != nil {
 				return err
 			}
+			if err := remote.UseAuthors(e.home); err != nil {
+				logf("who makes commits: %v", err)
+			}
 			remotes, err := newRemoteManager(e.home)
 			switch {
 			case noUI:

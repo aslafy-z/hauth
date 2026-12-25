@@ -218,6 +218,7 @@ func (m *Manager) containerArgs(s Spec) []string {
 		"--security-opt", "label=disable",
 		"--env", "HOME=" + home,
 		"--env", "PATH=" + servicePath(home),
+		"--env", gitSystem + "=" + authorConfig(home),
 		"--volume", m.sandboxHome() + ":" + home,
 		"--volume", s.Dir + ":" + s.Dir,
 		"--volume", m.cfg.Self + ":" + sandboxSelf + ":ro",
@@ -613,8 +614,13 @@ func (m *Manager) serve(ctx context.Context, s Spec, as ServeAs, out io.Writer, 
 	if err := m.noteLogin(ctx); err != nil {
 		logf("login end date: %v", err)
 	}
-	if err := m.SetAuthors(ctx); err != nil {
+	if err := UseAuthors(m.cfg.Home); err != nil {
 		logf("who makes commits: %v", err)
+	}
+	if !as.Beside {
+		following, stop := context.WithCancel(ctx)
+		defer stop()
+		go m.followAuthors(following)
 	}
 	if as.Pod {
 		if err := os.WriteFile(servingFile, nil, 0o600); err == nil {
@@ -668,7 +674,7 @@ func (m *Manager) ServeLogin(ctx context.Context, to SignIn, logf func(string, .
 		}
 	}
 	if isSiteCLI(name) {
-		if err := m.SetAuthors(ctx); err != nil {
+		if _, err := m.SetAuthors(ctx); err != nil {
 			logf("who makes commits: %v", err)
 		}
 	}
