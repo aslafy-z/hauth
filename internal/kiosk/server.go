@@ -70,6 +70,7 @@ type Server struct {
 	// frameAncestors is the policy that keeps other sites from framing the
 	// page and borrowing its owner's clicks.
 	frameAncestors string
+	build          string // of the page's files
 	localAddrs     func() ([]net.Addr, error)
 	agentSessions  sync.Map // ids of the sessions opened for agents
 	httpSrv        *http.Server
@@ -150,7 +151,9 @@ func (s *Server) routes() http.Handler {
 	if err != nil {
 		panic(err)
 	}
-	mux.Handle("GET /", assets(static))
+	page, build := assets(static)
+	s.build = build
+	mux.Handle("GET /", page)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

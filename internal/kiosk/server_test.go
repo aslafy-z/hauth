@@ -289,7 +289,7 @@ func TestSSESendsSnapshotFirst(t *testing.T) {
 	if err := json.Unmarshal([]byte(first), &snap); err != nil {
 		t.Fatalf("bad snapshot %q: %v", first, err)
 	}
-	if snap.Type != "snapshot" || len(snap.Statuses) != 1 {
+	if snap.Type != "snapshot" || len(snap.Statuses) != 1 || snap.Build != s.build {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
 	for scanner.Scan() {

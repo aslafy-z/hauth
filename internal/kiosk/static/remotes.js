@@ -1233,7 +1233,11 @@ if (location.hash) history.replaceState(null, "", location.pathname);
 addEventListener("hashchange", () => location.reload());
 loadCachedStatuses();
 refreshStatus();
-refreshRemotes();
+refreshRemotes().then(() => {
+  let id;
+  try { id = sessionStorage.getItem("hauth.agent"); sessionStorage.removeItem("hauth.agent"); } catch { /* blocked */ }
+  if (!document.body.classList.contains("sheet-open") && state.remotes.remotes.some((r) => r.id === id)) openRemote(id);
+});
 connect();
 // Coming back to the page (a phone unlocked) shows the current state at once.
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshRemotes(); });
