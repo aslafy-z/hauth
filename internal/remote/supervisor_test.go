@@ -412,3 +412,13 @@ func TestSocketComesLater(t *testing.T) {
 		t.Errorf("the next start wants to write a key: %q, then %q", key, again)
 	}
 }
+
+// One killed for lack of memory had no say, whatever it printed before.
+func TestSupervisorSaysWhatWasKilled(t *testing.T) {
+	m, _ := newContainer(t, "echo Ready\nkill -KILL $$\n")
+	supervise(t, m)
+	if _, err := m.Add(t.Context(), Spec{Harness: "claude", Dir: "shop"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the page says why", func() bool { return only(t, m).Why == "claude ended by killed" })
+}

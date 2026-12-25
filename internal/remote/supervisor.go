@@ -50,6 +50,7 @@ type supervisor struct {
 
 // job is what an agent's record asks to run.
 type job struct {
+	name  string // of the program, for its end
 	argv  []string
 	dir   string
 	env   []string
@@ -164,8 +165,11 @@ func (s *supervisor) keep(id string, r *run) {
 			retry = time.Hour // it takes another machine
 		}
 		s.logf("agent %s: %s, next try in %s", id, why, retry)
-		// The server's own last words say more, when it had any.
-		if last := r.out.since(time.Time{}, 1); last != why+"\n" && r.out.since(r.current().Since, 1) == "" {
+		if end, ok := errors.AsType[*exec.ExitError](err); ok && end.Sys().(syscall.WaitStatus).Signaled() {
+			// Short of memory, for example: it had no say.
+			_, _ = fmt.Fprintf(r.out, "error: %s ended by %s\n", j.name, end.Sys().(syscall.WaitStatus).Signal())
+		} else if last := r.out.since(time.Time{}, 1); last != why+"\n" && r.out.since(r.current().Since, 1) == "" {
+			// The server's own last words say more, when it had any.
 			_, _ = io.WriteString(r.out, why+"\n")
 		}
 		select {
@@ -438,7 +442,7 @@ func (m *Manager) job(id string) (job, error) {
 		if err := m.Fence(); err != nil {
 			return job{}, err
 		}
-		return job{argv: m.fenced(id, s.serveArgs()...), dir: s.Dir, env: os.Environ(), retry: claudeRetry}, nil
+		return job{name: s.Harness, argv: m.fenced(id, s.serveArgs()...), dir: s.Dir, env: os.Environ(), retry: claudeRetry}, nil
 	}
 	if s.Place != PlaceHost && s.Place != "" {
 		return job{}, errNeedsSystemd
@@ -447,7 +451,7 @@ func (m *Manager) job(id string) (job, error) {
 	if err != nil {
 		return job{}, err
 	}
-	j := job{argv: argv, dir: s.Dir, retry: retryAfter}
+	j := job{name: s.Harness, argv: argv, dir: s.Dir, retry: retryAfter}
 	set := map[string]string{"PATH": strings.TrimSuffix(filepath.Join(m.cfg.Home, ".local", "bin")+":"+os.Getenv("PATH"), ":")}
 	drop := map[string]bool{ownerVar: true}
 	switch s.Harness {

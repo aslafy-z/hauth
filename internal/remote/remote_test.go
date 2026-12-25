@@ -348,18 +348,36 @@ func TestRefreshFollowsTheBinary(t *testing.T) {
 func TestOldImagesGo(t *testing.T) {
 	m, _, _ := newTest(t)
 	m.cfg.Runner = func(context.Context, string, ...string) (string, string, int, error) {
-		return defaultImage() + "\nlocalhost/hauth-sandbox:old\nlocalhost/hauth-sandbox-mine:1\n", "", 0, nil
+		return defaultImage() + "\nlocalhost/hauth-sandbox:0123456789ab\nlocalhost/hauth-sandbox:mine\nlocalhost/hauth-sandbox-mine:1\n", "", 0, nil
 	}
 	var calls []string
 	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
 		calls = append(calls, strings.Join(args, " "))
 		return nil
 	}
-	m.removeOldImages(context.Background())
-	if len(calls) != 1 || calls[0] != "image rm localhost/hauth-sandbox:old" {
-		t.Errorf("%q", calls)
+	if err := m.removeContainers(t.Context(), "0", "hauth-x-tool-AAAAAAAA"); err != nil || slices.ContainsFunc(calls, isImageRemoval) {
+		t.Errorf("the end of a terminal: %q, %v", calls, err)
+	}
+	s, err := m.Resolve(Spec{Harness: "claude", Dir: "web", Place: PlaceContainer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The container that goes may have been the last to need one.
+	for name, do := range map[string]func() error{
+		"replaced": func() error { return m.createContainer(t.Context(), s, io.Discard) },
+		"removed":  func() error { return m.removeContainer(t.Context(), s.ID()) },
+	} {
+		calls = nil
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(calls); n < 2 || calls[n-1] != "image rm localhost/hauth-sandbox:0123456789ab" || isImageRemoval(calls[n-2]) {
+			t.Errorf("%s: %q", name, calls)
+		}
 	}
 }
+
+func isImageRemoval(call string) bool { return strings.HasPrefix(call, "image rm") }
 
 func TestStoppedStaysStopped(t *testing.T) {
 	m, f, home := newTest(t)
@@ -1316,6 +1334,24 @@ func TestWhy(t *testing.T) {
 	} {
 		if got := why(log); got != want {
 			t.Errorf("why(%q) = %q, want %q", log, got, want)
+		}
+	}
+}
+
+// Its service is active only once its container is there, which may take the
+// time to build an image.
+func TestStartingWhileItsContainerIsMade(t *testing.T) {
+	m, f, home := newTest(t)
+	mkdir(t, home, "web")
+	id, err := m.Add(t.Context(), Spec{Harness: "claude", Dir: "web"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := time.Now().Add(-5 * time.Minute).Unix()
+	for state, starting := range map[string]bool{"activating\nSubState=start-pre": true, "active\nSubState=running": false} {
+		f.show = fmt.Sprintf("Id=%s\nActiveState=%s\nStateChangeTimestamp=@%d\n", unitName(id), state, long)
+		if r := only(t, m); r.State != StateRunning || r.Starting != starting {
+			t.Errorf("%q: %+v", state, r)
 		}
 	}
 }

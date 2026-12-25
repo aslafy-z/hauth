@@ -256,3 +256,22 @@ func TestEventsOfAgentsNeedAKnownHost(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveWhatCannotBeReached(t *testing.T) {
+	ctrl := newStubController()
+	s := newTestServer(t, ctrl)
+	remove := func(body string) (int, string) {
+		req := httptest.NewRequest("POST", "/api/remotes/claude-stuck/remove", strings.NewReader(body))
+		req.Host = "localhost"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := remove(""); code != http.StatusConflict || !strings.Contains(body, `"can_force":true`) || !strings.Contains(body, "podman is gone") {
+		t.Errorf("%d %s", code, body)
+	}
+	if code, body := remove(`{"force":true}`); code != http.StatusOK || len(ctrl.remoteCalls) != 1 {
+		t.Errorf("forced: %d %s", code, body)
+	}
+}

@@ -64,9 +64,9 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : null,
   }));
   if (!res.ok) {
-    let msg = res.statusText;
-    try { msg = (await res.json()).error || msg; } catch { /* not json */ }
-    throw new Error(msg);
+    let said = {};
+    try { said = await res.json(); } catch { /* not json */ }
+    throw Object.assign(new Error(said.error || res.statusText), { canForce: !!said.can_force, id: said.id });
   }
   try { return await res.json(); } catch { return {}; }
 }
@@ -702,7 +702,7 @@ function renderFlow(h, s) {
     tools.append(other);
   }
   if (!finished) {
-    const cancel = el("button", "linkish", terminal ? "Close" : "Cancel");
+    const cancel = el("button", "linkish", s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel");
     cancel.addEventListener("click", () => api(`/api/sessions/${s.id}/cancel`).catch(toastError));
     tools.append(cancel);
   }
@@ -871,6 +871,7 @@ function teardownTerm() {
 function closeTerm() {
   teardownTerm();
   state.termOpen = false;
+  drawn = null; // what the sheet shows has lost its terminal
   document.body.classList.remove("term-docked");
   termPanel.hidden = true;
   termPanel.textContent = "";

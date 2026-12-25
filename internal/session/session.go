@@ -200,6 +200,7 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		for {
 			n, err := ptmx.Read(buf)
 			if n > 0 {
+				s.stir()
 				out := s.interceptTermQueries(buf[:n])
 				s.consumeOutput(out)
 				s.consumeDetect(out)
@@ -233,8 +234,20 @@ func (s *Session) Method() adapter.Method { return s.method }
 
 // Write sends raw bytes to the pty.
 func (s *Session) Write(input string) error {
+	s.stir()
 	_, err := s.ptmx.Write([]byte(input))
 	return err
+}
+
+// stir puts off the end of a session that only ends when nothing happens.
+func (s *Session) stir() {
+	if s.method.Idle && s.timer != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !s.timedOut && !s.closed {
+			s.timer.Reset(s.method.Timeout)
+		}
+	}
 }
 
 // SendLine submits one line of input (a pasted code or token). CR is what a

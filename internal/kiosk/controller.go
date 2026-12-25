@@ -42,14 +42,15 @@ type Controller interface {
 	// Projects lists what a new agent could work on.
 	// Without online, only what is known at once: folders and sites.
 	Projects(ctx context.Context, online bool) ProjectsView
-	// AddRemote creates a remote. When that takes long (building a
+	// AddRemote creates a remote. An error may come with the id of the one that
+	// is there already. When that takes long (building a
 	// sandbox), sessionID names the session that shows its progress.
 	AddRemote(ctx context.Context, req RemoteRequest) (id, sessionID string, err error)
 	RestartRemote(ctx context.Context, id string) error
 	// StopRemote stops a remote until StartRemote, also across reboots.
 	StopRemote(ctx context.Context, id string) error
 	StartRemote(ctx context.Context, id string) error
-	RemoveRemote(ctx context.Context, id string) error
+	RemoveRemote(ctx context.Context, id string, force bool) error
 	// AllowRemote answers yes to Claude's one-time question about Remote
 	// Control. It is there for when the answer hauth gives by itself failed.
 	AllowRemote(ctx context.Context, id string) error
@@ -177,6 +178,8 @@ type ProjectsView struct {
 // RemoteRequest asks for a new remote. TrustFolder records that the user
 // was told a Claude project's own hooks and settings will run.
 type RemoteRequest struct {
+	// Change is set to change an agent that exists, not to start a new one.
+	Change      bool   `json:"change"`
 	Harness     string `json:"harness"`
 	Dir         string `json:"dir"`
 	Name        string `json:"name"`

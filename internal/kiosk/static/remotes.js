@@ -459,7 +459,7 @@ function renderRemoteSheet() {
     sheetBody.append(el("p", "hint", CONSENT),
       actionBtn("Allow Remote Control", "primary wide", () => allow([r])));
   } else if (r.starting) {
-    sheetBody.append(el("p", "hint", "It takes a few seconds."));
+    sheetBody.append(el("p", "hint", Date.now() - new Date(r.since) > 30000 ? "This can take a few minutes." : "It takes a few seconds."));
   } else if (r.state === "running") {
     if (endsSoon(r)) {
       sheetBody.append(el("p", "hint", "After that date, your agents stop until you sign in again."),
@@ -518,7 +518,13 @@ function renderRemoteSheet() {
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
       : isolated(r) && r.place !== "fence" ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
     if (!confirm(`Remove ${name}?\n\n${lost}`)) return;
-    await api(`/api/remotes/${r.id}/remove`);
+    try {
+      await api(`/api/remotes/${r.id}/remove`, {});
+    } catch (err) {
+      if (!err.canForce) throw err;
+      if (!confirm(`${err.message}\n\nForget ${name} here all the same? What is left of it stays where it is.`)) return;
+      await api(`/api/remotes/${r.id}/remove`, { force: true });
+    }
     closeSheet();
     await refreshRemotes();
   }, "danger"));
@@ -560,6 +566,8 @@ function talk(r) {
 
 // remoteSession opens a session of an agent; to is the site of a "site" one.
 async function remoteSession(r, kind, to = {}) {
+  const open = state.sessions[r.id];
+  if (open?.tool === "shell" && open.state === "running" && !confirm(`This closes the terminal of ${nameOfAgent(r)}, and ends what runs in it. Go on?`)) return;
   const res = await api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined);
   const tool = kind === "login" || kind === "site" ? undefined : kind;
   putSession(r.id, {
@@ -858,7 +866,7 @@ function renderChangeForm(r) {
     if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     go.disabled = true;
     try {
-      const res = await api("/api/remotes", { harness: "claude", dir: r.dir, name: name.value.trim(), place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
+      const res = await api("/api/remotes", { change: true, harness: "claude", dir: r.dir, name: name.value.trim(), place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
       if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name });
       state.remote = res.id;
       await refreshRemotes();
@@ -891,7 +899,7 @@ function renderAddress(r) {
     e.preventDefault();
     go.disabled = true;
     try {
-      state.remote = (await api("/api/remotes", { harness: r.harness, url: url.value.trim() })).id;
+      state.remote = (await api("/api/remotes", { change: true, harness: r.harness, url: url.value.trim() })).id;
       await refreshRemotes();
     } catch (err) { toastError(err); }
     go.disabled = false;
@@ -980,6 +988,7 @@ function renderRemoteForm() {
     const projects = chosen();
     const failed = [];
     let last = null;
+    let there = null; // the agent that a project already has
     for (const p of projects) {
       const body = { harness: "claude", dir: p.repo || p.dir, place: req.place, access: req.access, starts_agents: !!req.starts_agents, trust_folder: true };
       if (req.place === "kubernetes") Object.assign(body, { context: req.context, namespace: req.namespace });
@@ -987,11 +996,17 @@ function renderRemoteForm() {
         last = await api("/api/remotes", body);
         picked.delete(projectKey(p));
         if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name });
-      } catch (err) { failed.push(`${p.name}: ${err.message}`); }
+      } catch (err) {
+        failed.push(`${p.name}: ${err.message}`);
+        there = err.id;
+      }
     }
     if (failed.length) {
-      show();
+      await refreshRemotes();
+      const open = projects.length === 1 && (state.sessions[there] || state.remotes.remotes.some((r) => r.id === there));
+      if (open) openRemote(there); else show();
       toastError(failed.join("\n"));
+      return;
     } else if (projects.length > 1) {
       closeSheet();
     } else {

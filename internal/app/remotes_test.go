@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter"
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
+	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
 	"github.com/aslafy-z/hauth/internal/session"
 )
@@ -222,5 +225,84 @@ func TestSetupsEndCleanly(t *testing.T) {
 	a.endSetups()
 	if _, err := os.Stat(done); err != nil {
 		t.Error("the setup had no time to put things back")
+	}
+}
+
+// newRemotes is a Manager that reaches neither the systemd nor the podman of
+// the machine that runs the tests.
+func newRemotes(t *testing.T, podman func() error) (*remote.Manager, string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude", "podman"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	return remote.New(remote.Config{Home: home, Self: "/usr/local/bin/hauth",
+		Runner: func(context.Context, string, ...string) (string, string, int, error) { return "", "", 0, nil },
+		Stream: func(context.Context, io.Writer, string, string, ...string) error { return podman() },
+		Install: func(_ context.Context, harness string, _ func(string, ...any)) error {
+			return errors.New("a test tried to install " + harness)
+		},
+	}), home
+}
+
+func TestNewAgentLeavesTheOneThatExists(t *testing.T) {
+	m, home := newRemotes(t, func() error { return nil })
+	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	req := kiosk.RemoteRequest{Harness: "claude", Dir: "shop", Place: remote.PlaceHost, Access: remote.AccessAsk, TrustFolder: true}
+	id, _, err := a.AddRemote(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := func() string {
+		list, err := m.List(t.Context())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%+v, %v", list, err)
+		}
+		return list[0].Access
+	}
+	req.Access = remote.AccessFull
+	if got, _, err := a.AddRemote(t.Context(), req); !errors.Is(err, errHasAgent) || got != id || access() != remote.AccessAsk {
+		t.Errorf("a new one on its project: %q, %v, now %s", got, err, access())
+	}
+	req.Change = true
+	if _, _, err := a.AddRemote(t.Context(), req); err != nil || access() != remote.AccessFull {
+		t.Errorf("a change: %v, now %s", err, access())
+	}
+}
+
+func TestRemoveForgetsAll(t *testing.T) {
+	broken := error(nil)
+	m, home := newRemotes(t, func() error { return broken })
+	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	id, err := m.Add(t.Context(), remote.Spec{Harness: "claude", Dir: "shop", Place: remote.PlaceContainer}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Changing its settings failed.
+	setup, err := a.startTool(t.Context(), id, adapter.Method{ID: "create", Argv: []string{"false"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ends(t, a.sessions[setup])
+
+	broken = errors.New("no podman")
+	if _, left := errors.AsType[*remote.LeftError](a.RemoveRemote(t.Context(), id, false)); !left || !m.Has(id) || a.byHarness[id] == "" {
+		t.Errorf("not told that its container stays, or forgotten: %v", m.Has(id))
+	}
+	if err := a.RemoveRemote(t.Context(), id, true); err != nil || m.Has(id) {
+		t.Errorf("forced: %v", err)
+	}
+	if a.byHarness[id] != "" || len(a.sessions) != 0 {
+		t.Error("it shows as an agent whose setup failed")
 	}
 }

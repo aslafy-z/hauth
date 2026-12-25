@@ -28,7 +28,5 @@ jobs:
           go-version-file: go.mod
       - name: Install the CLIs
         run: go run ./cmd/hauth install claude codex opencode gh glab --force
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
       - name: Check their commands
         run: go test -tags contract -run Contract -count=1 ./internal/remote

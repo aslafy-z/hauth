@@ -28,7 +28,7 @@ func newRemoteManager(home string) (*remote.Manager, error) {
 	return remoteManager(home, func() error {
 		_, err := kiosk.ReadKey(kiosk.KeyFile(home))
 		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("agents could open the page, which has no access key: `hauth link` gives it one")
+			return errors.New("agents could open the page, which has no access key: `hauth link --new` gives it one")
 		}
 		return err
 	})
@@ -213,7 +213,11 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 
 	force := false
 	remove := byID("remove", "Stop an agent and forget it; the project is untouched", func(ctx context.Context, m *remote.Manager, id string) error {
-		return m.Remove(ctx, id, force)
+		err := m.Remove(ctx, id, force)
+		if _, kept := errors.AsType[*remote.LeftError](err); kept && !force {
+			err = fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", err, id)
+		}
+		return err
 	})
 	remove.Flags().BoolVar(&force, "force", false, "forget it even if its container or pod cannot be removed")
 
