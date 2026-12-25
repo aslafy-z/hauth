@@ -625,6 +625,22 @@ function step(n, title, cls) {
   return li;
 }
 
+// copyText puts text in the clipboard, and gives the focus back.
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch { // a page on http:// has no such clipboard
+    const had = document.activeElement;
+    const ta = el("textarea");
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    had?.focus({ preventScroll: true });
+  }
+}
+
 function copyButton(text, cls, label) {
   const b = el("button", `copy ${cls || ""}`);
   b.type = "button";
@@ -632,16 +648,7 @@ function copyButton(text, cls, label) {
   if (!label) b.setAttribute("aria-label", `Copy ${text}`);
   b.append(span, icon("copy"));
   b.addEventListener("click", async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      document.body.append(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
+    await copyText(text);
     b.classList.add("copied");
     b.lastChild.replaceWith(icon("check"));
     setTimeout(() => { b.classList.remove("copied"); b.lastChild.replaceWith(icon("copy")); }, 1600);
@@ -923,7 +930,58 @@ function keybar() {
     });
     bar.append(b);
   }
+  const copy = el("button", "key word", "copy");
+  copy.addEventListener("click", async () => {
+    if (!state.term) return;
+    await copyText(shownIn(state.term.term));
+    copy.textContent = "copied";
+    setTimeout(() => { copy.textContent = "copy"; }, 1600);
+  });
+  const paste = el("button", "key word", "paste");
+  paste.addEventListener("click", async () => {
+    let text;
+    try { text = await navigator.clipboard.readText(); } catch { pasteBox(bar); return; }
+    state.term?.term.paste(text);
+  });
+  for (const b of [copy, paste]) {
+    b.type = "button";
+    b.addEventListener("pointerdown", (e) => e.preventDefault()); // the soft keyboard stays
+    bar.append(b);
+  }
   return bar;
+}
+
+// shownIn is the text that a terminal shows, or what is selected there.
+function shownIn(term) {
+  if (term.hasSelection()) return term.getSelection();
+  const { active } = term.buffer;
+  let from = active.viewportY;
+  while (from > 0 && active.getLine(from).isWrapped) from--;
+  let text = "";
+  for (let y = from; y < active.viewportY + term.rows; y++) {
+    const line = active.getLine(y);
+    if (!line) break;
+    const goesOn = active.getLine(y + 1)?.isWrapped;
+    text += line.translateToString(!goesOn) + (goesOn ? "" : "\n");
+  }
+  return text.trimEnd();
+}
+
+// pasteBox takes the place of the keys until something is pasted in it, where
+// the page may not read the clipboard: on http://, or when it was refused.
+function pasteBox(bar) {
+  const box = el("textarea", "paste-box");
+  box.placeholder = "Hold here, then Paste";
+  box.setAttribute("aria-label", "Paste here what goes to the terminal");
+  box.rows = 1;
+  box.addEventListener("blur", () => box.replaceWith(bar), { once: true });
+  box.addEventListener("input", () => {
+    if (!state.term) return;
+    state.term.term.focus(); // which puts the keys back
+    state.term.term.paste(box.value);
+  });
+  bar.replaceWith(box);
+  box.focus();
 }
 
 function toggleTerm(force) {
