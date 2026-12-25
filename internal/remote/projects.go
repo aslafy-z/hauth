@@ -52,8 +52,12 @@ func whyReadOnly(dir, chown string) string {
 	// Quoted, or a space in the name would hand over another folder.
 	quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
 	var st unix.Stat_t
-	if unix.Stat(dir, &st) == nil && int(st.Uid) == os.Getuid() {
-		return "chmod u+w " + quoted
+	if unix.Stat(dir, &st) == nil {
+		if int(st.Uid) == os.Getuid() {
+			return "chmod u+w " + quoted
+		} else if keep := KeepID(); keep != "" && st.Uid == 0 {
+			return "run the container with " + keep
+		}
 	}
 	return fmt.Sprintf("sudo %s %d:%d %s", chown, os.Getuid(), os.Getgid(), quoted)
 }
