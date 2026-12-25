@@ -246,7 +246,7 @@ Remove the agents with `hauth remote remove <id>`, then as the same user:
 ```sh
 systemctl --user disable --now hauth
 rm ~/.config/systemd/user/hauth.service
-rm -rf ~/.local/share/hauth ~/.local/state/hauth
+rm -rf ~/.local/share/hauth ~/.local/state/hauth ~/.config/git/hauth
 ```
 
 `~/.local/share/hauth/sandbox` holds the sandboxes' logins. The image goes with `podman image rm --force $(podman images --quiet localhost/hauth-sandbox)`, and the program with `sudo rm /usr/local/bin/hauth`, or `rm ~/.local/bin/hauth` if you installed without root.
