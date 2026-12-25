@@ -711,6 +711,29 @@ func TestCloneUsesTheSiteLogin(t *testing.T) {
 	}
 }
 
+// The page offers a sign-in only where one can help.
+func TestFailedCloneSaysWhatToDo(t *testing.T) {
+	noSiteEnv(t)
+	m, _, home := newTest(t)
+	writeUnder(t, "", home, ".local", "bin", "gh")
+	writeUnder(t, ghFile, home, ".config", "gh", "hosts.yml")
+	const signIn = "or sign in to gitlab.com if it is private"
+	for _, c := range []struct{ repo, git, want string }{
+		{"https://gitlab.com/a/b", "fatal: could not read Username for 'https://gitlab.com': terminal prompts disabled", signIn},
+		{"https://gitlab.com/a/b", "fatal: repository 'https://gitlab.com/a/b/' not found", signIn},
+		{"https://github.com/a/b", "fatal: repository 'https://github.com/a/b/' not found", "what your account on github.com can open"},
+		{"https://github.com/a/b", "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b/'", ": sign in to github.com again"},
+		{"https://gitlab.com/a/b", "fatal: unable to access 'https://gitlab.com/a/b/': Could not resolve host: gitlab.com", ": unable to access 'https://gitlab.com/a/b/': Could not resolve host: gitlab.com"},
+		{"https://gitlab.com/a/b", "", ": exit status 128"},
+	} {
+		fakeGit(t, home, "cat <<'E' >&2\n"+c.git+"\nE\nexit 128")
+		err := m.gitClone(context.Background(), Spec{Repo: c.repo}, "dir", io.Discard)
+		if err == nil || !strings.HasSuffix(err.Error(), c.want) {
+			t.Errorf("git said %q, hauth %v", c.git, err)
+		}
+	}
+}
+
 func TestHoldCodex(t *testing.T) {
 	run := func(ctx context.Context, start int, checks []int) ([]string, error) {
 		var calls []string
@@ -843,14 +866,30 @@ func TestResolvePlaceAndAccess(t *testing.T) {
 func TestCloneOnHost(t *testing.T) {
 	m, _, home := newTest(t)
 	for name, repo := range map[string]string{
-		"ssh":         "ssh://git@example.com/a/b",
+		"plain http":  "http://example.com/a/b",
 		"file":        "file:///etc",
 		"helper":      "ext::sh -c evil://x",
 		"credentials": "https://me:secret@example.com/a/b",
+		"and a typo":  "https://me:secret@example.com/%zz",
 		"no name":     "https://example.com/",
 	} {
 		if got, err := m.Resolve(Spec{Harness: "claude", Dir: repo}); err == nil {
 			t.Errorf("%s accepted: %+v", name, got)
+		} else if strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// What people copy from a browser, or from "Clone".
+	for repo, want := range map[string]string{
+		"https://github.com/a/b?tab=readme-ov-file#top":  "https://github.com/a/b",
+		"https://github.com/a/b/tree/main/docs":          "https://github.com/a/b",
+		"https://git.example.com/a/b/c/-/issues?x=token": "https://git.example.com/a/b/c",
+		"https://git.example.com/a/b/c/":                 "https://git.example.com/a/b/c/",
+		"git@github.com:a/b.git":                         "https://github.com/a/b.git",
+		"ssh://git@git.example.com:2222/a/b.git":         "https://git.example.com/a/b.git",
+	} {
+		if s, err := m.Resolve(Spec{Harness: "claude", Dir: repo}); err != nil || s.Repo != want {
+			t.Errorf("%s is %q, %v", repo, s.Repo, err)
 		}
 	}
 	s, err := m.Resolve(Spec{Harness: "claude", Dir: "https://example.com/me/shop.git"})

@@ -158,7 +158,7 @@ hauth began as a way to sign in to `gh`, `glab`, `claude`, `codex`, `opencode` a
 
 ## Other ways to install
 
-Binaries for Linux and macOS (amd64, arm64) are on the [releases page](https://github.com/aslafy-z/hauth/releases), with checksums. The install command above works [on a Mac](docs/server.md#on-a-mac) too. On a system without systemd or in a container of yours, run [`hauth agent`](docs/server.md#without-systemd).
+Binaries for Linux and macOS (amd64, arm64) are on the [releases page](https://github.com/aslafy-z/hauth/releases), with checksums. A Mac has [its own two commands](docs/server.md#on-a-mac). On a system without systemd or in a container of yours, run [`hauth agent`](docs/server.md#without-systemd).
 
 ```sh
 go install github.com/aslafy-z/hauth/cmd/hauth@latest

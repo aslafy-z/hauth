@@ -159,6 +159,7 @@ type SessionView struct {
 	CLI    string `json:"cli,omitempty"`
 	Site   string `json:"site,omitempty"`
 	State  string `json:"state"`
+	Title  string `json:"title,omitempty"` // the agent that a setup is for
 	URL    string `json:"url,omitempty"`
 	Code   string `json:"code,omitempty"`
 	Prompt string `json:"prompt,omitempty"`

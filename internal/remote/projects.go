@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/adapter/gh"
 )
 
 // Project is something an agent can work on: a repository on this host, or
@@ -242,6 +245,32 @@ func errorLine(stderr string) string {
 	return ""
 }
 
+var sshAddress = regexp.MustCompile(`^(?:ssh://)?git@([^:/\s]+)(?::\d+/|[:/])(\S+)$`)
+
+// repoAddress is the address to clone in one of the ways people copy it: the
+// link of any page of a repository, or its address for ssh. Anything else comes
+// back as it is.
+func repoAddress(s string) string {
+	if m := sshAddress.FindStringSubmatch(s); m != nil {
+		s = "https://" + m[1] + "/" + m[2]
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" {
+		return s
+	}
+	path, _, _ := strings.Cut(u.Path, "/-/")
+	if parts := strings.Split(path, "/"); strings.EqualFold(u.Host, gh.DefaultHost) && len(parts) > 3 {
+		path = strings.Join(parts[:3], "/")
+	}
+	if path == u.Path && !strings.ContainsAny(s, "?#") {
+		return s
+	}
+	return (&url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host, Path: path}).String()
+}
+
+// IsAddress reports whether s is the address of a repository, not a folder.
+func IsAddress(s string) bool { return strings.Contains(repoAddress(s), "://") }
+
 // repoKey reduces the ways to write a repository's address to one.
 func repoKey(address string) string {
 	s := strings.TrimSpace(address)
@@ -371,17 +400,32 @@ func settle(staging, dir string) error {
 	return os.Rename(staging, dir)
 }
 
+// noLogin is git without an account of the site, or with one that it refuses.
+// With a good one, sites do not tell a private repository from a missing one.
+var (
+	noLogin  = regexp.MustCompile(`could not read (Username|Password)|Authentication failed|error: 401`)
+	noAccess = regexp.MustCompile(noLogin.String() + `|' not found|error: 403`)
+)
+
 func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Writer) error {
 	u, err := parseRepo(s.Repo)
 	if err != nil {
 		return err
 	}
 	args := []string{"clone", "--", s.Repo, dir}
+	if f, ok := out.(*os.File); ok {
+		// git only sees a pipe.
+		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			args = slices.Insert(args, 1, "--progress")
+		}
+	}
+	known := false
 	for _, site := range m.Sites() {
 		bin, err := m.lookPath(site.CLI)
 		if err != nil || !strings.EqualFold(site.Host, u.Host) {
 			continue
 		}
+		known = true
 		// A token about to end is renewed here, under the lock, rather than by
 		// the helper. When this fails, git says what is wrong.
 		_, _ = m.ask(ctx, site, bin, "user")
@@ -390,15 +434,31 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 		args = append([]string{"-c", helper, "-c", helper + "!'" + strings.ReplaceAll(bin, "'", `'\''`) + "' auth git-credential"}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if s.Parent != "" {
 		// A repository can send the download of its large files to any
 		// address, and an agent chose this one.
 		cmd.Env = append(cmd.Env, "GIT_LFS_SKIP_SMUDGE=1")
 	}
-	cmd.Stdout, cmd.Stderr = out, out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not clone %s (if it is private, sign in to %s first): %w", s.Repo, u.Host, err)
+	var said strings.Builder
+	w := io.MultiWriter(out, &said)
+	cmd.Stdout, cmd.Stderr = w, w
+	if err = cmd.Run(); err == nil {
+		return nil
 	}
-	return nil
+	if !noAccess.MatchString(said.String()) {
+		if _, fatal, ok := strings.Cut(said.String(), "fatal: "); ok {
+			fatal, _, _ = strings.Cut(fatal, "\n")
+			err = errors.New(strings.TrimSpace(fatal))
+		}
+		return fmt.Errorf("could not clone %s: %w", s.Repo, err)
+	}
+	// The page reads "sign in to" in these, and offers it.
+	if known && noLogin.MatchString(said.String()) {
+		return fmt.Errorf("could not clone %s: sign in to %s again", s.Repo, u.Host)
+	}
+	if known {
+		return fmt.Errorf("could not clone %s: check the link, and what your account on %s can open", s.Repo, u.Host)
+	}
+	return fmt.Errorf("could not clone %s: check the link, or sign in to %s if it is private", s.Repo, u.Host)
 }

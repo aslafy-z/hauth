@@ -18,7 +18,7 @@ func TestNewerRelease(t *testing.T) {
 		var asked atomic.Int32
 		var latest atomic.Value // "" when it cannot be known
 		latest.Store("")
-		a := New(Config{Home: t.TempDir(), Latest: func(context.Context) (string, error) {
+		a := newApp(t, Config{Home: t.TempDir(), Latest: func(context.Context) (string, error) {
 			asked.Add(1)
 			if v := latest.Load().(string); v != "" {
 				return v, nil

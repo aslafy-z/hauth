@@ -78,6 +78,9 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 		if art := a.artifacts[slot]; art != nil {
 			sv.URL, sv.Code, sv.Prompt = art.url, art.code, art.prompt
 		}
+		if sv.Method == "create" {
+			sv.Title = s.Method().Title
+		}
 		if (sv.Method == "create" || sv.Method == "update") && state == session.StateFailed {
 			sv.Error = lastWords(s.Ring())
 		}

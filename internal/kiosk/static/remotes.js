@@ -69,13 +69,14 @@ function seedRemoteSessions() {
     if (past.has(v.id)) continue;
     if ((!s || s.id !== v.id) && (v.state === "running" || failed)) {
       putSession(id, {
-        id: v.id, state: v.state, tool, site: v.site, cli: v.cli, method: v.method, input: v.input,
+        id: v.id, state: v.state, tool, title: v.title, site: v.site, cli: v.cli, method: v.method, input: v.input,
         url: v.url, code: v.code, prompt: v.prompt, error: v.error,
       });
     } else if (s && s.id === v.id) {
       s.tool = tool; // started elsewhere: its first event does not say what it is
       s.site = v.site || s.site;
       s.cli ||= v.cli;
+      s.title ||= v.title;
       s.method ||= v.method;
       if (!tool) s.input = v.input;
       s.url ||= v.url;
@@ -123,7 +124,7 @@ function remoteStatus(r) {
   if (r.state === "stopped") return ["Stopped", "off"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
-  if (r.starting) return ["Starting…", "busy"];
+  if (r.starting || state.trying[r.id]) return ["Starting…", "busy"];
   if (r.offline) return ["Reconnecting…", "busy"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
   return ["Failing", "bad"];
@@ -215,7 +216,7 @@ async function allow(agents) {
 function pendingAgents() {
   return Object.entries(state.sessions)
     .filter(([id, s]) => s.tool === "create" && s.state !== "canceled" && !state.remotes.remotes.some((r) => r.id === id))
-    .map(([id, s]) => ({ id, name: s.title || NAMES[id] || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", ready: s.state === "succeeded" }));
+    .map(([id, s]) => ({ id, name: NAMES[id] || s.title || id.replace(/^claude-|-[0-9a-f]+$/g, ""), failed: s.state === "failed", why: s.error, ready: s.state === "succeeded" }));
 }
 
 // parentName is the agent that started this one, if one did.
@@ -269,7 +270,7 @@ function renderRemotes() {
     .sort((a, b) => (rank[a.status[1]] ?? 1) - (rank[b.status[1]] ?? 1) || a.r.name.localeCompare(b.r.name));
   const setups = pendingAgents();
   for (const p of setups) {
-    remoteListEl.append(agentRow(p.id, p.name, "", p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
+    remoteListEl.append(agentRow(p.id, p.name, p.failed && p.why && capital(p.why), p.failed ? ["Setup failed", "bad"] : ["Setting up…", "busy"]));
   }
   const waiting = agents.filter(({ status }) => rank[status[1]] === 0).length + setups.filter((p) => p.failed).length;
   const total = agents.length + setups.length;
@@ -466,6 +467,8 @@ function renderRemoteSheet() {
   } else if (r.asks_consent) {
     sheetBody.append(el("p", "hint", CONSENT),
       actionBtn("Allow Remote Control", "primary wide", () => allow([r])));
+  } else if (state.trying[r.id]) {
+    sheetBody.append(el("p", "hint", "It takes a few seconds."));
   } else if (r.starting) {
     sheetBody.append(el("p", "hint", Date.now() - new Date(r.since) > 30000 ? "This can take a few minutes." : "It takes a few seconds."));
   } else if (r.state === "running") {
@@ -481,9 +484,19 @@ function renderRemoteSheet() {
     sheetBody.append(el("p", "hint", `${noCLI(r)} on this server.`),
       actionBtn(`Install ${NAMES[r.harness]} again`, "primary wide", () => remoteSession(r, "update")));
   } else {
-    if (r.log && r.log.length) sheetBody.append(el("pre", "log", r.log.join("\n")));
+    if (r.log && r.log.length) sheetBody.append(el("pre", "log", folded(r.log).join("\n")));
     sheetBody.append(el("p", "hint", "It starts again by itself."),
-      actionBtn("Try now", "primary wide", () => turn(r, "restart")));
+      actionBtn("Try now", "primary wide", async () => {
+        // One that fails at once would seem to have done nothing.
+        state.trying[r.id] = true;
+        const shown = setTimeout(() => { delete state.trying[r.id]; refreshRemotes(); }, 1500);
+        try { await turn(r, "restart"); } catch (err) {
+          clearTimeout(shown);
+          delete state.trying[r.id];
+          renderOpen();
+          throw err;
+        }
+      }));
   }
 
   if (r.harness === "claude") {
@@ -520,9 +533,9 @@ function renderRemoteSheet() {
   if (r.state === "retrying" || r.state === "failed") {
     if (r.harness === "claude" && !waiting && !r.needs_cli) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
   } else if (r.state !== "stopped" && !waiting) {
-    menu.append(menuItem("Restart", "Stops what it is doing", () => turn(r, "restart")));
+    menu.append(menuItem("Restart", "Stops what it is doing", () => interrupt(r, "restart")));
   }
-  if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => turn(r, "stop")));
+  if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => interrupt(r, "stop")));
   menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : "Your project stays", async () => {
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
       : isolated(r) && r.place !== "fence" ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
@@ -538,6 +551,22 @@ function renderRemoteSheet() {
     await refreshRemotes();
   }, "danger"));
   sheetBody.append(menu);
+}
+
+// folded has each line once, with how many times it came in a row.
+function folded(lines) {
+  const out = [];
+  for (const line of lines) {
+    const last = out[out.length - 1];
+    if (last && last.line === line) last.n++; else out.push({ line, n: 1 });
+  }
+  return out.map(({ line, n }) => (n > 1 ? `${line} (${n} times)` : line));
+}
+
+// interrupt asks before it ends the work of an agent.
+async function interrupt(r, verb) {
+  if (r.state === "running" && !confirm(`${capital(verb)} ${nameOfAgent(r)}?\n\nWhat it is doing now is cut short.`)) return;
+  await turn(r, verb);
 }
 
 // turn starts, stops or restarts an agent.
@@ -646,12 +675,24 @@ function choice(label, options, value, onChange) {
 
 const projectKey = (p) => p.repo || p.dir;
 
+// repoLink is the address of a repository in one of the ways people copy it:
+// the link of any of its pages, or the one for ssh.
+function repoLink(text) {
+  const ssh = /^(?:ssh:\/\/)?git@([^:/\s]+)(?::\d+\/|[:/])(\S+)$/.exec(text);
+  const [, host, path] = /^https:\/\/([^/\s?#]+)\/([^\s?#]+)/.exec(ssh ? `https://${ssh[1]}/${ssh[2]}` : text) || [];
+  if (!path) return "";
+  const parts = path.split("/-/")[0].split("/").filter(Boolean);
+  return `https://${host}/${parts.slice(0, host.toLowerCase() === SITES.gh ? 2 : undefined).join("/")}`;
+}
+
 // projectPicker lists what agents could work on; several can be ticked. Its
-// search field also takes an address, a folder or the name of a new one.
-function projectPicker(picked, onChange) {
+// search field also takes an address, a folder or the name of a new one. leave
+// is called with its text when a sign-in takes its place.
+function projectPicker(picked, onChange, text, leave) {
   const box = el("div", "picker");
   const search = textInput("project-search", "Name, folder or link");
   search.type = "search";
+  search.value = text;
   const label = el("label", "k", "Which project?");
   label.htmlFor = search.id;
   const list = el("div", "list");
@@ -711,24 +752,26 @@ function projectPicker(picked, onChange) {
       seen.set(projectKey(p), p);
       list.append(row(p, about));
     };
-    // What is typed leads to one project only: no need to tick it.
+    const agentOf = (p) => state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
+    const here = data ? data.folders.filter(match) : [];
+    const busy = here.filter(agentOf);
+    // What is typed leads to one project only: no need to tick it. A new name
+    // may be the beginning of one that has an agent.
     const guessed = () => {
-      const only = text && !picked.size && seen.size === 1 && data && !data.partial ? [...seen.values()][0] : null;
+      let only = text && !picked.size && seen.size === 1 && data && !data.partial ? [...seen.values()][0] : null;
+      if (only && only.typed && !only.repo && busy.length) only = null;
       if ((only && projectKey(only)) === (guess && projectKey(guess))) return;
       guess = only;
       onChange(guess);
     };
     for (const p of picked.values()) if (p.typed) put(p, p.about);
-    if (/^https:\/\/\S+\/\S+/.test(text)) {
-      put({ name: text.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo: text, typed: true }, "Will be downloaded from this link");
-    }
+    const link = repoLink(text);
+    if (link) put({ name: link.split("/").pop().replace(/\.git$/, ""), repo: link, typed: true }, "Will be downloaded from this link");
     if (!data) { note.textContent = "Looking for your projects…"; guessed(); return; }
-    const agentOf = (p) => state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
-    const here = data.folders.filter(match);
     for (const p of here.filter((p) => !agentOf(p)).map(local)) put(p, p.about);
     for (const p of data.online.filter(match)) put(p, `On ${siteName(p.host)}${p.private ? ", private" : ""}`);
     // A plain name becomes a folder of ~/projects; a path is taken as it is.
-    if (text && !/:\/\//.test(text)) {
+    if (text && !link && !/:\/\//.test(text)) {
       const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
       if (!data.folders.some((p) => p.dir === dir || `~/${p.name}` === dir)) {
         const cut = dir.lastIndexOf("/");
@@ -736,11 +779,11 @@ function projectPicker(picked, onChange) {
       }
     }
     guessed();
-    const busy = here.filter(agentOf);
     busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));
     busyTitle.hidden = busyList.hidden = !busy.length;
     note.textContent = data.error || (data.partial ? "Looking for your online projects…" : text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
     // One tap each until there is one; then a single line for the others.
+    const back = (go) => () => { leave(text); state.goBack = () => openRemote("new"); return go(); };
     const own = (to) => signInAt(view(to.cli), to);
     const connect = (title, about, go) => {
       const b = el("button", "row project");
@@ -755,10 +798,10 @@ function projectPicker(picked, onChange) {
       const missing = Object.entries(SITES).filter(([, host]) => !data.sites.some((s) => s.host === host)).map(([cli]) => cli);
       if (data.sites.length) {
         connect("Add a site", missing.length ? `${missing.map((cli) => NAMES[cli]).join(", ")} or your own server` : "GitLab Self-Managed or GitHub Enterprise",
-          () => addressForm(["glab", "gh"], own, missing.map((cli) => [NAMES[cli], () => signInOnServer(cli)])));
+          back(() => addressForm(["glab", "gh"], own, missing.map((cli) => [NAMES[cli], () => signInOnServer(cli)]))));
       } else {
-        for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, `Sign in to ${NAMES[cli]} on the server`, () => signInOnServer(cli));
-        connect("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", () => addressForm(["glab", "gh"], own));
+        for (const cli of missing) connect(`Show my ${NAMES[cli]} projects`, `Sign in to ${NAMES[cli]} on the server`, back(() => signInOnServer(cli)));
+        connect("GitLab Self-Managed or GitHub Enterprise", "Sign in to another server", back(() => addressForm(["glab", "gh"], own)));
       }
     }
     list.hidden = !list.childElementCount;
@@ -937,11 +980,17 @@ function lastSettings() {
   return { place: off.container ? "fence" : "container", access: "full" };
 }
 
-function renderRemoteForm() {
+// draft is a form that a sign-in took the place of, for the next time it opens:
+// { picked, req, text }.
+let draft = null;
+
+function renderRemoteForm(from = draft || {}) {
+  draft = null;
+  state.remote = "new";
   sheetName.textContent = "New agent";
   sheetBody.textContent = "";
-  const req = { ...lastSettings(), context: "", namespace: "" };
-  const picked = new Map();
+  const req = from.req || { ...lastSettings(), context: "", namespace: "" };
+  const picked = from.picked || new Map();
   let typed = null; // the one project that the typed text leads to
   let settingsOpen = false;
 
@@ -951,7 +1000,7 @@ function renderRemoteForm() {
   const main = el("div");
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
-  const picker = projectPicker(picked, (guess) => { typed = guess; drawFoot(); });
+  const picker = projectPicker(picked, (guess) => { typed = guess; drawFoot(); }, from.text || "", (text) => { draft = { picked, req, text }; });
 
   const others = el("div", "others");
   const running = new Set(state.remotes.remotes.map((r) => r.harness));
@@ -1013,7 +1062,7 @@ function renderRemoteForm() {
       try {
         last = await api("/api/remotes", body);
         picked.delete(projectKey(p));
-        if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name });
+        if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name, from: p.typed && p.repo && { req: { ...req }, text: p.repo } });
       } catch (err) {
         failed.push(`${p.name}: ${err.message}`);
         there = err.id;
@@ -1048,7 +1097,7 @@ function renderOtherForm(harness) {
   go.type = "submit";
   const back = el("button", "linkish", "Use Claude instead");
   back.type = "button";
-  back.addEventListener("click", renderRemoteForm);
+  back.addEventListener("click", () => renderRemoteForm());
   form.append(go, back);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();

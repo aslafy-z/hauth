@@ -356,9 +356,10 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 			s.Harness, strings.Join(Harnesses, ", "))
 	}
 	if s.perProject() {
-		if strings.Contains(s.Dir, "://") {
+		if IsAddress(s.Dir) {
 			s.Repo, s.Dir = s.Dir, ""
 		}
+		s.Repo = repoAddress(s.Repo)
 		if s.Place == PlaceKubernetes {
 			kube, err := s.resolveKube()
 			if err != nil {
@@ -458,7 +459,8 @@ func (m *Manager) Resolve(s Spec) (Spec, error) {
 func parseRepo(repo string) (*url.URL, error) {
 	u, err := url.Parse(repo)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return nil, fmt.Errorf("%q is not an https:// repository address", repo)
+		// It may hold a password.
+		return nil, errors.New("the address of a repository starts with https://")
 	}
 	if u.User != nil {
 		return nil, errors.New("leave the credentials out of the repository address: sign in to its site instead")

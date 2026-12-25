@@ -17,7 +17,7 @@ func TestReadyOnceThePageListens(t *testing.T) {
 	ready := false
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Ready: func() {
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Ready: func() {
 		ready = true
 		c, err := net.Dial("tcp", addr)
 		if err != nil {
