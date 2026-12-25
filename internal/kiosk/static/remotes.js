@@ -623,6 +623,15 @@ function choice(label, options, value, onChange) {
     all.push(b);
     g.append(b);
   }
+  g.addEventListener("keydown", (e) => {
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const on = all.filter((b) => !b.disabled);
+    const next = on[(on.indexOf(document.activeElement) + step + on.length) % on.length];
+    next.focus();
+    next.click();
+  });
   return g;
 }
 

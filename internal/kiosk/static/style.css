@@ -135,7 +135,7 @@ footer .newer { color: var(--brass); }
 
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 16px;
+  grid-template-columns: minmax(7ch, 1fr) auto 16px; /* room for "Claude" in large text */
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -149,7 +149,7 @@ footer .newer { color: var(--brass); }
 .row > .icon { color: var(--faint); }
 
 .row:last-child { border-bottom: 0; }
-.row:hover, .row:active { background: var(--surface-2); }
+.row:active { background: var(--surface-2); }
 
 .row .name { font-weight: 600; overflow-wrap: anywhere; }
 
@@ -256,6 +256,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .sheet-head .name {
+  margin: 0;
+  outline: none; /* it only holds the place of the keyboard */
   padding: 4px 0;
   font-weight: 650;
   font-size: 18px;
@@ -342,7 +344,6 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .menu-item:last-child { border-bottom: 0; }
-.menu-item:hover .title { color: var(--brass); }
 .menu-item .title { display: block; font-weight: 600; font-size: 15px; }
 .menu-item .about { display: block; color: var(--muted); font-size: 13px; }
 .menu-item.danger .title { color: var(--danger); }
@@ -373,7 +374,6 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .btn:active { transform: translateY(1px); }
-.btn:hover { filter: brightness(1.15); }
 
 .btn.primary {
   background: var(--brass);
@@ -462,7 +462,6 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .copy .icon { color: var(--muted); }
-.copy:hover { border-color: color-mix(in srgb, var(--brass) 40%, var(--line)); }
 
 /* The signature: the one-time code. */
 .copy.code {
@@ -554,8 +553,6 @@ body.sheet-open .sheet { transform: translateY(0); }
   text-underline-offset: 4px;
 }
 
-.linkish:hover { color: var(--text); }
-
 .term {
   margin-top: 12px;
   border-radius: 10px;
@@ -607,6 +604,8 @@ body.sheet-open .sheet { transform: translateY(0); }
 }
 
 .term .xterm-viewport::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+/* What the keyboard types into; at 16px iOS does not zoom to it. */
+.term .xterm-helper-textarea { font-size: 16px; }
 
 .keybar {
   display: flex;
@@ -805,6 +804,15 @@ body.sheet-open .sheet { transform: translateY(0); }
 .how-to li { margin: 6px 0; }
 .how-to .copy, .how-to .btn { margin: 8px 0 4px; min-height: 44px; }
 .remote-form > .btn + .btn { margin-top: 8px; }
+
+/* A phone keeps what was under the last tap hovered, on the next screen too. */
+@media (hover: hover) {
+  .row:hover { background: var(--surface-2); }
+  .menu-item:not(.danger):hover .title { color: var(--brass); }
+  .btn:hover { filter: brightness(1.15); }
+  .copy:hover { border-color: color-mix(in srgb, var(--brass) 40%, var(--line)); }
+  .linkish:hover { color: var(--text); }
+}
 
 /* ---------- access key ---------- */
 
