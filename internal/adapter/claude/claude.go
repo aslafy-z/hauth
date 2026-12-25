@@ -70,6 +70,7 @@ func (c *claudeAdapter) Refresh() adapter.RefreshPolicy { return adapter.Refresh
 func codeDetector() adapter.Detector {
 	return adapter.NewLineDetector(
 		adapter.Rule{Pattern: regexp.MustCompile(`(?i)paste code`), Kind: adapter.EventPrompt, Once: true},
+		adapter.Rule{Pattern: regexp.MustCompile(`(?i)^that doesn't look like`), Kind: adapter.EventRefused},
 		adapter.Rule{Pattern: regexp.MustCompile(`(?i)^couldn't log in`), Kind: adapter.EventFailure, Once: true},
 	)
 }

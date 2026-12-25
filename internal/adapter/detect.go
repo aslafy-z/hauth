@@ -13,6 +13,8 @@ const (
 	EventCode EventKind = "code"
 	// EventPrompt: the CLI is waiting for input (paste a code, a token...).
 	EventPrompt EventKind = "prompt"
+	// EventRefused: the CLI did not take what it was given, and asks again.
+	EventRefused EventKind = "refused"
 	// EventSuccess: the CLI reported a completed login.
 	EventSuccess EventKind = "success"
 	// EventFailure: the CLI reported a failed login.
