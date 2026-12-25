@@ -708,7 +708,7 @@ async function remoteSession(r, kind, to = {}) {
   const open = state.sessions[r.id];
   if (open?.tool === "shell" && open.state === "running" && !confirm(`This closes the terminal of ${nameOfAgent(r)}, and ends what runs in it. Go on?`)) return;
   const from = sheetBody.firstElementChild;
-  const res = await api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined);
+  const res = await instead(r.id, () => api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined));
   const tool = kind === "login" || kind === "site" ? undefined : kind;
   putSession(r.id, {
     id: res.session_id, state: "running", tool, cli: to.cli, method: to.method, site: to.cli && siteHost(to.cli, to.host),

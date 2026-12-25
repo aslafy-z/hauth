@@ -530,7 +530,7 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
   min-width: 0;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--faint);
   background: var(--bg);
   color: var(--text);
   /* 16px keeps iOS from zooming into the field */
@@ -778,7 +778,7 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
   padding: 0 14px;
   background: var(--bg);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid var(--faint);
   border-radius: 10px;
   /* 16px keeps iOS from zooming into the field */
   font: 16px var(--sans);
