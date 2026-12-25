@@ -231,8 +231,24 @@ function closeSheet() {
   state.selected = null;
   state.remote = null;
   closeTerm();
-  if (state.returnFocus) state.returnFocus.focus({ preventScroll: true });
+  const from = state.returnFocus;
+  if (from) (from.isConnected ? from : alike(from, $("main")) || $("#new-agent")).focus({ preventScroll: true });
 }
+
+// A redraw removes what had the focus. It goes to the same control when there
+// still is one, or else to the title of the sheet: the keyboard goes on from
+// there, and a screen reader tells where it is.
+const saysOf = (e) => e.id || (e.querySelector(".name, .title") || e).textContent;
+const alike = (gone, root) => [...root.querySelectorAll("button, a, input, summary")]
+  .find((e) => !e.disabled && e.offsetParent && saysOf(e) === saysOf(gone));
+let held;
+document.addEventListener("focusin", (e) => { held = e.target; });
+new MutationObserver(() => {
+  if (!held || held.isConnected || document.activeElement !== document.body) return;
+  const open = document.body.classList.contains("sheet-open");
+  const to = alike(held, $(open ? "#sheet" : "main")) || (open && sheetName);
+  if (to) to.focus({ preventScroll: true });
+}).observe(document.body, { childList: true, subtree: true });
 
 $("#sheet-close").addEventListener("click", closeSheet);
 $("#backdrop").addEventListener("click", closeSheet);
@@ -822,6 +838,15 @@ async function mountTerm(s, host) {
   term.loadAddon(fit);
   term.open(holder);
   fit.fit();
+  // Every other key is for the program, Tab and Escape included.
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.key !== "F6" || !e.shiftKey) return true;
+    if (e.type === "keydown") { e.preventDefault(); sheetName.focus(); }
+    return false;
+  });
+  term.textarea.setAttribute("aria-label", "Terminal. Shift and F6 leave it.");
+  // On a phone, the focus would bring the keyboard over what it shows.
+  if ((s.tool === "shell" || s.tool === "connect") && matchMedia("(hover: hover)").matches) term.focus();
   const ro = new ResizeObserver(() => fit.fit());
   ro.observe(host);
   const t = state.term = { sid: s.id, term, fit, ro, el: holder, refused: 0 };
