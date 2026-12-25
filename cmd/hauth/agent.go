@@ -174,14 +174,22 @@ func writable(home string) error {
 // whoseHome says how to make a home directory writable, where hauth cannot
 // save in dir.
 func whoseHome(home, dir string) string {
+	const nobody = 65534 // also any user that a container does not have
 	var st syscall.Stat_t
 	for syscall.Stat(dir, &st) != nil && dir != home {
 		dir = filepath.Dir(dir)
 	}
 	uid, gid := os.Getuid(), os.Getgid()
-	switch {
-	case int(st.Uid) == uid, st.Uid == 0:
-		return fmt.Sprintf("%s has to belong to the user %d: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", home, uid, uid, gid)
+	switch keep := remote.KeepID(); {
+	case int(st.Uid) == uid && st.Mode&0o300 != 0o300:
+		return fmt.Sprintf("To allow it: chmod u+rwx %s", dir)
+	case int(st.Uid) == uid:
+		return fmt.Sprintf("%s belongs to hauth's user, so something else refuses. With SELinux, mount it with :Z, as in -v <folder>:%s:Z", dir, home)
+	case st.Uid == 0 && keep != "":
+		return fmt.Sprintf("%s is yours and not hauth's: start the container with %s", dir, keep)
+	case st.Uid == 0, st.Uid == nobody:
+		uid, gid = remote.OnMachine()
+		return fmt.Sprintf("%s has to belong to hauth's user: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", home, uid, gid)
 	case dir != home:
 		return fmt.Sprintf("%s belongs to the user %d, and hauth runs as %d: as root, chown -R %d:%d %s", dir, st.Uid, uid, uid, gid, home)
 	}

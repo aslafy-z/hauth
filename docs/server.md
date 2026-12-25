@@ -51,6 +51,7 @@ docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 - To work on projects that the machine has already, mount their folder too: `-v /srv/projects:/home/agent/projects`.
 - hauth and its agents are user 1000. Where the folders you mount belong to another, as on a NAS, run them as that one: `--user 1026:100`, the numbers that `ls -ln` shows for the folder (from 0.3.1). The page says "read-only" of a project that agents could not change.
 - To change the user of a volume that has been used: `docker run --rm --user root -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server chown -R 1026:100 /home/agent`.
+- With Podman, the same commands work. Without root, add `--userns=keep-id:uid=1000,gid=1000` to mount folders of yours, which stay yours. With SELinux, as on Fedora, end their mount with `:Z`. To start hauth at boot, use `--restart always`, then `systemctl --user enable podman-restart.service` and `sudo loginctl enable-linger $USER`.
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
 - opencode listens on `127.0.0.1:4096` inside the container. To reach it, run the container with `--network host` in place of `-p`, then give that port an address.

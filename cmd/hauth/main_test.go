@@ -150,8 +150,8 @@ func TestWritable(t *testing.T) {
 	if err := os.Chmod(data, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if err := writable(home); err == nil || !strings.Contains(err.Error(), "chown") {
-		t.Errorf("somebody else's folder: %v", err)
+	if err := writable(home); err == nil || !strings.Contains(err.Error(), "chmod u+rwx "+data) {
+		t.Errorf("a folder closed to its owner: %v", err)
 	}
 }
 

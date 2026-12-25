@@ -49,8 +49,8 @@ func TestWhoseHome(t *testing.T) {
 		t.Skip("everything belongs to root")
 	}
 	home := t.TempDir()
-	if got := whoseHome(home, filepath.Join(home, ".local", "share")); !strings.Contains(got, "sudo chown") {
-		t.Errorf("mine: %s", got)
+	if got := whoseHome(home, filepath.Join(home, ".local", "share")); !strings.Contains(got, ":Z") {
+		t.Errorf("mine, and refused all the same: %s", got)
 	}
 	if got := whoseHome("/", "/etc"); !strings.Contains(got, "sudo chown") || strings.Contains(got, "--user") {
 		t.Errorf("a folder that Docker made for root: %s", got)
