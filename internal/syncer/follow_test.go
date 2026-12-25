@@ -485,6 +485,14 @@ func TestRenewedUnderTheEyesOfTheLoop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if i%2 == 0 {
+			// A file being emptied can still show the date it had before.
+			before := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(ws.credPath(fa), before, before); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(debounce / 3)
+		}
 		time.Sleep(300 * time.Microsecond)
 		want := fmt.Sprintf("v%d", i+1)
 		if _, err := f.WriteString(want); err != nil {
