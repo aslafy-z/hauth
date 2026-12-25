@@ -24,6 +24,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/session"
 	"github.com/aslafy-z/hauth/internal/source"
 	"github.com/aslafy-z/hauth/internal/syncer"
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 // Config wires an App.
@@ -39,6 +40,8 @@ type Config struct {
 	// Remotes supervises remote control servers; nil turns the feature off.
 	Remotes *remote.Manager
 	Logf    func(format string, args ...any)
+	// Latest looks up the latest release of hauth; nil when nobody asks.
+	Latest func(context.Context) (string, error)
 	// Ready, if set, is called once the page listens.
 	Ready func()
 }
@@ -58,6 +61,7 @@ type App struct {
 	preparing map[string]int                // agent that may start others -> how many are being prepared for it
 	failed    map[string]failedChild        // same agent -> the last one that could not be prepared
 	doors     map[string]context.CancelFunc // agent that may start others -> closes its socket
+	latest    string                        // release of hauth, "" until it is known
 
 	projects projectList
 	alerts   *alert.Sender
@@ -709,6 +713,9 @@ func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error
 		go func() { errCh <- srv.Serve(ctx) }()
 		go a.pollStatus(ctx)
 		go a.pollRemotes(ctx)
+		if a.cfg.Latest != nil {
+			go a.watchReleases(ctx)
+		}
 	}
 	if a.cfg.Ready != nil {
 		a.cfg.Ready()
@@ -744,6 +751,45 @@ func (a *App) endSetups() {
 			return
 		}
 	}
+}
+
+// watchReleases asks once a day whether a newer hauth is out.
+func (a *App) watchReleases(ctx context.Context) {
+	told := false
+	for {
+		wait := 24 * time.Hour
+		latest, err := a.cfg.Latest(ctx)
+		if err != nil {
+			wait = time.Hour
+			if !told && ctx.Err() == nil {
+				told = true
+				a.cfg.Logf("cannot tell whether a newer hauth is out: %v", err)
+			}
+		} else {
+			a.mu.Lock()
+			known := a.latest == latest
+			a.latest = latest
+			a.mu.Unlock()
+			if !known && version.Newer(latest, version.Version) {
+				a.cfg.Logf("hauth %s is out, this is %s", latest, version.Version)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// newerRelease is the latest release when it is newer than this hauth.
+func (a *App) newerRelease() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if version.Newer(a.latest, version.Version) {
+		return a.latest
+	}
+	return ""
 }
 
 func (a *App) pollStatus(ctx context.Context) {

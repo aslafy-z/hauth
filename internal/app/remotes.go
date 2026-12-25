@@ -59,6 +59,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	if err := a.cfg.Remotes.MicroVM(); err != nil {
 		v.NoMicroVM = err.Error()
 	}
+	v.Newer = a.newerRelease()
 	a.mu.Lock()
 	for slot, id := range a.byHarness {
 		s := a.sessions[id]

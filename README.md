@@ -149,7 +149,7 @@ Not for Claude: its Remote Control needs a claude.ai subscription.
 <summary><b>How do I update or remove it?</b></summary>
 <br />
 
-Run the install command again to update: settings and agents stay. In a container, [pull the new image](docs/server.md#in-one-container). To remove it, see [Uninstall](docs/server.md#uninstall).
+Run the install command again, or pull the new image: settings and agents stay ([details](docs/server.md#update)). The page says when a newer version is out. To remove it, see [Uninstall](docs/server.md#uninstall).
 </details>
 
 ## In a cloud workspace

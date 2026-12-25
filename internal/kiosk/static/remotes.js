@@ -241,7 +241,14 @@ function renderRemotes() {
   accountsEl.classList.toggle("alone", !available);
   $("#accounts-title").textContent = onePlace ? "Accounts" : "Other accounts on the server";
   $("#accounts-about").textContent = onePlace ? "For your agents and your terminal" : "For your terminal, and for agents that see the whole server";
-  $("#where").textContent = (available && state.remotes.host) || "";
+  const host = (available && state.remotes.host) || "";
+  $("#where").textContent = host === "hauth" ? "" : host;
+  const newer = state.remotes.newer;
+  $("#newer").hidden = !newer;
+  if (newer) {
+    $("#newer").textContent = `${newer} is out`;
+    $("#newer").href = `https://github.com/aslafy-z/hauth/releases/tag/v${newer}`;
+  }
   nextStepEl.textContent = "";
   sharedEl.hidden = true;
   if (!available) { accountsEl.open = true; return; }
@@ -503,7 +510,7 @@ function renderRemoteSheet() {
   }
   if (r.state === "retrying" || r.state === "failed") {
     if (r.harness === "claude" && !waiting && !r.needs_cli) menu.append(menuItem("Start it in a terminal", "Shows what Claude says, or asks", () => remoteSession(r, "connect")));
-  } else if (r.state !== "stopped") {
+  } else if (r.state !== "stopped" && !waiting) {
     menu.append(menuItem("Restart", "Stops what it is doing", () => turn(r, "restart")));
   }
   if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => turn(r, "stop")));
@@ -629,6 +636,7 @@ function projectPicker(picked, onChange) {
   const busyList = el("div", "list");
   box.append(label, search, note, list, busyTitle, busyList);
   let data = null;
+  let guess = null;
 
   const row = (p, about) => {
     const on = picked.has(projectKey(p));
@@ -645,7 +653,8 @@ function projectPicker(picked, onChange) {
       // A typed project moves to the top of the list, and the field is free for
       // the next one.
       if (p.typed) search.value = "";
-      onChange();
+      guess = null;
+      onChange(null);
       draw();
     });
     return b;
@@ -670,17 +679,24 @@ function projectPicker(picked, onChange) {
     const text = search.value.trim();
     const words = text.toLowerCase().split(/\s+/).filter(Boolean);
     const match = (p) => words.every((w) => p.name.toLowerCase().includes(w));
-    const seen = new Set();
+    const seen = new Map();
     const put = (p, about) => {
       if (seen.has(projectKey(p))) return;
-      seen.add(projectKey(p));
+      seen.set(projectKey(p), p);
       list.append(row(p, about));
+    };
+    // What is typed leads to one project only: no need to tick it.
+    const guessed = () => {
+      const only = text && !picked.size && seen.size === 1 && data && !data.partial ? [...seen.values()][0] : null;
+      if ((only && projectKey(only)) === (guess && projectKey(guess))) return;
+      guess = only;
+      onChange(guess);
     };
     for (const p of picked.values()) if (p.typed) put(p, p.about);
     if (/^https:\/\/\S+\/\S+/.test(text)) {
       put({ name: text.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo: text, typed: true }, "Will be downloaded from this link");
     }
-    if (!data) { note.textContent = "Looking for your projects…"; return; }
+    if (!data) { note.textContent = "Looking for your projects…"; guessed(); return; }
     const agentOf = (p) => state.remotes.remotes.find((x) => x.harness === "claude" && x.dir === p.dir);
     const here = data.folders.filter(match);
     for (const p of here.filter((p) => !agentOf(p)).map(local)) put(p, p.about);
@@ -693,6 +709,7 @@ function projectPicker(picked, onChange) {
         put({ name: dir.slice(cut + 1) || dir, dir, typed: true }, `New project in ${dir.slice(0, cut) || "/"}`);
       }
     }
+    guessed();
     const busy = here.filter(agentOf);
     busyList.replaceChildren(...busy.map((p) => busyRow(local(p), agentOf(p))));
     busyTitle.hidden = busyList.hidden = !busy.length;
@@ -899,13 +916,16 @@ function renderRemoteForm() {
   sheetBody.textContent = "";
   const req = { ...lastSettings(), context: "", namespace: "" };
   const picked = new Map();
+  let typed = null; // the one project that the typed text leads to
   let settingsOpen = false;
+
+  const chosen = () => (picked.size || !typed ? [...picked.values()] : [typed]);
 
   const form = el("form", "remote-form");
   const main = el("div");
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
-  const picker = projectPicker(picked, () => drawFoot());
+  const picker = projectPicker(picked, (guess) => { typed = guess; drawFoot(); });
 
   const others = el("div", "others");
   const running = new Set(state.remotes.remotes.map((r) => r.harness));
@@ -921,12 +941,13 @@ function renderRemoteForm() {
   // drawFoot redraws the foot: what will happen, and the button that does it.
   function drawFoot() {
     foot.textContent = "";
-    const n = picked.size;
+    const projects = chosen();
+    const n = projects.length;
     if (settingsOpen) {
       foot.append(actionBtn("Done", "primary wide", () => { settingsOpen = false; show(); }));
       return;
     }
-    const local = req.place === "kubernetes" ? [...picked.values()].filter((p) => !p.repo) : [];
+    const local = req.place === "kubernetes" ? projects.filter((p) => !p.repo) : [];
     const summary = el("button", "summary");
     summary.type = "button";
     const text = el("span");
@@ -936,7 +957,7 @@ function renderRemoteForm() {
     summary.addEventListener("click", () => { settingsOpen = true; show(); });
     foot.append(summary);
     if (risky(req)) foot.append(risk.row);
-    const go = el("button", "btn primary wide", !n ? "Pick a project" : n === 1 ? `Start agent on ${[...picked.values()][0].name}` : `Start ${n} agents`);
+    const go = el("button", "btn primary wide", !n ? "Pick a project" : n === 1 ? `Start agent on ${projects[0].name}` : `Start ${n} agents`);
     go.type = "submit";
     go.disabled = !n || !!local.length;
     foot.append(go);
@@ -956,7 +977,7 @@ function renderRemoteForm() {
     if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     const go = foot.querySelector("[type=submit]");
     go.disabled = true;
-    const projects = [...picked.values()];
+    const projects = chosen();
     const failed = [];
     let last = null;
     for (const p of projects) {
