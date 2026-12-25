@@ -98,14 +98,15 @@ func TestLastWords(t *testing.T) {
 }
 
 func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Remotes: remote.New(remote.Config{Home: t.TempDir()})})
+	m, home := newRemotes(t, func() error { return nil })
+	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
 	if _, err := a.RemoteSession(t.Context(), "claude-x", "retry", remote.SignIn{}); err == nil {
 		t.Error("nothing was set up")
 	}
 	count := filepath.Join(t.TempDir(), "runs")
-	m := adapter.Method{ID: "create", Title: "shop", Argv: []string{"sh", "-c", "echo run >>" + count + "; echo error: no network; exit 1"}}
+	setup := adapter.Method{ID: "create", Title: "shop", Argv: []string{"sh", "-c", "echo run >>" + count + "; echo error: no network; exit 1"}}
 	for range 2 {
-		id, err := a.startTool(t.Context(), "claude-x", m, nil)
+		id, err := a.startTool(t.Context(), "claude-x", setup, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

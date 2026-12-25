@@ -194,11 +194,17 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 		s.handleEvent(adapter.Event{Kind: adapter.EventURL, URL: m.Page})
 	}
 	readerDone := make(chan struct{})
+	over := make(chan struct{})
 	go func() {
 		defer close(readerDone)
 		buf := make([]byte, 8192)
 		for {
 			n, err := ptmx.Read(buf)
+			select {
+			case <-over:
+				return
+			default:
+			}
 			if n > 0 {
 				s.stir()
 				out := s.interceptTermQueries(buf[:n])
@@ -212,8 +218,14 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 	}()
 	go func() {
 		_ = cmd.Wait()
+		// Its last words may still have to be read. A program that it left
+		// behind can hold the terminal open for as long as it runs.
+		select {
+		case <-readerDone:
+		case <-time.After(lastWords):
+		}
+		close(over)
 		_ = ptmx.Close()
-		<-readerDone
 		s.outMu.Lock()
 		if s.release != nil {
 			s.release.Stop()
@@ -361,6 +373,10 @@ func (s *Session) consumeOutput(p []byte) {
 	}
 }
 
+// lastWords is how long the output of a command may take to arrive after its
+// end.
+const lastWords = time.Second
+
 // releaseAfter is how long output may pause before its held tail shows. A
 // command writes a token at once; a person types slower than this.
 const releaseAfter = 30 * time.Millisecond
@@ -476,6 +492,10 @@ func leadsTo(link string, domains []string) bool {
 
 func (s *Session) handleEvent(ev adapter.Event) {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
 	switch ev.Kind {
 	case adapter.EventURL:
 		if ev.URL == "" || s.seenURLs[ev.URL] || !leadsTo(ev.URL, s.method.Links) {
