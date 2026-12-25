@@ -60,7 +60,7 @@ func TestSetup(t *testing.T) {
 	t.Setenv("USER", "agent")
 	m := &machine{}
 	h, home := newHost(t, m, 1000)
-	notes, err := h.Setup(ctx, "me@example.com", "")
+	notes, err := h.Setup(ctx, "me@example.com", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestSetup(t *testing.T) {
 	}
 
 	m.polkit = true
-	if notes, err = h.Setup(ctx, "", ""); err != nil || strings.Contains(strings.Join(notes, "\n"), "enable-linger") {
+	if notes, err = h.Setup(ctx, "", "", ""); err != nil || strings.Contains(strings.Join(notes, "\n"), "enable-linger") {
 		t.Errorf("second setup: %v, %v", notes, err)
 	}
 	if again, _ := os.ReadFile(unitPath); string(again) != string(unit) {
@@ -87,11 +87,30 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+func TestSetupKeepsTheUpdateCheckOff(t *testing.T) {
+	h, home := newHost(t, &machine{}, 1000)
+	for _, step := range []struct {
+		asked string
+		off   bool
+	}{{"", false}, {"false", true}, {"", true}, {"true", false}, {"", false}} {
+		if _, err := h.Setup(context.Background(), "", "", step.asked); err != nil {
+			t.Fatal(err)
+		}
+		unit, err := os.ReadFile(filepath.Join(home, ".config/systemd/user/hauth.service"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off := strings.Contains(string(unit), `"HAUTH_CHECK_UPDATES=false"`); off != step.off {
+			t.Errorf("after setup with %q: off = %v", step.asked, off)
+		}
+	}
+}
+
 func TestSetupSaysWhyThePageDoesNotStart(t *testing.T) {
 	ctx := context.Background()
 	m := &machine{broken: "error: an older one\nthe page asks for its access key\nerror: listen tcp 127.0.0.1:43117: bind: address already in use\n"}
 	h, _ := newHost(t, m, 1000)
-	if notes, err := h.Setup(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "bind: address already in use. Another program") {
+	if notes, err := h.Setup(ctx, "", "", ""); err == nil || !strings.Contains(err.Error(), "bind: address already in use. Another program") {
 		t.Errorf("setup: %v, %v", notes, err)
 	}
 	for _, c := range h.Doctor(ctx) {
@@ -100,7 +119,7 @@ func TestSetupSaysWhyThePageDoesNotStart(t *testing.T) {
 		}
 	}
 	m.broken = "no reason in the log\n"
-	if _, err := h.Setup(ctx, "", ""); err == nil || !strings.Contains(err.Error(), "Job for hauth.service failed") {
+	if _, err := h.Setup(ctx, "", "", ""); err == nil || !strings.Contains(err.Error(), "Job for hauth.service failed") {
 		t.Errorf("without a reason: %v", err)
 	}
 }
@@ -108,11 +127,11 @@ func TestSetupSaysWhyThePageDoesNotStart(t *testing.T) {
 func TestSetupRefusals(t *testing.T) {
 	m := &machine{}
 	h, home := newHost(t, m, 0)
-	if _, err := h.Setup(context.Background(), "", ""); err == nil {
+	if _, err := h.Setup(context.Background(), "", "", ""); err == nil {
 		t.Error("root accepted")
 	}
 	h, home2 := newHost(t, m, 1000)
-	if _, err := h.Setup(context.Background(), "a\"\nExecStart=evil", ""); err == nil {
+	if _, err := h.Setup(context.Background(), "a\"\nExecStart=evil", "", ""); err == nil {
 		t.Error("owner with a line break accepted")
 	}
 	for _, d := range []string{home, home2} {
@@ -215,7 +234,7 @@ func TestProvision(t *testing.T) {
 		return nil
 	}
 	ctx := context.Background()
-	if err := h.Provision(ctx, "agent", "me@example.com", "", false, io.Discard); err != nil {
+	if err := h.Provision(ctx, "agent", "me@example.com", "", "", false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	calls := strings.Join(m.calls, "\n")
@@ -229,12 +248,12 @@ func TestProvision(t *testing.T) {
 		t.Errorf("setup ran as: %s", ran)
 	}
 	for _, bad := range []string{"root", "", "-x", "a b", "a;b"} {
-		if err := h.Provision(ctx, bad, "", "", false, io.Discard); err == nil {
+		if err := h.Provision(ctx, bad, "", "", "", false, io.Discard); err == nil {
 			t.Errorf("user %q accepted", bad)
 		}
 	}
 	h.cfg.UID = 1000
-	if err := h.Provision(ctx, "agent", "", "", false, io.Discard); err == nil {
+	if err := h.Provision(ctx, "agent", "", "", "", false, io.Discard); err == nil {
 		t.Error("accepted without root")
 	}
 }
@@ -279,7 +298,7 @@ func TestSetupListen(t *testing.T) {
 		{"", "127.0.0.1:8080", []string{"HAUTH_OWNER=me@example.com", "127.0.0.1:8080"}, []string{"HAUTH_LOCAL_ONLY"}},
 		{"none", "", []string{"HAUTH_LOCAL_ONLY=true", "127.0.0.1:8080"}, []string{"HAUTH_OWNER"}},
 	} {
-		notes, err := h.Setup(ctx, step.owner, step.listen)
+		notes, err := h.Setup(ctx, step.owner, step.listen, "")
 		if err != nil {
 			t.Fatalf("setup %+v: %v", step, err)
 		}
@@ -302,11 +321,11 @@ func TestSetupListen(t *testing.T) {
 	if err := os.Remove(filepath.Join(home, ".config/systemd/user/hauth.service")); err != nil {
 		t.Fatal(err)
 	}
-	if notes, err := h.Setup(ctx, "", ""); err != nil || !strings.Contains(strings.Join(notes, "\n"), "http://localhost:43117/#") {
+	if notes, err := h.Setup(ctx, "", "", ""); err != nil || !strings.Contains(strings.Join(notes, "\n"), "http://localhost:43117/#") {
 		t.Errorf("on loopback with a key: %v, %v", notes, err)
 	}
 	for _, bad := range [][2]string{{"me@example.com", "0.0.0.0:43117"}, {"", "0.0.0.0"}, {"", "0.0.0.0:99999"}, {"", "0.0.0.0:0"}, {"", "0.0.0.0:1\"\nExecStart=evil"}} {
-		if _, err := h.Setup(ctx, bad[0], bad[1]); err == nil {
+		if _, err := h.Setup(ctx, bad[0], bad[1], ""); err == nil {
 			t.Errorf("setup %q accepted", bad)
 		}
 	}
@@ -324,7 +343,7 @@ func TestIsPublic(t *testing.T) {
 func TestDoctorReadsTheKey(t *testing.T) {
 	ctx := context.Background()
 	h, home := newHost(t, &machine{linger: true, active: true}, 1000)
-	if _, err := h.Setup(ctx, "", "0.0.0.0:43117"); err != nil {
+	if _, err := h.Setup(ctx, "", "0.0.0.0:43117", ""); err != nil {
 		t.Fatal(err)
 	}
 	access := func() Level {

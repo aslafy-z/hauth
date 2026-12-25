@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -557,8 +558,20 @@ func TestProjects(t *testing.T) {
 	if err := os.Mkdir(odd, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("sh", "-c", strings.Replace(ReadOnly(odd), "sudo chown -R", "echo", 1)).Output(); err != nil || !strings.HasSuffix(string(out), " "+odd+"\n") {
+	if out, err := exec.Command("sh", "-c", strings.Replace(ReadOnly(odd), "chmod u+w", "echo", 1)).Output(); err != nil || string(out) != odd+"\n" {
 		t.Errorf("the command for %s names %q, %v", odd, out, err)
+	}
+	// Of somebody else: a new project takes the folder alone, not what others
+	// have in it.
+	theirs := "/usr"
+	if runtime.GOOS == "darwin" {
+		theirs = "/Library" // nobody can write in the other
+	}
+	if fix := ReadOnly(theirs); !strings.HasPrefix(fix, "sudo chown -R ") {
+		t.Errorf("for a project of root: %q", fix)
+	}
+	if err := creating(theirs, os.ErrPermission); !strings.Contains(err.Error(), "sudo chown ") || strings.Contains(err.Error(), "-R") {
+		t.Errorf("for a new project beside those of root: %v", err)
 	}
 }
 

@@ -20,7 +20,7 @@ var userName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // it creates the user the agents run as, lets that user's services run
 // without a login, installs Podman when asked, and runs `hauth setup` as that
 // user. Every step is skipped when already done.
-func (h *Host) Provision(ctx context.Context, name, owner, listen string, podman bool, out io.Writer) error {
+func (h *Host) Provision(ctx context.Context, name, owner, listen, checkUpdates string, podman bool, out io.Writer) error {
 	if h.cfg.UID != 0 {
 		return errors.New("--as needs root: run it with sudo")
 	}
@@ -61,6 +61,9 @@ func (h *Host) Provision(ctx context.Context, name, owner, listen string, podman
 	}
 	if listen != "" {
 		args = append(args, "--listen", listen)
+	}
+	if checkUpdates != "" {
+		args = append(args, "--check-updates="+checkUpdates)
 	}
 	if err := h.stream(ctx, out, "runuser", args...); err != nil {
 		return err

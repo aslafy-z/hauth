@@ -198,16 +198,17 @@ A Claude that a power cut or a full disk has damaged is installed again by itsel
 
 To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, which proposes a topic to subscribe to, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. It says each thing once for as long as it lasts, and again if hauth restarts meanwhile. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
 
-To move an agent to another place, or change what it may do, add it again with the new options.
+To change what an agent may do or see, tap "Change its settings" on its page, or run `hauth remote add` again for the same project with the new options. An agent in a cluster is only changed with the command.
 
 ## Update
 
 At the bottom, the page says when a newer hauth is out, with a link to what it brings. Your settings, projects, sign-ins and agents stay.
 
 - **On a server:** run the install commands again. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out. Agents go on working meanwhile.
+- **On a Mac, or without systemd:** run the install command again, then stop `hauth agent` and start it again. Agents stop and start with it.
 - **In one container:** `docker pull ghcr.io/aslafy-z/hauth-server`, `docker stop hauth`, `docker rm hauth`, then the same `docker run`. With Compose: `docker compose pull && docker compose up -d`. Agents stop and start again.
 
-To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. `HAUTH_CHECK_UPDATES=false`, or `hauth agent --check-updates=false`, turns it off. Claude has its own updates, [per agent](#day-to-day).
+To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. To turn it off: `sudo -iu agent hauth setup --check-updates=false` on a server, which later updates keep, or `HAUTH_CHECK_UPDATES=false` in the environment of the container or of `hauth agent`. Claude has its own updates, [per agent](#day-to-day).
 
 ## Uninstall
 

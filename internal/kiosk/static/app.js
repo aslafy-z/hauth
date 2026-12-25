@@ -197,7 +197,7 @@ function renderList() {
   for (const h of state.statuses) {
     const row = el("button", "row");
     row.type = "button";
-    row.dataset.name = h.name;
+    row.dataset.key = h.name;
     const name = el("span", "name", nameOf(h.name));
     name.append(el("span", "account", h.account || ABOUT[h.name] || ""));
     const [word, tone] = shortState(h);
@@ -238,9 +238,13 @@ function closeSheet() {
 // A redraw removes what had the focus. It goes to the same control when there
 // still is one, or else to the title of the sheet: the keyboard goes on from
 // there, and a screen reader tells where it is.
-const saysOf = (e) => e.id || (e.querySelector(".name, .title") || e).textContent;
-const alike = (gone, root) => [...root.querySelectorAll("button, a, input, summary")]
-  .find((e) => !e.disabled && e.offsetParent && saysOf(e) === saysOf(gone));
+// Controls that say the same but do not do the same carry a key.
+const saysOf = (e) => e.id || e.dataset.key || (e.querySelector(".name, .title") || e).textContent;
+const alike = (gone, root) => {
+  const same = [...root.querySelectorAll("button, a, input, summary")]
+    .filter((e) => !e.disabled && e.offsetParent && saysOf(e) === saysOf(gone));
+  return same.length === 1 ? same[0] : null;
+};
 let held;
 document.addEventListener("focusin", (e) => { held = e.target; });
 new MutationObserver(() => {

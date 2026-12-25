@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -28,7 +29,7 @@ func newHost(home string) (*host.Host, error) {
 func newSetupCmd(f *rootFlags) *cobra.Command {
 	var (
 		owner, user, listen string
-		podman              bool
+		podman, updates     bool
 	)
 	cmd := &cobra.Command{
 		Use:   "setup",
@@ -48,10 +49,14 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if user != "" {
-				return h.Provision(cmd.Context(), user, owner, listen, podman, cmd.OutOrStdout())
+			check := os.Getenv("HAUTH_CHECK_UPDATES")
+			if cmd.Flags().Changed("check-updates") {
+				check = strconv.FormatBool(updates)
 			}
-			notes, err := h.Setup(cmd.Context(), owner, listen)
+			if user != "" {
+				return h.Provision(cmd.Context(), user, owner, listen, check, podman, cmd.OutOrStdout())
+			}
+			notes, err := h.Setup(cmd.Context(), owner, listen, check)
 			if err != nil {
 				return err
 			}
@@ -63,6 +68,7 @@ func newSetupCmd(f *rootFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to open the page, e.g. you@example.com; \"none\" drops the one there was")
 	cmd.Flags().StringVar(&listen, "listen", "", "address and port of the page, e.g. 0.0.0.0:43117 to open it from your network with an access key")
+	cmd.Flags().BoolVar(&updates, "check-updates", true, "ask GitHub once a day whether a newer hauth is out, to say so on the page; what was chosen last stays")
 	cmd.Flags().StringVar(&user, "as", "", "as root: create this user if needed and set hauth up for it")
 	cmd.Flags().BoolVar(&podman, "podman", false, "with --as: also install Podman, for sandboxes")
 	return cmd
