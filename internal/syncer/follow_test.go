@@ -509,3 +509,75 @@ func TestRenewedUnderTheEyesOfTheLoop(t *testing.T) {
 		})
 	}
 }
+
+// What a sign-in starts from is not a file that a CLI is about to write.
+func TestRenewedAsASignInStarts(t *testing.T) {
+	ctx := context.Background()
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	ws := newWorkspace(t, st, "one")
+	const debounce = 150 * time.Millisecond
+	ws.sync = syncer.New(syncer.Config{Store: st, User: "alice", Instance: ws.name, Home: ws.home, StateDir: ws.state, Debounce: debounce})
+	ws.writeCreds(t, fa, "v1")
+	if err := ws.sync.Adopt(ctx, fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(ws.credPath(fa), 0); err != nil {
+		t.Fatal(err)
+	}
+	wrote := make(chan error, 1)
+	time.AfterFunc(debounce/3, func() { wrote <- os.WriteFile(ws.credPath(fa), []byte("v2"), 0o600) })
+	held, err := ws.sync.Hold(ctx, fa.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.Release()
+	if err := <-wrote; err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := st.Get(ctx, "alice", fa.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := bundle.Open(b)
+	if got := string(files[fa.Paths()[0]]); err != nil || got != "v2" || ws.readCreds(t, fa) != "v2" {
+		t.Errorf("stored %q, here %q, %v", got, ws.readCreds(t, fa), err)
+	}
+}
+
+// Someone who signed out with the CLI itself does not slow down each look.
+func TestSignedOutByHandIsNotLookedAtTwice(t *testing.T) {
+	ctx := context.Background()
+	const debounce = 2 * time.Second
+	for _, out := range []string{"of one", "of all"} {
+		a := newServersAdapter(adapter.RefreshRotating)
+		st := file.New(t.TempDir())
+		ws := newWorkspace(t, st, "one")
+		ws.sync = syncer.New(syncer.Config{Store: st, User: "alice", Instance: ws.name, Home: ws.home, StateDir: ws.state, Debounce: debounce})
+		ws.put(t, a, "a=1 b=1")
+		if err := ws.sync.Adopt(ctx, a.Name()); err != nil {
+			t.Fatal(err)
+		}
+		path := ws.credPath(a.fakeAdapter)
+		if out == "of all" {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			ws.put(t, a, "a=1")
+			before := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(path, before, before); err != nil {
+				t.Fatal(err)
+			}
+		}
+		began := time.Now()
+		for range 3 {
+			if err := ws.sync.Follow(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if took := time.Since(began); took >= debounce {
+			t.Errorf("signed out %s: three looks took %s", out, took)
+		}
+	}
+}
