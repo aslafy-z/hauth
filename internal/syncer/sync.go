@@ -113,8 +113,13 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	}
 	c.base = maps.Clone(c.record.Logins)
 	if h.mine == nil && !maps.Equal(c.here, c.base) {
-		if h.settled && (!s.settled(a, read) || c.lacks() && s.moves(ctx, a, c.local)) {
+		if h.settled && !s.settled(a, read) {
 			return false, nil
+		}
+		if c.emptied() {
+			if err := s.lookAgain(ctx, a, c.local); err != nil {
+				return false, err
+			}
 		}
 		if c.managed && c.cutLine() {
 			return false, fmt.Errorf("a login file of %s ends in the middle of a line", name)
@@ -306,10 +311,11 @@ func set(logins map[string]string, name, hash string) {
 	}
 }
 
-// lacks reports whether a login that was here is gone.
-func (c *comparison) lacks() bool {
-	for login := range c.base {
-		if c.here[login] == "" {
+// emptied reports whether a login file is there with nothing in it, as one that
+// a CLI is about to write. A sign-out does not leave that.
+func (c *comparison) emptied() bool {
+	for _, content := range only(c.a, c.local) {
+		if len(content) == 0 {
 			return true
 		}
 	}
@@ -642,17 +648,20 @@ func (s *Syncer) lockFiles(ctx context.Context, a adapter.Adapter) (unlock func(
 	return common.LockCLI(ctx, s.cfg.Home, a.Name())
 }
 
-// moves looks at the files of a CLI again after a moment, and reports whether
-// they changed. The date of a file tells too little about one that a CLI
-// empties: for an instant it is empty, with the date it had before.
-func (s *Syncer) moves(ctx context.Context, a adapter.Adapter, seen map[string][]byte) bool {
+// lookAgain returns errMoved when the files of a CLI change within a moment.
+// The date of a file tells too little about one that a CLI empties: for an
+// instant it is empty, with the date it had before.
+func (s *Syncer) lookAgain(ctx context.Context, a adapter.Adapter, seen map[string][]byte) error {
 	select {
 	case <-ctx.Done():
-		return true
+		return ctx.Err()
 	case <-time.After(s.cfg.Debounce):
 	}
 	now, err := bundle.Read(s.cfg.Home, a.Paths())
-	return err != nil || !maps.EqualFunc(now, seen, bytes.Equal)
+	if err == nil && !maps.EqualFunc(now, seen, bytes.Equal) {
+		return errMoved
+	}
+	return err
 }
 
 // settled reports whether the CLI had finished writing its files at that time.
