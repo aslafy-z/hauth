@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,23 +9,33 @@ import (
 )
 
 func TestNameUser(t *testing.T) {
-	const image = "root:x:0:0:root:/root:/bin/bash\nagent:x:1000:1000::/home/agent:/bin/sh\n"
+	const (
+		root  = "root:x:0:0:root:/root:/bin/bash\n"
+		web   = "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n"
+		image = root + web + "agent:x:1000:1000::/home/agent:/bin/sh\n"
+	)
 	for name, tc := range map[string]struct {
 		passwd    string
+		mode      os.FileMode
 		uid       int
+		kept      string
 		home, now string
 	}{
-		"a NAS user":      {image, 1026, "/home/agent", "root:x:0:0:root:/root:/bin/bash\nagent:x:1026:100::/home/agent:/bin/sh\n"},
-		"the image's own": {image, 1000, "", image},
-		"root":            {image, 0, "", image},
-		"another image":   {"root:x:0:0:root:/root:/bin/bash\n", 1026, "", "root:x:0:0:root:/root:/bin/bash\n"},
-		"no last newline": {strings.TrimSpace(image), 1026, "/home/agent", "root:x:0:0:root:/root:/bin/bash\nagent:x:1026:100::/home/agent:/bin/sh"},
+		"a NAS user":                   {image, 0o666, 1026, "", "/home/agent", root + web + "agent:x:1026:100::/home/agent:/bin/sh\n"},
+		"the image's own":              {image, 0o666, 1000, "", "", image},
+		"a user of the system":         {image, 0o666, 33, "", "/home/agent", root + "www-data:x:33:33:www-data:/home/agent:/bin/sh\nagent:x:1000:1000::/home/agent:/bin/sh\n"},
+		"root":                         {image, 0o666, 0, "", "/home/agent", "root:x:0:0:root:/home/agent:/bin/sh\n" + web + "agent:x:1000:1000::/home/agent:/bin/sh\n"},
+		"root, with a volume on /root": {image, 0o666, 0, "/root", "", image},
+		"root of a machine":            {image, 0o644, 0, "", "", image},
+		"an unknown user of a machine": {image, 0o644, 1026, "", "", image},
+		"another image":                {root, 0o666, 1026, "", "", root},
+		"no last newline":              {strings.TrimSpace(image), 0o666, 1026, "", "/home/agent", root + web + "agent:x:1026:100::/home/agent:/bin/sh"},
 	} {
 		file := filepath.Join(t.TempDir(), "passwd")
-		if err := os.WriteFile(file, []byte(tc.passwd), 0o600); err != nil {
+		if err := errors.Join(os.WriteFile(file, []byte(tc.passwd), 0o600), os.Chmod(file, tc.mode)); err != nil {
 			t.Fatal(err)
 		}
-		home, err := nameUser(file, tc.uid, 100)
+		home, err := nameUser(file, tc.uid, 100, func(home string) bool { return home == tc.kept })
 		if err != nil || home != tc.home {
 			t.Errorf("%s: %q, %v", name, home, err)
 		}
@@ -35,12 +46,13 @@ func TestNameUser(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root writes anywhere")
 	}
+	// As in a container that is read-only: the home is right all the same.
 	file := filepath.Join(t.TempDir(), "passwd")
-	if err := os.WriteFile(file, []byte(image), 0o400); err != nil {
+	if err := errors.Join(os.WriteFile(file, []byte(image), 0o600), os.Chmod(file, 0o442)); err != nil {
 		t.Fatal(err)
 	}
-	if home, err := nameUser(file, 1026, 100); err == nil || home != "" {
-		t.Errorf("a system's own passwd: %q, %v", home, err)
+	if home, err := nameUser(file, 1026, 100, func(string) bool { return false }); err == nil || home != "/home/agent" {
+		t.Errorf("a file that cannot change: %q, %v", home, err)
 	}
 }
 

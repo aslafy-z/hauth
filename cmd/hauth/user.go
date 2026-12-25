@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,35 +11,51 @@ import (
 // containerUser is the user that hauth's images have.
 const containerUser = "agent"
 
-// nameUser gives an unknown user the name and home of the image's own, in a
-// passwd file that anybody may write. `docker run --user 1026:100` starts
-// hauth as such a user, for whom ssh, sudo and Python refuse to work. It
-// returns the home, or nothing when there is no name to give.
-func nameUser(passwd string, uid, gid int) (home string, err error) {
+// nameUser gives the user that `docker run --user` chose the home of the
+// image's own, and its name when the image does not know them: ssh, sudo and
+// Python refuse to work for somebody without a name. A home that keep wants
+// stays. It returns the new home, or nothing; with an error, the home is good
+// and the name is missing.
+//
+// Only hauth's image lets anybody write its passwd file. That of a machine is
+// never touched, even by root.
+func nameUser(passwd string, uid, gid int, keep func(home string) bool) (home string, err error) {
+	info, err := os.Stat(passwd)
+	if err != nil || info.Mode()&0o002 == 0 {
+		return "", err
+	}
 	raw, err := os.ReadFile(passwd)
 	if err != nil {
 		return "", err
 	}
-	lines := strings.SplitAfter(string(raw), "\n")
-	named := -1
-	for i, line := range lines {
-		f := strings.Split(line, ":")
-		if len(f) != 7 {
-			continue
-		}
-		if f[2] == strconv.Itoa(uid) {
-			return "", nil
-		}
-		if f[0] == containerUser {
-			f[2], f[3] = strconv.Itoa(uid), strconv.Itoa(gid)
-			lines[i], home, named = strings.Join(f, ":"), f[5], i
-		}
+	users := [][]string{}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		users = append(users, strings.Split(line, ":"))
 	}
-	if named < 0 {
+	find := func(field int, value string) []string {
+		i := slices.IndexFunc(users, func(f []string) bool { return len(f) == 7 && f[field] == value })
+		if i < 0 {
+			return nil
+		}
+		return users[i]
+	}
+	own, known := find(0, containerUser), find(2, strconv.Itoa(uid))
+	switch {
+	case own == nil:
 		return "", nil
+	case known == nil:
+		own[2], own[3] = strconv.Itoa(uid), strconv.Itoa(gid)
+	case known[0] == containerUser || keep(known[5]):
+		return "", nil
+	default:
+		known[5], known[6] = own[5], own[6]
 	}
-	if err := os.WriteFile(passwd, []byte(strings.Join(lines, "")), 0o644); err != nil {
-		return "", fmt.Errorf("give the user %d a name: %w", uid, err)
+	lines := make([]string, len(users))
+	for i, f := range users {
+		lines[i] = strings.Join(f, ":")
 	}
-	return home, nil
+	if err := os.WriteFile(passwd, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		return own[5], fmt.Errorf("the user %d has no name here, and ssh and sudo refuse to work without: %w", uid, err)
+	}
+	return own[5], nil
 }

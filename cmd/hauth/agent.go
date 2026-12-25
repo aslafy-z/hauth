@@ -42,9 +42,14 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				return remote.RunAsInit(os.Args)
 			}
 			logf := log.New(os.Stderr, "", log.LstdFlags).Printf
-			// Without a name, setup says what to do.
-			if home, err := nameUser("/etc/passwd", os.Getuid(), os.Getgid()); err == nil && home != "" {
-				if err := os.Setenv("HOME", home); err != nil {
+			home, err := nameUser("/etc/passwd", os.Getuid(), os.Getgid(), func(home string) bool {
+				return os.Getenv("HOME") != home || remote.OnVolume(home) // somebody chose it
+			})
+			if err != nil {
+				logf("%v", err)
+			}
+			if home != "" {
+				if err := errors.Join(os.Setenv("HOME", home), os.Setenv("USER", containerUser)); err != nil {
 					return err
 				}
 			}
@@ -174,7 +179,6 @@ func writable(home string) error {
 // whoseHome says how to make a home directory writable, where hauth cannot
 // save in dir.
 func whoseHome(home, dir string) string {
-	const nobody = 65534 // also any user that a container does not have
 	var st syscall.Stat_t
 	for syscall.Stat(dir, &st) != nil && dir != home {
 		dir = filepath.Dir(dir)
@@ -187,9 +191,10 @@ func whoseHome(home, dir string) string {
 		return fmt.Sprintf("%s belongs to hauth's user, so something else refuses. With SELinux, mount it with :Z, as in -v <folder>:%s:Z", dir, home)
 	case st.Uid == 0 && keep != "":
 		return fmt.Sprintf("%s is yours and not hauth's: start the container with %s", dir, keep)
-	case st.Uid == 0, st.Uid == nobody:
-		uid, gid = remote.OnMachine()
-		return fmt.Sprintf("%s has to belong to hauth's user: sudo chown %d:%d <folder>, on the machine it is mounted from if this is a container", home, uid, gid)
+	case st.Uid == 0, st.Uid == remote.Unmapped:
+		return fmt.Sprintf("%s has to belong to hauth's user: sudo chown %s <folder>, on the machine it is mounted from if this is a container", home, remote.OnMachine())
+	case remote.IsStarter():
+		return fmt.Sprintf("%s has files of the user %d. To hand them over, end its mount with :U once, as in -v hauth:%s:U", home, st.Uid, home)
 	case dir != home:
 		return fmt.Sprintf("%s belongs to the user %d, and hauth runs as %d: as root, chown -R %d:%d %s", dir, st.Uid, uid, uid, gid, home)
 	}

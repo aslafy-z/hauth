@@ -17,6 +17,24 @@ func (m *Manager) Unkept() bool {
 	return err == nil && err2 == nil && inContainer() && !onVolume(string(mounts), home)
 }
 
+// OnVolume reports whether a folder outlives the container.
+func OnVolume(dir string) bool {
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	return err == nil && onVolume(string(mounts), dir)
+}
+
+// onOwnMount reports whether what a folder is mounted with belongs to this
+// user: hauth's volume, and not a folder of the machine.
+func onOwnMount(dir string) bool {
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	at, _ := mountOf(string(mounts), dir)
+	var st unix.Stat_t
+	return unix.Stat(at, &st) == nil && int(st.Uid) == os.Getuid()
+}
+
 func inContainer() bool {
 	for _, mark := range []string{"/.dockerenv", "/run/.containerenv"} {
 		if _, err := os.Stat(mark); err == nil {
@@ -31,7 +49,13 @@ func inContainer() bool {
 // other than memory. The disk alone does not tell: a volume may be a folder of
 // the one that holds the container. See proc_pid_mountinfo(5).
 func onVolume(mounts, dir string) bool {
-	at, kind := "/", ""
+	at, kind := mountOf(mounts, dir)
+	return at != "/" && kind != "tmpfs"
+}
+
+// mountOf finds where what holds a folder is mounted, and its file system.
+func mountOf(mounts, dir string) (at, kind string) {
+	at = "/"
 	for line := range strings.Lines(mounts) {
 		mount, source, _ := strings.Cut(line, " - ")
 		f, src := strings.Fields(mount), strings.Fields(source)
@@ -43,7 +67,7 @@ func onVolume(mounts, dir string) bool {
 			at, kind = point, src[0]
 		}
 	}
-	return at != "/" && kind != "tmpfs"
+	return at, kind
 }
 
 // unescape reads a path where a space is \040.
