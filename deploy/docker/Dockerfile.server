@@ -17,7 +17,7 @@ RUN printf '[include]\n\tpath = ~/.config/git/hauth/names\n' > /etc/gitconfig
 USER 1000:1000
 
 EXPOSE 43117
-HEALTHCHECK --interval=30s --start-period=10s CMD a=$HAUTH_LISTEN; \
+HEALTHCHECK --interval=30s --start-period=10s CMD a=${HAUTH_LISTEN:-127.0.0.1:43117}; \
   case "$a" in 0.0.0.0:*|"[::]":*|:*) a=localhost:${a##*:} ;; esac; \
   curl -gfsS --noproxy "*" -o /dev/null "http://$a/healthz"
 
