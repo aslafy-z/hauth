@@ -8,6 +8,12 @@ ENV HAUTH_STORE=none \
     HAUTH_INSTALL=claude \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# `docker run --user 1026:100`: that user gets a name when hauth starts, and can
+# write in a new volume, which takes the permissions of the home directory.
+USER root
+RUN chmod a+w /etc/passwd && chmod -R a+rwX /home/agent
+USER 1000:1000
+
 EXPOSE 43117
 HEALTHCHECK --interval=30s --start-period=10s CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:43117/healthz"]
 
