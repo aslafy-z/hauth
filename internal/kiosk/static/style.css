@@ -654,6 +654,20 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
   flex-wrap: wrap;
 }
 
+.keybar .key.word { flex-basis: 64px; }
+.paste-box {
+  width: 100%;
+  flex: none;
+  margin-top: 8px;
+  padding: 7px 12px;
+  border: 1px solid var(--brass);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 16px var(--mono);
+  resize: none;
+}
+
 .keybar .key {
   flex: 1;
   min-width: 34px;
