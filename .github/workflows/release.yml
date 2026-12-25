@@ -99,12 +99,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           image="ghcr.io/aslafy-z/hauth-sandbox:${TAG#v}"
+          about=github.com/aslafy-z/hauth/internal/version
+          flags="-s -w -X ${about}.Version=${TAG#v} -X ${about}.Commit=${GITHUB_SHA} -X ${about}.Date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           go run ./cmd/hauth remote containerfile > Containerfile.sandbox
           for arch in amd64 arm64; do
             mkdir -p "sandbox/${arch}"
-            CGO_ENABLED=0 GOARCH="${arch}" go build -trimpath \
-              -ldflags "-s -w -X github.com/aslafy-z/hauth/internal/version.Version=${TAG#v}" \
-              -o "sandbox/${arch}/hauth" ./cmd/hauth
+            CGO_ENABLED=0 GOARCH="${arch}" go build -trimpath -ldflags "${flags}" -o "sandbox/${arch}/hauth" ./cmd/hauth
             docker buildx build --platform "linux/${arch}" --provenance=false --push \
               --label org.opencontainers.image.source=https://github.com/aslafy-z/hauth \
               --file Containerfile.sandbox --tag "${image}-${arch}" "sandbox/${arch}"

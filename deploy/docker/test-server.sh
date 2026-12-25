@@ -34,7 +34,7 @@ docker build -q -t hauth-sandbox:test -f "$work/Containerfile" "$work" >/dev/nul
 docker build -q -t hauth-server:test --build-arg BASE=hauth-sandbox:test -f deploy/docker/Dockerfile.server "$work" >/dev/null
 
 start() {
-  docker run -d --name "$name" -p 127.0.0.1::43117 -e HAUTH_INSTALL= -v "$name:/home/agent" hauth-server:test >/dev/null
+  docker run -d --name "$name" -p 127.0.0.1::43117 -e HAUTH_INSTALL= -v "$name:/home/agent" "${1:-hauth-server:test}" >/dev/null
   url="http://$(docker port "$name" 43117/tcp)"
   until_ok curl -fsS "$url/healthz" || fail "the page does not answer"
 }
@@ -61,7 +61,8 @@ esac
 echo 'https://claude.ai/code?environment=env_test'
 exec sleep 100000
 S
-docker exec -i "$name" sh -c 'mkdir -p ~/.local/bin ~/projects/shop && cat >~/.local/bin/claude && chmod +x ~/.local/bin/claude' <"$work/claude"
+claude() { docker exec -i "$name" sh -c 'mkdir -p ~/.local/bin ~/projects/shop && cat >~/.local/bin/claude && chmod +x ~/.local/bin/claude' <"$work/claude"; }
+claude
 docker exec "$name" claude --version | grep -q 'Claude Code' || fail "docker exec does not find the CLIs"
 docker exec "$name" hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts"
 until_ok running || fail "the agent does not run"
@@ -100,5 +101,22 @@ docker rm "$name" >/dev/null
 start
 until_ok running || fail "the agent does not come back in a new container with the same volume"
 [ "$(docker exec "$name" hauth link)" = "$link" ] || fail "the access key changed"
+
+# An update: the published image, then this one with the same volume.
+published=ghcr.io/aslafy-z/hauth-server
+docker rm -f "$name" >/dev/null && docker volume rm "$name" >/dev/null
+docker pull -q "$published" >/dev/null || fail "no published image to update from"
+start "$published"
+claude
+docker exec "$name" hauth remote add claude projects/shop --name "My shop" --access full --yes >/dev/null || fail "no agent starts in the published image"
+link="$(docker exec "$name" hauth link)"
+agent() { docker exec "$name" sh -c 'cat ~/.config/systemd/user/hauth-remote-claude-shop-*.service' | sed -n '/^\[X-Hauth\]/,$p'; }
+before="$(agent)"
+grep -q 'My shop' <<<"$before" || fail "the settings of the agent are not where this test reads them"
+docker rm -f "$name" >/dev/null
+start
+until_ok running || fail "the agent does not come back after an update"
+[ "$(agent)" = "$before" ] || fail "an update changed the agent's settings"
+[ "$(docker exec "$name" hauth link)" = "$link" ] || fail "an update changed the access key"
 
 echo "ok"
