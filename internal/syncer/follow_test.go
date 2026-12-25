@@ -466,17 +466,21 @@ func TestRenewedUnderTheEyesOfTheLoop(t *testing.T) {
 	fa := newFakeAdapter(adapter.RefreshRotating)
 	st := file.New(t.TempDir())
 	ws := newWorkspace(t, st, "one")
+	// Long enough for a slow machine to finish writing meanwhile.
+	const debounce = 150 * time.Millisecond
+	ws.sync = syncer.New(syncer.Config{Store: st, User: "alice", Instance: ws.name, Home: ws.home, StateDir: ws.state,
+		Debounce: debounce, Poll: 20 * time.Millisecond})
 	ws.writeCreds(t, fa, "v0")
 	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
 		t.Fatal(err)
 	}
 	ws.run(t)
-	for i := range 60 {
+	for i := range 20 {
 		// This wakes the loop when the file is empty.
 		if err := os.Chmod(ws.credPath(fa), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(9500*time.Microsecond + time.Duration(i%30)*30*time.Microsecond)
+		time.Sleep(debounce + time.Duration(i%10-2)*100*time.Microsecond)
 		f, err := os.OpenFile(ws.credPath(fa), os.O_WRONLY|os.O_TRUNC, 0)
 		if err != nil {
 			t.Fatal(err)

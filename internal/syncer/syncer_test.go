@@ -83,7 +83,12 @@ func (ws *workspace) writeCreds(t *testing.T, a *fakeAdapter, content string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	if to, err := filepath.EvalSymlinks(p); err == nil {
+		p = to
+	}
+	// In one step: a slow machine can take longer than the short debounce of
+	// these tests between emptying a file and writing it.
+	if err := errors.Join(os.WriteFile(p+".new", []byte(content), 0o600), os.Rename(p+".new", p)); err != nil {
 		t.Fatal(err)
 	}
 }

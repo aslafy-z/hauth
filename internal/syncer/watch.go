@@ -217,7 +217,7 @@ func (s *Syncer) unsettled() time.Duration {
 		if _, ok := source.LoadRestored(s.cfg.StateDir, a.Name()); !ok {
 			continue
 		}
-		if src, _ := source.Resolve(a, s.cfg.Home, s.cfg.StateDir); src == adapter.SourceFileExternal && !s.settled(a) {
+		if src, _ := source.Resolve(a, s.cfg.Home, s.cfg.StateDir); src == adapter.SourceFileExternal && !s.settled(a, time.Now()) {
 			return s.cfg.Debounce
 		}
 	}
