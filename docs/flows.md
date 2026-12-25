@@ -3,11 +3,10 @@
 One section per CLI: the flow hauth drives, the env vars that short-circuit it, and the verification status of the detector fixtures.
 
 > [!WARNING]
-> Verification status matters here. Detector rules match exact CLI prompt
-> text. The fixtures under `testdata/` are currently synthetic: written from
-> upstream documentation and issue trackers, not recorded from live runs.
-> Each section states what still needs a recorded transcript. Re-recording in
-> a real workspace is the highest-priority follow-up for every adapter.
+> Detector rules match the exact words of each CLI. Some of the fixtures under
+> `testdata/` are recorded from real runs, the others are written from upstream
+> documentation: each section says which. None is a completed sign-in, so what
+> a CLI prints once it is signed in is the least certain part.
 
 ## gh (GitHub CLI)
 
@@ -51,7 +50,7 @@ Verified against claude 2.1.357 on Debian 13 (refused login recorded; a complete
 - Files: `~/.codex/auth.json`. Sync policy: rotating (the CLI refreshes tokens on its own).
 - Logout: `codex logout`.
 - Status probe: expensive probe runs `codex login status`.
-- Fixture status: synthetic. Needs a recorded device-auth transcript and confirmation of current flag names.
+- Fixture status: synthetic. The daily contract test checks that the link of the current release is found.
 
 ## opencode
 
