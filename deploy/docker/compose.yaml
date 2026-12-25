@@ -13,6 +13,7 @@ services:
       - home:/home/agent
     environment:
       HAUTH_INSTALL: claude # or claude,codex
+      # HAUTH_PACKAGES: nodejs,npm # Debian packages that your agents need
 
 volumes:
   home:

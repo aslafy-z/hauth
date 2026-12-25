@@ -55,7 +55,7 @@ docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
 - opencode listens on `127.0.0.1:4096` inside the container. To reach it, run the container with `--network host` in place of `-p`, then give that port an address.
-- An agent that sees the whole server can install packages with `sudo apt`, which last until the container is made again. To keep them, or to give them to agents that see only their project, build your own image from this one.
+- For more tools, name their Debian packages: `-e HAUTH_PACKAGES=nodejs,npm` (from 0.3.1). hauth installs them each time the container is made, and all agents have them, those that see only their project too. What an agent installs with `sudo apt` lasts until the container is made again. For anything else, build your own image from this one.
 
 ### Without systemd
 

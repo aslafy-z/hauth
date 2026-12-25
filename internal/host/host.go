@@ -470,6 +470,11 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	if h.cfg.Remotes.Unkept() {
 		add(Warn, "volume", "sign-ins, agents and projects are lost with this container", "run it with a volume: -v hauth:"+h.cfg.Home)
 	}
+	if missing, err := missingPackages(ctx, h.cfg.Runner, os.Getenv(PackagesEnv)); err != nil {
+		add(Warn, "packages", err.Error(), "change "+PackagesEnv)
+	} else if len(missing) > 0 {
+		add(Warn, "packages", "not installed: "+strings.Join(missing, " "), "read the log of hauth: it may still be busy. To try again, restart it")
+	}
 
 	author, own := h.cfg.Remotes.Author(ctx, ""), h.cfg.Remotes.OwnAuthor(ctx)
 	sites := h.cfg.Remotes.Sites()
