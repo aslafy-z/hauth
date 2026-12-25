@@ -45,9 +45,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				return remote.RunAsInit(os.Args)
 			}
 			logf := log.New(os.Stderr, "", log.LstdFlags).Printf
-			home, err := nameUser("/etc/passwd", os.Getuid(), os.Getgid(), func(home string) bool {
-				return os.Getenv("HOME") != home || remote.OnVolume(home) // somebody chose it
-			})
+			home, err := nameUser("/etc/passwd", os.Getuid(), os.Getgid(), os.Getenv("HOME"), remote.OnVolume)
 			if err != nil {
 				logf("%v", err)
 			}

@@ -13,13 +13,13 @@ const containerUser = "agent"
 
 // nameUser gives the user that `docker run --user` chose the home of the
 // image's own, and its name when the image does not know them: ssh, sudo and
-// Python refuse to work for somebody without a name. A home that keep wants
-// stays. It returns the new home, or nothing; with an error, the home is good
-// and the name is missing.
+// Python refuse to work for somebody without a name. A home that was chosen, or
+// that a volume keeps, stays. It returns the new home, or nothing; with an
+// error, the home is good and the name is missing.
 //
 // Only hauth's image lets anybody write its passwd file. That of a machine is
 // never touched, even by root.
-func nameUser(passwd string, uid, gid int, keep func(home string) bool) (home string, err error) {
+func nameUser(passwd string, uid, gid int, chosen string, onVolume func(home string) bool) (home string, err error) {
 	info, err := os.Stat(passwd)
 	if err != nil || info.Mode()&0o002 == 0 {
 		return "", err
@@ -45,7 +45,10 @@ func nameUser(passwd string, uid, gid int, keep func(home string) bool) (home st
 		return "", nil
 	case known == nil:
 		own[2], own[3] = strconv.Itoa(uid), strconv.Itoa(gid)
-	case known[0] == containerUser || keep(known[5]):
+		if chosen != "" && chosen != "/" { // where Docker puts those it does not know
+			own[5] = chosen
+		}
+	case known[0] == containerUser || chosen != known[5] || onVolume(known[5]):
 		return "", nil
 	default:
 		known[5], known[6] = own[5], own[6]

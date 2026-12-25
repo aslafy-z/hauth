@@ -49,9 +49,12 @@ func InstallPackages(ctx context.Context, run common.Runner, list string, logf f
 		return
 	}
 	logf("packages: installing %s", strings.Join(missing, " "))
+	// A container that was stopped meanwhile leaves some unpacked only, and apt
+	// then refuses to work.
+	_, _, _, _ = run(ctx, "sudo", "-n", "env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--configure", "-a")
 	// An agent may be using apt too: wait for it.
 	apt := []string{"-n", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-q", "-y", "-o", "DPkg::Lock::Timeout=600"}
-	for _, args := range [][]string{{"-o", "APT::Update::Error-Mode=any", "update"}, append([]string{"install", "--no-install-recommends"}, missing...)} {
+	for _, args := range [][]string{{"-o", "APT::Update::Error-Mode=any", "update"}, append([]string{"install", "--fix-broken", "--no-install-recommends"}, missing...)} {
 		_, stderr, code, err := run(ctx, "sudo", slices.Concat(apt, args)...)
 		if err == nil && code != 0 {
 			err = errors.New(aptError(stderr))
