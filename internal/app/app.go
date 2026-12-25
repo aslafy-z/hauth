@@ -491,7 +491,23 @@ func (a *App) CancelSession(ctx context.Context, sessionID string) error {
 
 // Logout implements kiosk.Controller. Order: CLI-native logout first (the
 // adapter does that), then store cleanup when the credentials were ours.
+// The agents that worked with this login stop.
 func (a *App) Logout(ctx context.Context, harness string) error {
+	var held error
+	err := a.logout(ctx, harness, func() {
+		if a.cfg.Remotes == nil {
+			return
+		}
+		ctx, cancel := detached(ctx)
+		defer cancel()
+		held = a.cfg.Remotes.DropLogin(ctx, func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
+		a.remotesChanged()
+	})
+	return errors.Join(err, held)
+}
+
+// logout calls ended once the login is gone from here, whatever else fails.
+func (a *App) logout(ctx context.Context, harness string, ended func()) error {
 	ad, ok := adapter.Get(harness)
 	if !ok {
 		return fmt.Errorf("no CLI is named %q", harness)
@@ -507,6 +523,7 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		return err
 	}
 	defer func() {
+		ended()
 		a.accountsChanged()
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
@@ -618,9 +635,9 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 
 // Relogin implements kiosk.Controller: logout, then the default method, as
 // one operation so the user never ends up half logged out. The logins to other
-// servers than the default one stay.
+// servers than the default one stay, and agents at work go on.
 func (a *App) Relogin(ctx context.Context, harness string) (string, error) {
-	out := func() error { return a.Logout(ctx, harness) }
+	out := func() error { return a.logout(ctx, harness, func() {}) }
 	if ad, _ := adapter.Get(harness); ad != nil {
 		if h, ok := ad.(adapter.Hosted); ok && len(h.Hosts()) > 0 {
 			out = func() error {

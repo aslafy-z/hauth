@@ -738,15 +738,37 @@ func (m *Manager) Logout(id string, to SignIn) (adapter.Method, error) {
 	if err != nil {
 		return adapter.Method{}, err
 	}
-	argv := []string{"hauth", "remote", "logout-inside", to.CLI}
+	host := ""
 	if isSiteCLI(to.CLI) {
 		am, err := loginMethod(to) // for the site it means
 		if err != nil {
 			return adapter.Method{}, err
 		}
-		argv = append(argv, "--host", am.Site)
+		host = am.Site
 	}
+	// A pod can have a hauth that does not know this command. It shows its help
+	// and succeeds, unless there is a flag.
+	argv := []string{"hauth", "remote", "logout-inside", to.CLI, "--host=" + host}
 	return m.apart(s, adapter.Method{ID: "logout", Title: "Sign out", Timeout: 2 * time.Minute}, argv...), nil
+}
+
+// NotLoggedOut says what to do when the command of Logout fails in a pod, whose
+// hauth can be older than this one.
+func (m *Manager) NotLoggedOut(id string, err error) error {
+	if s, _ := m.known(id); s.Place == PlaceKubernetes {
+		return fmt.Errorf("still signed in, %w: if its pod has an older hauth, add this agent again to renew it", err)
+	}
+	return err
+}
+
+// LoggedOut is for once the command of Logout has succeeded: the agents that
+// had this login let go of it.
+func (m *Manager) LoggedOut(ctx context.Context, id string, to SignIn) error {
+	s, err := m.loginIn(id, &to)
+	if err != nil || isSiteCLI(to.CLI) {
+		return err
+	}
+	return m.DropLogin(ctx, func(r Remote) bool { return r.ID == id || s.apart() && r.SharesLogin() })
 }
 
 // loginIn is the agent through which the logins of sandboxes change, with the

@@ -45,7 +45,11 @@ func newLogoutCmd(f *rootFlags) *cobra.Command {
 			case len(hosts) > 1 && src != adapter.SourceEnv:
 				return fmt.Errorf("%s is signed in to %s: name one with --host", harness, strings.Join(hosts, ", "))
 			}
-			a := app.New(app.Config{User: e.user, Instance: e.instance, Home: e.home, StateDir: e.stateDir, Syncer: e.syncer})
+			agents, err := newRemoteManager(e.home)
+			if err != nil {
+				return err
+			}
+			a := app.New(app.Config{User: e.user, Instance: e.instance, Home: e.home, StateDir: e.stateDir, Syncer: e.syncer, Remotes: agents})
 			if host != "" {
 				err = a.LogoutHost(cmd.Context(), harness, host)
 			} else {

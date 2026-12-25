@@ -472,7 +472,7 @@ func (a *App) LogoutRemote(ctx context.Context, id string, to remote.SignIn) err
 	if state, _ := s.State(); state != session.StateSucceeded {
 		return errors.New(cmp.Or(refusal(s.Ring(), ""), "could not sign out"))
 	}
-	return nil
+	return a.cfg.Remotes.LoggedOut(ctx, id, to)
 }
 
 // RemoteSession implements kiosk.Controller.

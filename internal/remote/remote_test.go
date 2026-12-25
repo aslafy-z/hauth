@@ -327,6 +327,12 @@ func TestListMapsStates(t *testing.T) {
 	if f.called("restart") {
 		t.Errorf("Wake restarted a running remote: %v", f.calls)
 	}
+	if err := m.DropLogin(ctx, func(r Remote) bool { return r.Harness == "codex" }); err != nil {
+		t.Fatal(err)
+	}
+	if !f.called("restart --no-block "+unitName("codex")) || f.called("restart --no-block "+unitName(cl)) {
+		t.Errorf("DropLogin did not restart the running remote alone: %v", f.calls)
+	}
 }
 
 func TestRefreshFollowsTheBinary(t *testing.T) {
@@ -1486,9 +1492,9 @@ func TestLogout(t *testing.T) {
 	blog := record(t, m, Spec{Harness: "claude", Dir: "~/projects/blog"})
 	registerCLIs(home)
 	for want, to := range map[string]SignIn{
-		"hauth remote logout-inside claude":                      {},
-		"hauth remote logout-inside gh --host github.com":        {CLI: "gh"},
-		"hauth remote logout-inside glab --host git.example.com": {CLI: "glab", Host: "https://git.example.com/me"},
+		"hauth remote logout-inside claude --host=":              {},
+		"hauth remote logout-inside gh --host=github.com":        {CLI: "gh"},
+		"hauth remote logout-inside glab --host=git.example.com": {CLI: "glab", Host: "https://git.example.com/me"},
 	} {
 		am, err := m.Logout(shop, to)
 		if err != nil || am.Argv[0] != "podman" || !strings.HasSuffix(strings.Join(am.Argv, " "), " "+want) {
@@ -1503,6 +1509,52 @@ func TestLogout(t *testing.T) {
 		if err == nil {
 			t.Errorf("signed out through %s", what)
 		}
+	}
+}
+
+func TestLoggedOut(t *testing.T) {
+	m, f, home := newTest(t)
+	registerCLIs(home)
+	ids := map[string]string{
+		"host": record(t, m, Spec{Harness: "claude", Dir: "~/" + strings.TrimPrefix(mkdir(t, home, "projects/host"), home+"/")}),
+		"shop": record(t, m, Spec{Harness: "claude", Dir: "~/" + strings.TrimPrefix(mkdir(t, home, "projects/shop"), home+"/"), Place: PlaceContainer}),
+		"blog": record(t, m, Spec{Harness: "claude", Dir: "~/" + strings.TrimPrefix(mkdir(t, home, "projects/blog"), home+"/"), Place: PlaceContainer}),
+		"pod":  record(t, m, Spec{Harness: "claude", Dir: "https://example.com/me/pod", Place: PlaceKubernetes, Context: "home", Image: "example.com/sandbox"}),
+	}
+	for _, id := range ids {
+		f.show += "Id=" + unitName(id) + "\nActiveState=active\nSubState=running\n\n"
+	}
+	for _, c := range []struct {
+		from string
+		to   SignIn
+		want string
+	}{
+		{"shop", SignIn{}, "blog shop"},
+		{"shop", SignIn{CLI: "claude"}, "blog shop"},
+		{"shop", SignIn{CLI: "gh"}, ""},
+		{"pod", SignIn{}, "pod"},
+	} {
+		f.calls = nil
+		if err := m.LoggedOut(t.Context(), ids[c.from], c.to); err != nil {
+			t.Errorf("%+v: %v", c, err)
+		}
+		var got []string
+		for name, id := range ids {
+			if f.called("restart --no-block " + unitName(id)) {
+				got = append(got, name)
+			}
+		}
+		slices.Sort(got)
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s signs out of %q: restarted %q", c.from, c.to.CLI, got)
+		}
+	}
+	f.down = true
+	if err := m.LoggedOut(t.Context(), ids["shop"], SignIn{}); err == nil || !strings.Contains(err.Error(), "may go on until you restart them") {
+		t.Errorf("nobody is told that they go on: %v", err)
+	}
+	if err := m.NotLoggedOut(ids["pod"], errors.New("exit status 1")); !strings.Contains(err.Error(), "older hauth") {
+		t.Errorf("a pod: %v", err)
 	}
 }
 
