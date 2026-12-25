@@ -153,6 +153,9 @@ func Start(ctx context.Context, harness string, m adapter.Method, opts Options) 
 	for k, v := range opts.ExtraEnv {
 		env = append(env, k+"="+v)
 	}
+	if os.Getenv("LANG")+os.Getenv("LC_ALL")+os.Getenv("LC_CTYPE") == "" {
+		env = append(env, "LANG=C.UTF-8") // or a shell garbles accents
+	}
 	env = append(env, "TERM=xterm-256color", "NO_COLOR=1")
 	for k, v := range m.Env {
 		env = append(env, k+"="+v)

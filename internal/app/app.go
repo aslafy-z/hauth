@@ -64,6 +64,7 @@ type App struct {
 	latest    string                        // release of hauth, "" until it is known
 
 	follows sync.WaitGroup // what goes on once a session has ended
+	authors sync.Mutex     // held while git learns who makes commits
 
 	projects projectList
 	alerts   *alert.Sender
@@ -201,7 +202,11 @@ func (a *App) view(ctx context.Context, ad adapter.Adapter, st adapter.Status) k
 	if h, ok := ad.(adapter.Hosted); ok {
 		v.DefaultHost = h.DefaultHost()
 		for _, s := range st.Hosts {
-			v.Hosts = append(v.Hosts, kiosk.HostView{Host: s.Host, Account: s.Account, Validity: s.Valid.String()})
+			hv := kiosk.HostView{Host: s.Host, Account: s.Account, Validity: s.Valid.String()}
+			if a.cfg.Remotes != nil {
+				hv.Author = a.cfg.Remotes.Author(ctx, s.Host)
+			}
+			v.Hosts = append(v.Hosts, hv)
 		}
 	}
 	// A cheap probe that cannot decide validity means a real check costs a
@@ -367,6 +372,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 			// hauth ran this login itself, so recording and pushing the
 			// result is not silent adoption.
 			signedIn()
+			a.setAuthors(harness)
 			a.needs.forget(harness)
 			a.wakeRemotes(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
 		}
@@ -495,6 +501,7 @@ func (a *App) Logout(ctx context.Context, harness string) error {
 		return err
 	}
 	defer func() {
+		a.setAuthors(harness)
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
@@ -538,6 +545,24 @@ func stillStored(err error) error {
 	return fmt.Errorf("signed out here; the store does not answer and still has it for now: %w", err)
 }
 
+// setAuthors has git follow the accounts signed in to, once that of a CLI
+// changed. Nobody waits for the sites to answer.
+func (a *App) setAuthors(harness string) {
+	if a.cfg.Remotes == nil {
+		return
+	}
+	a.follows.Go(func() {
+		a.authors.Lock()
+		defer a.authors.Unlock()
+		if err := a.cfg.Remotes.SetAuthors(context.Background()); err != nil {
+			a.cfg.Logf("who makes commits: %v", err)
+		}
+		if harness != "" {
+			a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
+		}
+	})
+}
+
 // LogoutHost implements kiosk.Controller. The store follows: it gets the file
 // that is left.
 func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
@@ -559,6 +584,7 @@ func (a *App) LogoutHost(ctx context.Context, harness, host string) error {
 		return err
 	}
 	defer func() {
+		a.setAuthors(harness)
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
 	}()
@@ -684,6 +710,7 @@ func (a *App) Attach(sessionID string) (kiosk.AttachedSession, bool) {
 // poller publishes status_changed when the logins of a CLI change without the
 // page.
 func (a *App) RunAgent(ctx context.Context, opts kiosk.Options, noUI bool) error {
+	a.setAuthors("")
 	errCh := make(chan error, 2)
 	if a.cfg.Syncer != nil {
 		sctx, stop := context.WithCancel(ctx)

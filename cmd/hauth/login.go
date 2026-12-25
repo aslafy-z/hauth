@@ -70,6 +70,23 @@ func names() string {
 	return strings.Join(list, ", ")
 }
 
+// setAuthors has git follow the accounts of the sites, once that of a CLI
+// changed.
+func setAuthors(ctx context.Context, e *env, harness string, out io.Writer) {
+	if ad, _ := adapter.Get(harness); ad != nil {
+		if _, ok := ad.(adapter.Hosted); !ok {
+			return
+		}
+	}
+	remotes, err := newRemoteManager(e.home)
+	if err == nil {
+		err = remotes.SetAuthors(ctx)
+	}
+	if err != nil {
+		fmt.Fprintf(out, "git does not know who makes commits: %v\n", err)
+	}
+}
+
 // lockedWriter serializes writes: session output and detection events reach
 // the terminal from different goroutines.
 type lockedWriter struct {
@@ -136,6 +153,7 @@ func runTerminalLogin(ctx context.Context, e *env, harness string, m adapter.Met
 	default:
 		return fmt.Errorf("login failed (exit %d)", code)
 	}
+	setAuthors(ctx, e, harness, out)
 	if kept == nil {
 		return nil
 	}

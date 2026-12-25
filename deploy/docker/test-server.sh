@@ -64,6 +64,9 @@ S
 claude() { docker exec -i "$name" sh -c 'mkdir -p ~/.local/bin ~/projects/shop && cat >~/.local/bin/claude && chmod +x ~/.local/bin/claude' <"$work/claude"; }
 claude
 docker exec "$name" claude --version | grep -q 'Claude Code' || fail "docker exec does not find the CLIs"
+docker exec "$name" mkdir projects/été
+grep -q été <<<"$(docker exec -t "$name" ls projects)" || fail "a terminal garbles accents"
+docker exec "$name" rmdir projects/été
 docker exec "$name" hauth remote add claude projects/shop --yes >/dev/null || fail "no agent starts"
 until_ok running || fail "the agent does not run"
 until_ok healthy || until_ok healthy || fail "the image's health check does not pass"

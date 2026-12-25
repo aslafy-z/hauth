@@ -333,7 +333,7 @@ body.sheet-open .sheet { transform: translateY(0); }
 
 .facts:empty { display: none; }
 .facts dt { color: var(--muted); }
-.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .facts .mono { font-family: var(--mono); font-size: 13px; }
 
 .menu { margin-top: 22px; border-top: 1px solid var(--line); }

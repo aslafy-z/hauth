@@ -202,6 +202,7 @@ type HostView struct {
 	Host     string `json:"host"`
 	Account  string `json:"account,omitempty"`
 	Validity string `json:"validity"`
+	Author   string `json:"author,omitempty"` // who git makes commits as there
 }
 
 // MethodView describes one login method button.
