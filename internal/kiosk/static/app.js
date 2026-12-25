@@ -234,7 +234,7 @@ function setSheetOpen(on) {
 
 // An open sheet is a page of its own in the history: Back closes it.
 let leaving = false; // the sheet closed, and its page is about to be left
-if (history.state?.sheet) history.replaceState(null, ""); // the page was reloaded
+if (history.state?.sheet) { leaving = true; history.back(); } // the page was reloaded
 addEventListener("popstate", () => {
   const open = document.body.classList.contains("sheet-open");
   if (!leaving && open && !history.state?.sheet) closeSheet();
@@ -292,9 +292,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && (state.selected || state.remote)) closeSheet();
 });
 
-// renderOpen redraws whichever sheet is open: a CLI or a remote.
+// renderOpen redraws whichever sheet is open: a CLI or a remote. An error just
+// shown stays.
 function renderOpen() {
+  const told = [...sheetBody.querySelectorAll(":scope > .note.error")];
   if (state.remote) renderRemoteSheet(); else renderSheet();
+  sheetBody.prepend(...told.filter((n) => !n.isConnected));
 }
 
 function renderSheet() {
@@ -734,18 +737,23 @@ function renderFlow(h, s) {
     const again = s.tool === "create" && s.state === "failed" && !s.lost;
     const retry = async () => {
       const res = await api(`/api/remotes/${h.name}/session/retry`);
-      putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title, link: s.link });
+      putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title, from: s.from });
       closeTerm();
       renderOpen();
     };
     if (again) {
-      // hauth names the site when it has no account there.
-      const site = /sign in to (\S+) if it is private/.exec(s.error || "")?.[1];
-      const cli = Object.keys(SITES).find((k) => SITES[k] === site);
+      // hauth names the site that needs a first sign-in, or another one.
+      const [, site, why] = /sign in to (\S+) (if it is private|again)/.exec(s.error || "") || [];
+      const has = (x) => (x.hosts || []).some((v) => v.host === site);
+      const cli = why === "again" ? state.statuses.find(has)?.name
+        : Object.keys(SITES).find((k) => SITES[k] === site && !has(view(k) || {}));
       if (cli) {
-        done.append(actionBtn(`Sign in to ${NAMES[cli]}`, "primary wide", async () => {
-          await signInOnServer(cli);
+        done.append(actionBtn(`Sign in to ${siteName(site)}`, "primary wide", async () => {
+          if (why !== "again" && has(view(cli))) return retry(); // signed in meanwhile
           state.goBack = (signedIn) => { openRemote(h.name); if (signedIn) retry().catch(toastError); };
+          if (why !== "again") return signInOnServer(cli);
+          openSheet(cli, state.returnFocus);
+          return startLogin(view(cli), "", site);
         }));
       }
       done.append(actionBtn("Try again", cli ? "wide" : "primary wide", retry));
@@ -755,8 +763,9 @@ function renderFlow(h, s) {
       if (s.tool === "create" || s.tool === "update") markRead(s.id);
       dropSession(h.name);
       closeTerm();
+      if (s.from) { renderRemoteForm(s.from); refreshRemotes(); return; }
       if (state.remote) await refreshRemotes(); else await refreshStatus();
-      if (s.link) renderRemoteForm(s.link); else goBack();
+      goBack();
     }));
     sheetBody.append(done);
   }

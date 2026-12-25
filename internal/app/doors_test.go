@@ -26,7 +26,7 @@ func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
 	}
 	defer func() { _ = os.RemoveAll(home) }()
 	m := remote.New(remote.Config{Home: home})
-	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	boss, other := remote.Remote{ID: "claude-boss-1", StartsAgents: true}, remote.Remote{ID: "claude-other-1"}
@@ -76,7 +76,7 @@ func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
 	}
 
 	// A second hauth leaves the first one its socket.
-	second := New(Config{Home: home, StateDir: t.TempDir(), Remotes: m})
+	second := newApp(t, Config{Home: home, StateDir: t.TempDir(), Remotes: m})
 	second.openDoors(ctx, []remote.Remote{boss})
 	if len(second.doors) != 0 {
 		t.Error("took the socket of a running hauth")
@@ -106,7 +106,7 @@ func TestAgentsBeingPreparedTakeRoom(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(units, "hauth-remote-"+boss+".service"), []byte(unit), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a := New(Config{Home: home, StateDir: t.TempDir(), Remotes: m})
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Remotes: m})
 	if _, err := a.startChild(context.Background(), boss, "shop", strings.Repeat("a", maxTask+1)); err == nil || !strings.Contains(err.Error(), "too long") {
 		t.Errorf("a task without end: %v", err)
 	}

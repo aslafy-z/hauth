@@ -24,6 +24,21 @@ import (
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
 
+// newApp ends with its test: nothing of it logs, or reads an adapter, during
+// the next one.
+func newApp(t *testing.T, cfg Config) *App {
+	a := New(cfg)
+	t.Cleanup(func() {
+		a.mu.Lock()
+		for _, s := range a.sessions {
+			s.Cancel()
+		}
+		a.mu.Unlock()
+		a.follows.Wait()
+	})
+	return a
+}
+
 // Check must serve a fresh expensive result from cache unless forced, so
 // page loads can fan out checks without re-running probes that cost a
 // network or model call.
@@ -32,7 +47,7 @@ func TestCheckServesFreshExpensiveFromCache(t *testing.T) {
 	if _, ok := adapter.Get("fake"); !ok {
 		adapter.Register(fake.New(cfg, "/nonexistent/fakecli"))
 	}
-	a := New(Config{Home: cfg.Home, StateDir: cfg.StateDir})
+	a := newApp(t, Config{Home: cfg.Home, StateDir: cfg.StateDir})
 	ad, _ := adapter.Get("fake")
 	a.status["fake"] = cachedStatus{
 		of:        a.whatIsHere(ad),
@@ -107,7 +122,7 @@ func TestLogoutHost(t *testing.T) {
 		return "", "", 0, nil
 	}}
 	useGlab(cfg)
-	a := New(Config{Home: cfg.Home, StateDir: cfg.StateDir})
+	a := newApp(t, Config{Home: cfg.Home, StateDir: cfg.StateDir})
 	left = []string{"gitlab.com", "gitlab.example.com"}
 	signedIn(left...)
 	ctx := context.Background()
@@ -169,7 +184,7 @@ func newGlabMachine(t *testing.T, st store.Store, name string, run common.Runner
 	cfg := common.Config{Home: t.TempDir(), StateDir: t.TempDir(), Runner: run}
 	s := syncer.New(syncer.Config{Store: st, User: "me", Instance: name, Home: cfg.Home, StateDir: cfg.StateDir,
 		Poll: 20 * time.Millisecond, Debounce: 10 * time.Millisecond})
-	m := &glabMachine{New(Config{Home: cfg.Home, StateDir: cfg.StateDir, Syncer: s, Logf: t.Logf}), cfg.Home, filepath.Join(cfg.Home, ".config", "glab-cli", "config.yml")}
+	m := &glabMachine{newApp(t, Config{Home: cfg.Home, StateDir: cfg.StateDir, Syncer: s, Logf: t.Logf}), cfg.Home, filepath.Join(cfg.Home, ".config", "glab-cli", "config.yml")}
 	if err := os.MkdirAll(filepath.Dir(m.file), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -334,20 +349,12 @@ printf 'hosts:\n    git.example.com:\n        token: new\n        user: me\n' >"
 	st := file.New(t.TempDir())
 	ran := func(context.Context, string, ...string) (string, string, int, error) { return "", "", 0, nil }
 	one, two := newGlabMachine(t, st, "one", ran), newGlabMachine(t, st, "two", ran)
-	events, unsubscribe := one.Subscribe()
-	defer unsubscribe()
 	if _, err := one.StartLogin(ctx, "glab", "git.example.com", "device"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the login is stored", func() bool {
 		return two.cfg.Syncer.RestoreAll(ctx) == nil && two.has("git.example.com=new")
 	})
-	// The next test changes the adapter that the end of the sign-in reads.
-	for ev := range events {
-		if ev.Type == "session_state" && ev.State == string(session.StateSucceeded) {
-			break
-		}
-	}
 }
 
 // The stored login does not come back while the CLI signs out.

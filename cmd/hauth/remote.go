@@ -132,7 +132,7 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			s.Harness = args[0]
 			if len(args) == 2 {
 				s.Dir = args[1]
-				if !strings.HasPrefix(s.Dir, "~/") && !strings.Contains(s.Dir, "://") {
+				if !strings.HasPrefix(s.Dir, "~/") && !remote.IsAddress(s.Dir) {
 					// The shell user means a path relative to where they are.
 					if abs, err := absFromCwd(s.Dir); err == nil {
 						s.Dir = abs

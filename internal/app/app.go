@@ -63,6 +63,8 @@ type App struct {
 	doors     map[string]context.CancelFunc // agent that may start others -> closes its socket
 	latest    string                        // release of hauth, "" until it is known
 
+	follows sync.WaitGroup // what goes on once a session has ended
+
 	projects projectList
 	alerts   *alert.Sender
 	needs    watch
@@ -357,7 +359,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		return "", err
 	}
 
-	go func() {
+	a.follows.Go(func() {
 		<-s.Done()
 		state, code := s.State()
 		a.cfg.Logf("session %s (%s/%s) finished: %s (exit %d)", id, harness, m.ID, state, code)
@@ -372,7 +374,7 @@ func (a *App) StartLogin(ctx context.Context, harness, host, method string) (str
 		a.invalidate(harness)
 		a.publish(kiosk.Event{Type: "session_state", Harness: harness, SessionID: id, State: string(state)})
 		a.publish(kiosk.Event{Type: "status_changed", Harness: harness})
-	}()
+	})
 	return id, nil
 }
 
@@ -622,7 +624,7 @@ func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done
 		return "", err
 	}
 
-	go func() {
+	a.follows.Go(func() {
 		<-s.Done()
 		state, code := s.State()
 		a.cfg.Logf("%s session %s (%s) finished: %s (exit %d)", m.ID, id, slot, state, code)
@@ -632,7 +634,7 @@ func (a *App) startTool(ctx context.Context, slot string, m adapter.Method, done
 		if done != nil {
 			done(state)
 		}
-	}()
+	})
 	return id, nil
 }
 

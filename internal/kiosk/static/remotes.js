@@ -486,11 +486,16 @@ function renderRemoteSheet() {
   } else {
     if (r.log && r.log.length) sheetBody.append(el("pre", "log", folded(r.log).join("\n")));
     sheetBody.append(el("p", "hint", "It starts again by itself."),
-      actionBtn("Try now", "primary wide", () => {
+      actionBtn("Try now", "primary wide", async () => {
         // One that fails at once would seem to have done nothing.
         state.trying[r.id] = true;
-        setTimeout(() => { delete state.trying[r.id]; refreshRemotes(); }, 1500);
-        return turn(r, "restart");
+        const shown = setTimeout(() => { delete state.trying[r.id]; refreshRemotes(); }, 1500);
+        try { await turn(r, "restart"); } catch (err) {
+          clearTimeout(shown);
+          delete state.trying[r.id];
+          renderOpen();
+          throw err;
+        }
       }));
   }
 
@@ -670,9 +675,20 @@ function choice(label, options, value, onChange) {
 
 const projectKey = (p) => p.repo || p.dir;
 
+// repoLink is the address of a repository in one of the ways people copy it:
+// the link of any of its pages, or the one for ssh.
+function repoLink(text) {
+  const ssh = /^(?:ssh:\/\/)?git@([^:/\s]+)(?::\d+\/|[:/])(\S+)$/.exec(text);
+  const [, host, path] = /^https:\/\/([^/\s?#]+)\/([^\s?#]+)/.exec(ssh ? `https://${ssh[1]}/${ssh[2]}` : text) || [];
+  if (!path) return "";
+  const parts = path.split("/-/")[0].split("/").filter(Boolean);
+  return `https://${host}/${parts.slice(0, host.toLowerCase() === SITES.gh ? 2 : undefined).join("/")}`;
+}
+
 // projectPicker lists what agents could work on; several can be ticked. Its
-// search field also takes an address, a folder or the name of a new one.
-function projectPicker(picked, onChange, text = "") {
+// search field also takes an address, a folder or the name of a new one. leave
+// is called with its text when a sign-in takes its place.
+function projectPicker(picked, onChange, text, leave) {
   const box = el("div", "picker");
   const search = textInput("project-search", "Name, folder or link");
   search.type = "search";
@@ -749,14 +765,13 @@ function projectPicker(picked, onChange, text = "") {
       onChange(guess);
     };
     for (const p of picked.values()) if (p.typed) put(p, p.about);
-    if (/^https:\/\/\S+\/\S+/.test(text)) {
-      put({ name: text.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, ""), repo: text, typed: true }, "Will be downloaded from this link");
-    }
+    const link = repoLink(text);
+    if (link) put({ name: link.split("/").pop().replace(/\.git$/, ""), repo: link, typed: true }, "Will be downloaded from this link");
     if (!data) { note.textContent = "Looking for your projects…"; guessed(); return; }
     for (const p of here.filter((p) => !agentOf(p)).map(local)) put(p, p.about);
     for (const p of data.online.filter(match)) put(p, `On ${siteName(p.host)}${p.private ? ", private" : ""}`);
     // A plain name becomes a folder of ~/projects; a path is taken as it is.
-    if (text && !/:\/\//.test(text)) {
+    if (text && !link && !/:\/\//.test(text)) {
       const dir = /^(~\/|\/)/.test(text) ? text : text.includes("/") ? `~/${text}` : `~/projects/${text}`;
       if (!data.folders.some((p) => p.dir === dir || `~/${p.name}` === dir)) {
         const cut = dir.lastIndexOf("/");
@@ -768,8 +783,7 @@ function projectPicker(picked, onChange, text = "") {
     busyTitle.hidden = busyList.hidden = !busy.length;
     note.textContent = data.error || (data.partial ? "Looking for your online projects…" : text || list.childElementCount || busy.length ? "Pick one or more, or type a new name to create a project." : "No project here yet. Type a name to create one.");
     // One tap each until there is one; then a single line for the others.
-    // The ticks are there again after it.
-    const back = (go) => () => { kept = picked; state.goBack = () => openRemote("new"); return go(); };
+    const back = (go) => () => { leave(text); state.goBack = () => openRemote("new"); return go(); };
     const own = (to) => signInAt(view(to.cli), to);
     const connect = (title, about, go) => {
       const b = el("button", "row project");
@@ -966,16 +980,17 @@ function lastSettings() {
   return { place: off.container ? "fence" : "container", access: "full" };
 }
 
-// kept are the projects ticked when a sign-in took the place of the form.
-let kept = null;
+// draft is a form that a sign-in took the place of, for the next time it opens:
+// { picked, req, text }.
+let draft = null;
 
-function renderRemoteForm(text) {
+function renderRemoteForm(from = draft || {}) {
+  draft = null;
   state.remote = "new";
   sheetName.textContent = "New agent";
   sheetBody.textContent = "";
-  const req = { ...lastSettings(), context: "", namespace: "" };
-  const picked = kept || new Map();
-  kept = null;
+  const req = from.req || { ...lastSettings(), context: "", namespace: "" };
+  const picked = from.picked || new Map();
   let typed = null; // the one project that the typed text leads to
   let settingsOpen = false;
 
@@ -985,7 +1000,7 @@ function renderRemoteForm(text) {
   const main = el("div");
   const foot = el("div", "sheet-foot");
   const risk = riskBox();
-  const picker = projectPicker(picked, (guess) => { typed = guess; drawFoot(); }, text);
+  const picker = projectPicker(picked, (guess) => { typed = guess; drawFoot(); }, from.text || "", (text) => { draft = { picked, req, text }; });
 
   const others = el("div", "others");
   const running = new Set(state.remotes.remotes.map((r) => r.harness));
@@ -1047,7 +1062,7 @@ function renderRemoteForm(text) {
       try {
         last = await api("/api/remotes", body);
         picked.delete(projectKey(p));
-        if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name, link: p.typed && p.repo });
+        if (last.session_id) putSession(last.id, { id: last.session_id, state: "running", tool: "create", input: "none", title: p.name, from: p.typed && p.repo && { req: { ...req }, text: p.repo } });
       } catch (err) {
         failed.push(`${p.name}: ${err.message}`);
         there = err.id;

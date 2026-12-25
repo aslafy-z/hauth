@@ -21,7 +21,7 @@ import (
 
 // Opening a terminal must not interrupt the preparation of the same agent.
 func TestPreparationIsNotReplaced(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir()})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir()})
 	ctx := context.Background()
 	id, err := a.startTool(ctx, "claude-web-1", adapter.Method{ID: "create", Argv: []string{"sleep", "30"}}, nil)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestPreparationIsNotReplaced(t *testing.T) {
 }
 
 func TestClaudeIsAnsweredOnce(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Remotes: remote.New(remote.Config{Home: t.TempDir()})})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf, Remotes: remote.New(remote.Config{Home: t.TempDir()})})
 	ask := func() []remote.Remote {
 		return []remote.Remote{
 			{ID: "claude-a", AsksConsent: true},
@@ -99,7 +99,7 @@ func TestLastWords(t *testing.T) {
 
 func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 	m, home := newRemotes(t, func() error { return nil })
-	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
 	if _, err := a.RemoteSession(t.Context(), "claude-x", "retry", remote.SignIn{}); err == nil {
 		t.Error("nothing was set up")
 	}
@@ -125,7 +125,7 @@ func TestOnlyAFailedSetupRunsAgain(t *testing.T) {
 }
 
 func TestNothingEndsAnUpdate(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
 	id, err := a.startTool(t.Context(), "claude-x", adapter.Method{ID: "update", Argv: []string{"sleep", "60"}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestNothingEndsAnUpdate(t *testing.T) {
 }
 
 func TestOneSessionPerSlot(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
 	var started []*session.Session
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -186,7 +186,7 @@ func TestRemovedAgentWithTheNameOfItsCLI(t *testing.T) {
 		adapter.Register(fake.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}, "/nonexistent/fakecli"))
 	}
 	for method, stays := range map[string]bool{"remote": false, "update": false, "create": true, "install": true, "device": true} {
-		a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+		a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
 		id, err := a.startTool(t.Context(), "fake", adapter.Method{ID: method, Argv: []string{"sleep", "60"}}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -212,7 +212,7 @@ func ends(t *testing.T, s *session.Session) {
 }
 
 func TestSetupsEndCleanly(t *testing.T) {
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir()})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir()})
 	done := filepath.Join(t.TempDir(), "done")
 	m := adapter.Method{ID: "create", Grace: 5 * time.Second,
 		Argv: []string{"sh", "-c", "trap 'sleep .3; touch " + done + "; exit 1' TERM; echo ready; while :; do sleep .05; done"}}
@@ -261,7 +261,7 @@ func newRemotes(t *testing.T, podman func() error) (*remote.Manager, string) {
 
 func TestNewAgentLeavesTheOneThatExists(t *testing.T) {
 	m, home := newRemotes(t, func() error { return nil })
-	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
 	req := kiosk.RemoteRequest{Harness: "claude", Dir: "shop", Place: remote.PlaceHost, Access: remote.AccessAsk, TrustFolder: true}
 	id, _, err := a.AddRemote(t.Context(), req)
 	if err != nil {
@@ -287,7 +287,7 @@ func TestNewAgentLeavesTheOneThatExists(t *testing.T) {
 func TestRemoveForgetsAll(t *testing.T) {
 	broken := error(nil)
 	m, home := newRemotes(t, func() error { return broken })
-	a := New(Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
 	id, err := m.Add(t.Context(), remote.Spec{Harness: "claude", Dir: "shop", Place: remote.PlaceContainer}, io.Discard)
 	if err != nil {
 		t.Fatal(err)

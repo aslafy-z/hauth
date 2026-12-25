@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/aslafy-z/hauth/internal/adapter/common"
+	"github.com/aslafy-z/hauth/internal/adapter/gh"
 )
 
 // Project is something an agent can work on: a repository on this host, or
@@ -243,6 +245,32 @@ func errorLine(stderr string) string {
 	return ""
 }
 
+var sshAddress = regexp.MustCompile(`^(?:ssh://)?git@([^:/\s]+)(?::\d+/|[:/])(\S+)$`)
+
+// repoAddress is the address to clone in one of the ways people copy it: the
+// link of any page of a repository, or its address for ssh. Anything else comes
+// back as it is.
+func repoAddress(s string) string {
+	if m := sshAddress.FindStringSubmatch(s); m != nil {
+		s = "https://" + m[1] + "/" + m[2]
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" {
+		return s
+	}
+	path, _, _ := strings.Cut(u.Path, "/-/")
+	if parts := strings.Split(path, "/"); strings.EqualFold(u.Host, gh.DefaultHost) && len(parts) > 3 {
+		path = strings.Join(parts[:3], "/")
+	}
+	if path == u.Path && !strings.ContainsAny(s, "?#") {
+		return s
+	}
+	return (&url.URL{Scheme: u.Scheme, User: u.User, Host: u.Host, Path: path}).String()
+}
+
+// IsAddress reports whether s is the address of a repository, not a folder.
+func IsAddress(s string) bool { return strings.Contains(repoAddress(s), "://") }
+
 // repoKey reduces the ways to write a repository's address to one.
 func repoKey(address string) string {
 	s := strings.TrimSpace(address)
@@ -372,9 +400,12 @@ func settle(staging, dir string) error {
 	return os.Rename(staging, dir)
 }
 
-// noAccess is git without the right account, or with a wrong address: sites do
-// not tell one from the other.
-var noAccess = regexp.MustCompile(`could not read (Username|Password)|' not found|Authentication failed|error: 40[13]`)
+// noLogin is git without an account of the site, or with one that it refuses.
+// With a good one, sites do not tell a private repository from a missing one.
+var (
+	noLogin  = regexp.MustCompile(`could not read (Username|Password)|Authentication failed|error: 401`)
+	noAccess = regexp.MustCompile(noLogin.String() + `|' not found|error: 403`)
+)
 
 func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Writer) error {
 	u, err := parseRepo(s.Repo)
@@ -422,9 +453,12 @@ func (m *Manager) gitClone(ctx context.Context, s Spec, dir string, out io.Write
 		}
 		return fmt.Errorf("could not clone %s: %w", s.Repo, err)
 	}
+	// The page reads "sign in to" in these, and offers it.
+	if known && noLogin.MatchString(said.String()) {
+		return fmt.Errorf("could not clone %s: sign in to %s again", s.Repo, u.Host)
+	}
 	if known {
 		return fmt.Errorf("could not clone %s: check the link, and what your account on %s can open", s.Repo, u.Host)
 	}
-	// The page offers the sign-in when it reads this.
 	return fmt.Errorf("could not clone %s: check the link, or sign in to %s if it is private", s.Repo, u.Host)
 }

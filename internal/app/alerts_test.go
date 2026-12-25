@@ -125,7 +125,7 @@ func TestWithLogins(t *testing.T) {
 	if _, ok := adapter.Get("fake"); !ok {
 		adapter.Register(fake.New(common.Config{Home: t.TempDir(), StateDir: t.TempDir()}, "/nonexistent/fakecli"))
 	}
-	a := New(Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
+	a := newApp(t, Config{Home: t.TempDir(), StateDir: t.TempDir(), Logf: t.Logf})
 	ad, _ := adapter.Get("fake")
 	needs := func(st adapter.Status, r remote.Remote) bool {
 		a.status["fake"] = cachedStatus{st: st, of: a.whatIsHere(ad), at: time.Now()}
