@@ -655,7 +655,7 @@ body.sheet-open .sheet { transform: translateY(0); }
   position: sticky;
   bottom: calc(12px + env(safe-area-inset-bottom));
   margin-top: 12px;
-  box-shadow: 0 0 0 1px var(--line), 0 6px 20px 4px var(--bg);
+  box-shadow: 0 0 0 1px var(--line), 0 12px 0 1px var(--bg), 0 0 20px 4px var(--bg); /* hides the rows below it */
 }
 
 /* The one thing to do now. */
@@ -777,7 +777,7 @@ body.sheet-open .sheet { transform: translateY(0); }
   position: sticky;
   bottom: -22px;
   margin: 16px -18px -22px;
-  padding: 0 18px calc(14px + env(safe-area-inset-bottom));
+  padding: 10px 18px calc(14px + env(safe-area-inset-bottom));
   background: var(--surface);
   border-top: 1px solid var(--line);
 }
@@ -790,7 +790,8 @@ body.sheet-open .sheet { transform: translateY(0); }
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  min-height: 60px;
+  min-height: 44px;
+  margin-bottom: 10px;
   text-align: left;
 }
 
