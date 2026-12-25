@@ -459,3 +459,45 @@ func TestPause(t *testing.T) {
 	held[1].Release()
 	eventually(t, "it is stored", func() bool { return rev() == "2" })
 }
+
+// A CLI that renews its login empties the file before it writes it. The loop
+// must not take that moment for a lost login, and put the old one back.
+func TestRenewedUnderTheEyesOfTheLoop(t *testing.T) {
+	fa := newFakeAdapter(adapter.RefreshRotating)
+	st := file.New(t.TempDir())
+	ws := newWorkspace(t, st, "one")
+	// Long enough for a slow machine to finish writing meanwhile.
+	const debounce = 150 * time.Millisecond
+	ws.sync = syncer.New(syncer.Config{Store: st, User: "alice", Instance: ws.name, Home: ws.home, StateDir: ws.state,
+		Debounce: debounce, Poll: 20 * time.Millisecond})
+	ws.writeCreds(t, fa, "v0")
+	if err := ws.sync.Adopt(context.Background(), fa.Name()); err != nil {
+		t.Fatal(err)
+	}
+	ws.run(t)
+	for i := range 20 {
+		// This wakes the loop when the file is empty.
+		if err := os.Chmod(ws.credPath(fa), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(debounce + time.Duration(i%10-2)*100*time.Microsecond)
+		f, err := os.OpenFile(ws.credPath(fa), os.O_WRONLY|os.O_TRUNC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Microsecond)
+		want := fmt.Sprintf("v%d", i+1)
+		if _, err := f.WriteString(want); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		eventually(t, want+" is kept and stored", func() bool {
+			b, _, err := st.Get(context.Background(), "alice", fa.Name())
+			if err != nil {
+				return false
+			}
+			files, err := bundle.Open(b)
+			return err == nil && string(files[fa.Paths()[0]]) == want && ws.readCreds(t, fa) == want
+		})
+	}
+}

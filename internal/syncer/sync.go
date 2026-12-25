@@ -93,6 +93,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 		maps.DeleteFunc(c.stored, func(rel string, _ []byte) bool { return !bundle.MatchesPattern(rel, a.Paths()) })
 		c.old = !c.empty && b.Manifest.Logins == nil
 	}
+	read := time.Now()
 	if c.local, err = bundle.Read(s.cfg.Home, a.Paths()); err != nil {
 		return false, err
 	}
@@ -112,7 +113,7 @@ func (s *Syncer) once(ctx context.Context, a adapter.Adapter, h how) (pushed boo
 	}
 	c.base = maps.Clone(c.record.Logins)
 	if h.mine == nil && !maps.Equal(c.here, c.base) {
-		if h.settled && !s.settled(a) {
+		if h.settled && !s.settled(a, read) {
 			return false, nil
 		}
 		if c.managed && c.cutLine() {
@@ -631,15 +632,15 @@ func (s *Syncer) lockFiles(ctx context.Context, a adapter.Adapter) (unlock func(
 	return common.LockCLI(ctx, s.cfg.Home, a.Name())
 }
 
-// settled reports whether the CLI has finished writing its files.
-func (s *Syncer) settled(a adapter.Adapter) bool {
+// settled reports whether the CLI had finished writing its files at that time.
+func (s *Syncer) settled(a adapter.Adapter, at time.Time) bool {
 	rels, err := bundle.ExpandGlobs(s.cfg.Home, a.IdentityPaths())
 	if err != nil {
 		return false
 	}
 	for _, rel := range rels {
 		info, err := os.Stat(filepath.Join(s.cfg.Home, filepath.FromSlash(rel)))
-		if err != nil || time.Since(info.ModTime()) < s.cfg.Debounce {
+		if err != nil || at.Sub(info.ModTime()) < s.cfg.Debounce {
 			return false
 		}
 	}
