@@ -30,6 +30,20 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test
+        run: go test ./...
+      - name: Install the latest release
+        run: |
+          HAUTH_BIN_DIR="$PWD/bin" sh install.sh
+          bin/hauth version
+
   lint:
     runs-on: ubuntu-latest
     steps:

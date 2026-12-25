@@ -8,6 +8,8 @@ package installer
 import (
 	"context"
 	"debug/elf"
+	"debug/macho"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -290,15 +292,23 @@ func CutShort(path string) bool {
 	if err != nil || info.Size() == 0 {
 		return err == nil
 	}
-	magic := make([]byte, len(elf.ELFMAG))
-	if _, err := io.ReadFull(f, magic); err != nil || string(magic) != elf.ELFMAG {
-		return false // a script
+	magic := make([]byte, 4)
+	if _, err := io.ReadFull(f, magic); err != nil {
+		return false
 	}
-	program, err := elf.NewFile(f)
-	if err != nil {
-		return true
+	size := uint64(info.Size())
+	switch {
+	case string(magic) == elf.ELFMAG:
+		program, err := elf.NewFile(f)
+		return err != nil || slices.ContainsFunc(program.Progs, func(p *elf.Prog) bool { return p.Off+p.Filesz > size })
+	case binary.LittleEndian.Uint32(magic) == macho.Magic64:
+		program, err := macho.NewFile(f)
+		return err != nil || slices.ContainsFunc(program.Loads, func(l macho.Load) bool {
+			segment, ok := l.(*macho.Segment)
+			return ok && segment.Offset+segment.Filesz > size
+		})
 	}
-	return slices.ContainsFunc(program.Progs, func(p *elf.Prog) bool { return p.Off+p.Filesz > uint64(info.Size()) })
+	return false // a script
 }
 
 // removeCutShort makes room for a whole CLI: an official script keeps the

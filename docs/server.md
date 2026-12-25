@@ -69,6 +69,15 @@ HAUTH_STORE=none hauth agent
 - `hauth remote` works from any shell of the same user, `docker exec` included.
 - When hauth is the first process of a container, it also does what an init has to. Agents get 25 seconds to close their sessions: `docker stop --time 30` leaves them that.
 
+#### On a Mac
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
+HAUTH_STORE=none ~/.local/bin/hauth agent
+```
+
+It works as above, with two limits: agents see all that you can, as there are no sandboxes, and they stop while the Mac sleeps (`caffeinate -s` in front of `hauth agent` keeps it awake on mains power).
+
 ## Open the page
 
 It only listens on `127.0.0.1:43117`, and has no password there: every account and program of the server can open it and run commands as `agent`. Use a server where you are the only one.

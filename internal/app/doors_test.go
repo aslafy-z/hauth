@@ -18,8 +18,9 @@ import (
 )
 
 func TestDoorOpensOnlyForAgentsThatMay(t *testing.T) {
-	// A socket's path is limited to 107 characters.
-	home, err := os.MkdirTemp("", "h")
+	// A socket's path is limited to 107 characters, 103 on macOS, where the
+	// usual temporary directory takes half of them.
+	home, err := os.MkdirTemp("/tmp", "h")
 	if err != nil {
 		t.Fatal(err)
 	}

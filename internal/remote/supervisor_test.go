@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package remote
 
@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +72,9 @@ func alive(pidFile string) bool {
 		return false
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	if runtime.GOOS != "linux" {
+		return pid > 0 && syscall.Kill(pid, 0) == nil
+	}
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	return err == nil && !strings.Contains(string(stat), ") Z ")
 }
@@ -79,12 +83,15 @@ func TestSupervisorRunsAgentsWithoutSystemd(t *testing.T) {
 	t.Setenv("ANTHROPIC_API_KEY", "would-replace-the-login")
 	m, home := newContainer(t, `echo "key=$ANTHROPIC_API_KEY args=$*"
 echo 'https://claude.ai/code?environment=env_1'
-setsid sh -c 'echo $$ > "$HOME_OF_TEST/left"; exec sleep 600' &
+$APART sh -c 'echo $$ > "$HOME_OF_TEST/left"; exec sleep 600' &
 echo $$ > "$HOME_OF_TEST/server"
 trap 'exit 0' TERM
 sleep 600 & wait
 `)
 	t.Setenv("HOME_OF_TEST", home)
+	if runtime.GOOS == "linux" { // the only one where hauth finds what left the group
+		t.Setenv("APART", "setsid")
+	}
 	ctx := context.Background()
 	if err := m.Available(ctx); !errors.Is(err, errNotServed) {
 		t.Fatalf("without hauth agent: %v", err)
@@ -206,6 +213,7 @@ func TestSupervisorEndsWhatAKilledOneLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	note((&supervisor{home: home}).noted(id), pid)
 	supervise(t, m)
 	var status syscall.WaitStatus
 	eventually(t, "the orphan ends", func() bool {
