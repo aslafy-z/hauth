@@ -25,7 +25,7 @@ func newStoreCmd(f *rootFlags) *cobra.Command {
 		newStoreAdoptCmd(f),
 		newStoreDeleteCmd(f),
 	)
-	return cmd
+	return onlyCommands(cmd)
 }
 
 func storeEnv(f *rootFlags) (*env, error) {

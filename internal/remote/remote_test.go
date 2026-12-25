@@ -1448,3 +1448,32 @@ func TestStartingWhileItsContainerIsMade(t *testing.T) {
 		}
 	}
 }
+
+func TestFind(t *testing.T) {
+	m, _, _ := newTest(t)
+	if _, err := m.Find("shop"); err == nil || !strings.Contains(err.Error(), "no agents yet") {
+		t.Errorf("without agents: %v", err)
+	}
+	ids := map[string]string{}
+	for _, dir := range []string{"shop", "shop-api", "work/blog", "blog"} {
+		id, err := m.Add(t.Context(), Spec{Harness: "claude", Dir: dir}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[dir] = id
+	}
+	for which, want := range map[string]string{
+		"shop": ids["shop"], "Shop": ids["shop"], ids["shop"]: ids["shop"], "shop-api": ids["shop-api"], ids["shop-api"][:15]: ids["shop-api"],
+	} {
+		if got, err := m.Find(which); err != nil || got != want {
+			t.Errorf("%q is %q, %v", which, got, err)
+		}
+	}
+	for which, want := range map[string]string{
+		"": "which agent? " + ids["blog"][:11], "blog": `"blog" is several agents: `, "claude": "is several agents", "nope": `no agent is called "nope", only: claude-`,
+	} {
+		if got, err := m.Find(which); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is %q, %v", which, got, err)
+		}
+	}
+}

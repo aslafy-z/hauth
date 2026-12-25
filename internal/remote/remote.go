@@ -592,6 +592,9 @@ func (m *Manager) Add(ctx context.Context, s Spec, out io.Writer) (added string,
 			return "", err
 		}
 	} else if s.Place != PlaceHost && m.Systemd(ctx) != nil {
+		if m.Fence() == nil {
+			return "", fmt.Errorf("%w; here, --in fence keeps an agent to its project", errNeedsSystemd)
+		}
 		return "", errNeedsSystemd
 	}
 	if s.Place == PlaceMicroVM {
@@ -844,6 +847,39 @@ func (m *Manager) ResolveChange(want Spec) (Spec, error) {
 func (m *Manager) Has(id string) bool {
 	_, err := m.known(id)
 	return err == nil
+}
+
+// Find is the id of the agent that a person means: by its id, the start of it,
+// or its name when no other has the same.
+func (m *Manager) Find(which string) (string, error) {
+	specs, err := m.specs()
+	if err != nil {
+		return "", err
+	}
+	if _, ok := specs[which]; ok {
+		return which, nil
+	}
+	if len(specs) == 0 {
+		return "", errors.New("no agents yet: hauth remote add claude <folder>")
+	}
+	var found, all []string
+	for id, s := range specs {
+		all = append(all, id)
+		if which != "" && (strings.EqualFold(s.Name, which) || strings.HasPrefix(id, which)) {
+			found = append(found, id)
+		}
+	}
+	slices.Sort(found)
+	slices.Sort(all)
+	switch {
+	case len(found) == 1:
+		return found[0], nil
+	case len(found) > 1:
+		return "", fmt.Errorf("%q is several agents: %s", which, strings.Join(found, ", "))
+	case which == "":
+		return "", fmt.Errorf("which agent? %s", strings.Join(all, ", "))
+	}
+	return "", fmt.Errorf("no agent is called %q, only: %s", which, strings.Join(all, ", "))
 }
 
 func (m *Manager) known(id string) (Spec, error) {

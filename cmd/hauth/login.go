@@ -31,6 +31,9 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 		Long: "Prints the link to open on any device and the code to type there. Paste\n" +
 			"what the site gives back here. The sign-in is copied to the store, if\n" +
 			"there is one, unless --no-store is set.",
+		Example: "  hauth login claude\n" +
+			"  hauth login gh\n" +
+			"  hauth login glab --host gitlab.example.com",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := setup(f, nil)
