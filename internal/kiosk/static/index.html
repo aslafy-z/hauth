@@ -20,6 +20,7 @@
   </header>
 
   <main>
+    <p id="loading" class="waiting late"><span class="spinner"></span><span>Loading…</span></p>
     <section id="remotes" aria-labelledby="remotes-title" hidden>
       <div id="next-step" aria-live="polite"></div>
       <h2 id="remotes-title" class="section-title">Agents <span id="remotes-count" class="count"></span></h2>
@@ -32,7 +33,7 @@
       </div>
       <div id="alerts" class="list alerts" hidden></div>
     </section>
-    <details id="accounts">
+    <details id="accounts" hidden>
       <summary><span><span id="accounts-title" class="section-title">Other accounts on the server</span><span id="accounts-about" class="help">For your terminal, and for agents that see the whole server</span></span></summary>
       <div id="list" class="list"></div>
     </details>

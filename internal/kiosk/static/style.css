@@ -513,6 +513,10 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
 
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Shows only when there is something to wait for. */
+.late { animation: late .2s .4s both; }
+@keyframes late { from { opacity: 0; } }
+
 .input-row {
   display: flex;
   gap: 8px;
@@ -567,6 +571,7 @@ body.beside .backdrop { opacity: 0; pointer-events: none; }
   text-decoration-color: var(--faint);
   text-underline-offset: 4px;
 }
+.linkish[disabled] { opacity: .5; }
 
 .term {
   margin-top: 12px;
