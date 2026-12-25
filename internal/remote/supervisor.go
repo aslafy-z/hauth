@@ -107,6 +107,13 @@ func (s *supervisor) begin(id string, old *run) {
 		r.out = old.out
 	}
 	r.set("activating", "start")
+	if old != nil {
+		select {
+		case <-old.done:
+		default:
+			r.set("deactivating", "stop-sigterm") // the old one, still
+		}
+	}
 	s.runs[id] = r
 	s.wg.Go(func() {
 		defer close(r.done)

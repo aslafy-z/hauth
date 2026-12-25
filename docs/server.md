@@ -107,7 +107,7 @@ It only listens on `127.0.0.1:43117`, and has no password there: every account a
   }
   ```
 
-`hauth link` prints the link that carries the key: open it once in each browser, it stays in for a year. In a container, put the address of the machine instead of `localhost`. `hauth link --new` makes another key: the old link stops working, and pages and terminals it opened close within half a minute.
+`hauth link` prints the link that carries the key: open it once in each browser, it stays in for a year. On a phone, "Add to Home Screen" in the browser's menu gives hauth its own icon, and over https the whole screen; it may ask for the key once more. In a container, put the address of the machine instead of `localhost`. `hauth link --new` makes another key: the old link stops working, and pages and terminals it opened close within half a minute.
 
 Once there is a key, the page asks for it wherever it listens, `127.0.0.1` included. `hauth setup --owner` has it check your Tailscale login instead.
 

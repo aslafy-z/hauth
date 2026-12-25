@@ -100,6 +100,8 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 				last := r.Why
 				state := string(r.State)
 				switch {
+				case r.Stopping:
+					state = "stopping"
 				case r.NeedsLogin:
 					state, last = "needs sign-in", "hauth remote login "+r.ID
 				case r.AsksConsent:

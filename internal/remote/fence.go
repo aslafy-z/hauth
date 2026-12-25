@@ -71,12 +71,17 @@ func (m *Manager) checkCodex(s Spec) error {
 	if err != nil {
 		return err
 	}
+	var kept []string
 	for _, o := range specs {
 		if o.Place == PlaceFence {
-			return fmt.Errorf("%s could leave its project by asking Codex, which sees all of them: let it see the whole server first, or use Linux 7.1", o.Name)
+			kept = append(kept, o.Name)
 		}
 	}
-	return nil
+	if len(kept) == 0 {
+		return nil
+	}
+	slices.Sort(kept)
+	return fmt.Errorf("these agents could leave their project by asking Codex, which sees all of them: %s. Let them see the whole server first, or use Linux 7.1", strings.Join(kept, ", "))
 }
 
 // fenced is the command line that runs a command in an agent's fence. "hauth"

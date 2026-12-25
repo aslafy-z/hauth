@@ -605,7 +605,7 @@ func (a *App) pollRemotes(ctx context.Context) {
 			}
 			now := make([]string, 0, len(list))
 			for _, r := range list {
-				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.Offline, r.AsksConsent))
+				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.Stopping, r.Offline, r.AsksConsent))
 			}
 			if last != nil && !slices.Equal(last, now) {
 				a.remotesChanged()
