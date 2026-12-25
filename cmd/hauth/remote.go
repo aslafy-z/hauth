@@ -171,6 +171,9 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if fix := remote.ReadOnly(s.Dir); fix != "" && s.Place != remote.PlaceKubernetes {
+				fmt.Fprintf(cmd.OutOrStdout(), "It can change nothing in %s. To let it: %s\n", s.Dir, fix)
+			}
 			if m.Stopped(cmd.Context(), id) {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s is saved, and stays stopped. To start it: hauth remote start %s\n", id, id)
 				return nil

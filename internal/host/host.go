@@ -433,6 +433,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		if !r.Sandboxed() {
 			used[r.Harness] = r.Harness != "opencode"
 		}
+		if fix := remote.ReadOnly(r.Dir); fix != "" && r.Place != remote.PlaceKubernetes {
+			add(Warn, "agent "+r.ID, "it can change nothing in "+r.Dir, fix)
+		}
 		if r.State == remote.StateRunning {
 			add(OK, "agent "+r.ID, "running", "")
 			if !r.LoginEndsAt.IsZero() && time.Until(r.LoginEndsAt) < LoginWarning && !sandboxWarned {
