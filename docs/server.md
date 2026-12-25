@@ -47,7 +47,7 @@ docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-time
 docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 ```
 
-- The volume holds everything: projects, logins, agents and the access key. A folder of the machine mounted there instead has to belong to user 1000: `sudo chown 1000:1000 <folder>`.
+- The volume holds everything: projects, logins, agents and the access key. Without one, they are lost with the container, and the page says so. A folder of the machine mounted there instead has to belong to user 1000: `sudo chown 1000:1000 <folder>`.
 - To work on projects that the machine has already, mount their folder too: `-v /srv/projects:/home/agent/projects`. It has to belong to user 1000 as well: the page says "read-only" of a project that agents could not change.
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.

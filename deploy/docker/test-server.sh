@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 name="hauth-server-test-$$"
 work="$(mktemp -d)"
 cleanup() {
-  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$name" "$name-bare" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -90,6 +90,12 @@ if grep -q 'the kernel can keep agents to their project' <<<"$(docker exec "$nam
 else
   echo "not tested: agents in a fence, which take Linux 6.12"
 fi
+
+loses() { grep -q 'lost with this container' <<<"$(docker exec "$1" hauth doctor 2>&1)"; }
+if loses "$name"; then fail "doctor does not see the volume"; fi
+docker run -d --name "$name-bare" -e HAUTH_INSTALL= hauth-server:test >/dev/null
+until_ok loses "$name-bare" || fail "doctor says nothing of a missing volume"
+docker rm -f "$name-bare" >/dev/null
 
 docker restart "$name" >/dev/null
 until_ok running || fail "the agent does not come back after a restart"

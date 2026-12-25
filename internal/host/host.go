@@ -409,6 +409,9 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 	if c, ok := h.disk(); ok {
 		out = append(out, c)
 	}
+	if h.cfg.Remotes.Unkept() {
+		add(Warn, "volume", "sign-ins, agents and projects are lost with this container", "run it with a volume: -v hauth:"+h.cfg.Home)
+	}
 
 	remotes, err := h.cfg.Remotes.List(ctx)
 	if err != nil {
