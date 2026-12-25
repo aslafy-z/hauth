@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/aslafy-z/hauth/internal/adapter"
+	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/session"
 	"github.com/aslafy-z/hauth/internal/syncer"
 )
@@ -46,6 +48,9 @@ func newLoginCmd(f *rootFlags) *cobra.Command {
 			m, err := adapter.FindMethod(ad, host, method)
 			if err != nil {
 				return err
+			}
+			if _, err := exec.LookPath(m.Argv[0]); err != nil && installer.Known(harness) {
+				return fmt.Errorf("%s is not installed: run hauth install %s first", harness, harness)
 			}
 			return runTerminalLogin(cmd.Context(), e, harness, m, noStore, cmd.InOrStdin(), cmd.OutOrStdout())
 		},

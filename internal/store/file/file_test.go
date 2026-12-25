@@ -181,3 +181,19 @@ func TestUnreadable(t *testing.T) {
 		}
 	}
 }
+
+func TestShared(t *testing.T) {
+	home := t.TempDir()
+	for _, c := range []struct {
+		root, home string
+		want       bool
+	}{
+		{filepath.Join(home, ".local", "share", "hauth", "store"), home, false}, // not there yet
+		{filepath.Join(t.TempDir(), "store"), home, true},
+		{"/dev/shm/hauth/store", "/", true}, // another disk
+	} {
+		if got := Shared(c.root, c.home); got != c.want {
+			t.Errorf("%s for %s: shared %v", c.root, c.home, got)
+		}
+	}
+}

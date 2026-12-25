@@ -144,6 +144,7 @@ GitHub and GitLab take one tap and a code. For GitLab Self-Managed or GitHub Ent
 hauth login glab
 hauth login glab --host gitlab.example.com
 hauth login gh --host github.example.com --method token
+hauth logout glab --host gitlab.example.com
 ```
 
 Only `https://` addresses work, and only servers at the root of their address, not under a path such as `example.com/gitlab`. A server whose certificate comes from an authority of your own is accepted once this host trusts that authority (`update-ca-certificates` or your distribution's equivalent). Containers get it from the host when they are created: for an agent that exists already, change one of its settings to have its container made again. In a cluster, it has to be in the image.

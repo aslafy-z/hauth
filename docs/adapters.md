@@ -25,11 +25,11 @@ Method by method:
 - `EnvAuth` lists env vars most specific first. If any is set, the source is `env` and hauth keeps its hands off.
 - `EnvOverridesFiles` controls whether the kiosk offers "log in anyway" while an env var is set. For gh, glab, claude, and codex the env var wins, so the button would produce a login the CLI then ignores; return true and the kiosk hides it.
 - `LoginReader` is for an identity file that holds several logins, one beside settings, or nothing but `{}` once signed out: `Logins` tells what each login says, `SetLogins` puts some of them in another file and leaves the rest of it. Workspaces are synced login by login. Without it, the identity files together are one login. `common.HostLogins` and `common.SetHosts` do this for the YAML files of gh and glab, `common.HoldsLogin` and `common.EditJSON` help with JSON.
-- `Methods` are executed in a pty by `internal/session`. Each method carries its own detector.
+- `Methods` are executed in a pty by `internal/session`. Each method carries its own detector. Mark one that signs in to nothing here, such as a command that prints a token for scripts, with `Aside`: nothing is stored after it.
 - `Probe` with `cheap=true` must not touch the network: resolve the source (via `internal/source.Resolve`), read account info from local files if available, and leave validity `unknown` when only a network call can tell. The expensive probe may run the CLI's own status command.
 - `Refresh` picks the sync policy: `Rotating` CLIs (token refresh on their own) are pushed by the workspace that renews them, unless another one stored its own meanwhile; for `Stable` CLIs, whose logins change only when someone signs in, the last sign-in wins.
 - An adapter whose CLI signs in to servers of others too implements `Hosted`: `Methods` then covers the vendor's own site and `MethodsFor` any other. Put the server in the method's `Site`. When one file has the logins to all servers, implement `LoginReader` too, with the same names.
-- `Logout` must attempt CLI-native logout first, while the token is still readable, so provider-side revocation happens; then remove local files. Store cleanup is the caller's job.
+- `Logout` must attempt CLI-native logout first, while the token is still readable, so provider-side revocation happens; then remove local files. The store and hauth's own record of what it stored are the caller's job.
 
 ## Detectors
 

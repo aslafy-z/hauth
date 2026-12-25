@@ -65,6 +65,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				Home:     e.home,
 				StateDir: e.stateDir,
 				Syncer:   e.syncer,
+				Shared:   e.shared,
 				Remotes:  remotes,
 				Logf:     logf,
 				Ready:    func() { sdNotify("READY=1") },

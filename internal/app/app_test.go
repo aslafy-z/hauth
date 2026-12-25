@@ -18,6 +18,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/adapter/common"
 	"github.com/aslafy-z/hauth/internal/adapter/fake"
 	"github.com/aslafy-z/hauth/internal/adapter/glab"
+	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/store"
 	"github.com/aslafy-z/hauth/internal/store/file"
 	"github.com/aslafy-z/hauth/internal/syncer"
@@ -32,7 +33,9 @@ func TestCheckServesFreshExpensiveFromCache(t *testing.T) {
 		adapter.Register(fake.New(cfg, "/nonexistent/fakecli"))
 	}
 	a := New(Config{Home: cfg.Home, StateDir: cfg.StateDir})
+	ad, _ := adapter.Get("fake")
 	a.status["fake"] = cachedStatus{
+		of:        a.whatIsHere(ad),
 		st:        adapter.Status{Source: adapter.SourceStore, Valid: adapter.ValidityValid, CheckedAt: time.Now()},
 		at:        time.Now(),
 		expensive: true,
@@ -774,5 +777,53 @@ func TestKilledInASignOut(t *testing.T) {
 	follow(t, one)
 	if b, _, err := st.Get(ctx, "me", "glab"); err != nil || b.Manifest.Logins["gitlab.com"] != "" || b.Manifest.Logins["git.example.com"] == "" {
 		t.Errorf("stored %v, %v", b.Manifest.Logins, err)
+	}
+}
+
+// What a terminal or another workspace changes shows at once, also while the
+// result of a check is kept.
+func TestStatusFollowsTheFiles(t *testing.T) {
+	ctx := context.Background()
+	runs := 0
+	m := newGlabMachine(t, file.New(t.TempDir()), "one", func(context.Context, string, ...string) (string, string, int, error) {
+		runs++
+		return "", "", 0, nil
+	})
+	hosts := func(v kiosk.HarnessView) string {
+		var out []string
+		for _, h := range v.Hosts {
+			out = append(out, h.Host)
+		}
+		return v.Source + " " + strings.Join(out, " ")
+	}
+	shown := func() string {
+		for _, v := range m.Statuses(ctx) {
+			if v.Name == "glab" {
+				return hosts(v)
+			}
+		}
+		return ""
+	}
+	m.write(t, "gitlab.com", "a", "git.example.com", "b")
+	if err := m.cfg.Syncer.Adopt(ctx, "glab"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := m.Check(ctx, "glab", false); err != nil || hosts(v) != "store gitlab.com git.example.com" {
+		t.Fatalf("%q, %v", hosts(v), err)
+	}
+	checked := runs
+	if v, err := m.Check(ctx, "glab", false); err != nil || runs != checked {
+		t.Errorf("checked again: %d runs, %v, %q", runs-checked, err, hosts(v))
+	}
+	m.write(t, "gitlab.com", "a")
+	if got := shown(); got != "store gitlab.com" {
+		t.Errorf("after a sign-out in a terminal: %q", got)
+	}
+	if v, _ := m.Check(ctx, "glab", false); hosts(v) != "store gitlab.com" || runs == checked {
+		t.Errorf("checked: %q", hosts(v))
+	}
+	m.write(t, "gitlab.com", "z")
+	if got := shown(); got != "file-external gitlab.com" {
+		t.Errorf("after another sign-in in a terminal: %q", got)
 	}
 }
