@@ -55,7 +55,7 @@ func nameUser(passwd string, uid, gid int, keep func(home string) bool) (home st
 		lines[i] = strings.Join(f, ":")
 	}
 	if err := os.WriteFile(passwd, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
-		return own[5], fmt.Errorf("the user %d has no name here, and ssh and sudo refuse to work without: %w", uid, err)
+		return own[5], fmt.Errorf("the user %d has no name here, and ssh and sudo refuse to work without. For docker exec, start the container with -e HOME=%s -e HAUTH_USER=%s: %w", uid, own[5], containerUser, err)
 	}
 	return own[5], nil
 }
