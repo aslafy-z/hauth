@@ -550,8 +550,15 @@ func TestProjects(t *testing.T) {
 	if fix := ReadOnly(filepath.Join(home, "to be created")); fix != "" {
 		t.Errorf("a new project counts as read-only: %s", fix)
 	}
-	if err := makeDir(filepath.Join(home, "a", "new", "one")); err == nil || !strings.HasSuffix(err.Error(), " "+filepath.Join(home, "a")) {
+	if err := makeDir(filepath.Join(home, "a", "new", "one")); err == nil || !strings.HasSuffix(err.Error(), " '"+filepath.Join(home, "a")+"'") {
 		t.Errorf("a project in a folder of somebody else: %v", err)
+	}
+	odd := filepath.Join(home, "it's mine")
+	if err := os.Mkdir(odd, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sh", "-c", strings.Replace(ReadOnly(odd), "sudo chown -R", "echo", 1)).Output(); err != nil || !strings.HasSuffix(string(out), " "+odd+"\n") {
+		t.Errorf("the command for %s names %q, %v", odd, out, err)
 	}
 }
 

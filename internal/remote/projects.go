@@ -40,7 +40,8 @@ type Project struct {
 func ReadOnly(dir string) (fix string) {
 	switch err := unix.Access(dir, unix.W_OK); {
 	case errors.Is(err, unix.EACCES):
-		return fmt.Sprintf("sudo chown -R %d:%d %s", os.Getuid(), os.Getgid(), dir)
+		// Quoted, or a space in the name would hand over another folder.
+		return fmt.Sprintf("sudo chown -R %d:%d '%s'", os.Getuid(), os.Getgid(), strings.ReplaceAll(dir, "'", `'\''`))
 	case errors.Is(err, unix.EROFS):
 		return "mount it for writing"
 	}
