@@ -493,9 +493,17 @@ func (a *App) CancelSession(ctx context.Context, sessionID string) error {
 // adapter does that), then store cleanup when the credentials were ours.
 // The agents that worked with this login stop.
 func (a *App) Logout(ctx context.Context, harness string) error {
-	return a.logout(ctx, harness, func() {
-		a.dropLogin(func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
+	var held error
+	err := a.logout(ctx, harness, func() {
+		if a.cfg.Remotes == nil {
+			return
+		}
+		ctx, cancel := detached(ctx)
+		defer cancel()
+		held = a.cfg.Remotes.DropLogin(ctx, func(r remote.Remote) bool { return r.Harness == harness && r.Place == remote.PlaceHost })
+		a.remotesChanged()
 	})
+	return errors.Join(err, held)
 }
 
 // logout calls ended once the login is gone from here, whatever else fails.

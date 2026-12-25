@@ -472,10 +472,7 @@ func (a *App) LogoutRemote(ctx context.Context, id string, to remote.SignIn) err
 	if state, _ := s.State(); state != session.StateSucceeded {
 		return errors.New(cmp.Or(refusal(s.Ring(), ""), "could not sign out"))
 	}
-	if to.CLI == "" {
-		a.dropLogin(func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
-	}
-	return nil
+	return a.cfg.Remotes.LoggedOut(ctx, id, to)
 }
 
 // RemoteSession implements kiosk.Controller.
@@ -536,21 +533,12 @@ func (a *App) RemoteSession(ctx context.Context, id, kind string, to remote.Sign
 // wakeRemotes restarts matching remotes that are down, after something they
 // were waiting for happened.
 func (a *App) wakeRemotes(match func(remote.Remote) bool) {
-	a.restartRemotes((*remote.Manager).Wake, match)
-}
-
-// dropLogin has matching remotes let go of a login that has ended.
-func (a *App) dropLogin(match func(remote.Remote) bool) {
-	a.restartRemotes((*remote.Manager).DropLogin, match)
-}
-
-func (a *App) restartRemotes(how func(*remote.Manager, context.Context, func(remote.Remote) bool) error, match func(remote.Remote) bool) {
 	if a.cfg.Remotes == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := how(a.cfg.Remotes, ctx, match); err != nil {
+	if err := a.cfg.Remotes.Wake(ctx, match); err != nil {
 		a.cfg.Logf("restart remotes: %v", err)
 	}
 	a.remotesChanged()

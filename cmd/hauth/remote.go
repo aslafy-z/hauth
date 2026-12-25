@@ -257,14 +257,14 @@ func newRemoteCmd(f *rootFlags) *cobra.Command {
 	var from remote.SignIn
 	logout := byID("logout", "Sign the sandboxes out of their CLI, or of GitHub or GitLab", func(ctx context.Context, m *remote.Manager, id string) error {
 		am, err := m.Logout(id, from)
-		if err := runMethod(ctx, am, err); err != nil {
+		if err != nil {
 			return err
 		}
-		fmt.Printf("signed out of %s\n", cmp.Or(from.Host, from.CLI, "claude"))
-		if from.CLI != "" {
-			return nil
+		if err := runMethod(ctx, am, nil); err != nil {
+			return m.NotLoggedOut(id, err)
 		}
-		return m.DropLogin(ctx, func(r remote.Remote) bool { return r.SharesLogin() || r.ID == id })
+		fmt.Printf("signed out of %s\n", cmp.Or(from.Host, from.CLI, "claude"))
+		return m.LoggedOut(ctx, id, from)
 	})
 	logout.Flags().StringVar(&from.CLI, "with", "", "gh for GitHub, glab for GitLab")
 	logout.Flags().StringVar(&from.Host, "host", "", "GitHub Enterprise or GitLab Self-Managed server")

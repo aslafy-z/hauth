@@ -1035,7 +1035,10 @@ func (m *Manager) Wake(ctx context.Context, match func(Remote) bool) error {
 // DropLogin restarts the matching remotes after a sign-out: a server that runs
 // keeps the login it started with in memory. They then wait for the next one.
 func (m *Manager) DropLogin(ctx context.Context, match func(Remote) bool) error {
-	return m.restartEach(ctx, match)
+	if err := m.restartEach(ctx, match); err != nil {
+		return fmt.Errorf("signed out, but agents that used this account may go on until you restart them: %w", err)
+	}
+	return nil
 }
 
 func (m *Manager) restartEach(ctx context.Context, match func(Remote) bool) error {
