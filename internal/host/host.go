@@ -540,6 +540,10 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 			}
 			continue
 		}
+		if r.Stopping {
+			add(OK, "agent "+r.ID, "stopping", "")
+			continue
+		}
 		if r.State == remote.StateStopped {
 			add(OK, "agent "+r.ID, "stopped; to start it: hauth remote start "+r.ID, "")
 			continue

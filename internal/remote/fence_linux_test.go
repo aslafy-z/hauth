@@ -203,7 +203,7 @@ func TestFenceNeedsNoWayAround(t *testing.T) {
 	refuses("docker.sock")
 	daemonSockets = nil
 
-	if err := m.checkCodex(Spec{Harness: "codex"}); err == nil || !strings.Contains(err.Error(), "shop could leave its project") {
+	if err := m.checkCodex(Spec{Harness: "codex"}); err == nil || !strings.Contains(err.Error(), "all of them: shop. Let") {
 		t.Errorf("Codex beside a fence: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(m.unitDir(), unitName("codex")), []byte("[X-Hauth]\nHarness=codex\nDir="+home+"\n"), 0o600); err != nil {

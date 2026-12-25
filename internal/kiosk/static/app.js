@@ -43,7 +43,7 @@ const state = {
   // harnesses with an auto-check in flight
   checking: {},
   // agents that were just told to try again
-  trying: {},
+  doing: {}, // by agent, what it is going through
   // what a sign-in on the server took the place of
   goBack: null,
   term: null,

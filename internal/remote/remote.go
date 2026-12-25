@@ -68,6 +68,9 @@ type Remote struct {
 	Link string `json:"link,omitempty"`
 	// Starting is set for the moment a server takes to say it.
 	Starting bool `json:"starting,omitempty"`
+	// Stopping is set while a server ends what it was doing, before it is
+	// stopped or started again.
+	Stopping bool `json:"stopping,omitempty"`
 	// Offline is set while it runs without a connection to Claude.
 	Offline bool `json:"offline,omitempty"`
 	// AsksConsent is set while Claude waits for its user to allow Remote
@@ -212,7 +215,7 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 		p := states[id]
 		r := Remote{ID: id, Harness: s.Harness, Name: s.Name, Dir: s.Dir, URL: s.URL,
 			Place: s.Place, Access: s.Access, StartsAgents: s.StartsAgents, Parent: s.Parent, NeedsLogin: s.apart() && !signedIn || p.Text == statusNeedsLogin,
-			State: stateOf(p.Active, p.Sub), Since: p.Since}
+			State: stateOf(p.Active, p.Sub), Stopping: p.Active == "deactivating", Since: p.Since}
 		if s.apart() && signedIn {
 			r.LoginEndsAt = loginEndsAt
 		}

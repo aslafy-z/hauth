@@ -289,6 +289,38 @@ echo bye
 	}
 }
 
+func TestSupervisorTellsASlowStop(t *testing.T) {
+	m, home := newContainer(t, `trap 'while [ ! -e "$HOME_OF_TEST/end" ]; do sleep 0.02; done; exit 0' TERM
+echo "https://claude.ai/code?environment=env_1"
+while :; do sleep 0.02; done
+`)
+	t.Setenv("HOME_OF_TEST", home)
+	ctx := context.Background()
+	supervise(t, m)
+	id, err := m.Add(ctx, Spec{Harness: "claude", Dir: "shop"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := func() bool { r := only(t, m); return r.State == StateRunning && !r.Stopping && r.Link != "" }
+	eventually(t, "it runs", runs)
+	if err := m.Restart(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := only(t, m); r.State == StateRunning || !r.Stopping {
+		t.Errorf("while the old one ends = %+v", r)
+	}
+	if err := os.WriteFile(filepath.Join(home, "end"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "it runs again", runs)
+	if err := m.Stop(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if r := only(t, m); r.State != StateStopped || r.Stopping {
+		t.Errorf("stopped = %+v", r)
+	}
+}
+
 type flakyListener struct {
 	net.Listener
 	failed bool

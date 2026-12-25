@@ -20,7 +20,7 @@ async function refreshRemotes() {
   seedRemoteSessions();
   render();
   clearTimeout(startingTimer);
-  if (state.remotes.remotes.some((r) => r.starting)) startingTimer = setTimeout(refreshRemotes, 1500);
+  if (state.remotes.remotes.some((r) => r.starting || r.stopping)) startingTimer = setTimeout(refreshRemotes, 1500);
 }
 
 function signedOut(harness) {
@@ -115,16 +115,20 @@ const onlyPlace = (r) => state.remotes.one_place && !isolated(r);
 
 const noCLI = (r) => `${NAMES[r.harness]} is missing or damaged`;
 
+const DOING = { start: "Starting…", restart: "Restarting…", stop: "Stopping…", remove: "Removing…" };
+const doingOf = (r) => state.doing[r.id] || (r.stopping ? DOING.stop : "");
+
 // remoteStatus is the one word that matters, and how much it matters.
 function remoteStatus(r) {
   const s = state.sessions[r.id];
   if (s && s.state === "running" && s.tool === "create") return ["Setting up…", "busy"];
   if (s && s.state === "running" && !s.tool) return ["Signing in…", "busy"];
   if (s && s.state === "running" && s.tool === "update") return ["Updating…", "busy"];
+  if (doingOf(r)) return [doingOf(r), "busy"];
   if (r.state === "stopped") return ["Stopped", "off"];
   if (waitsForLogin(r)) return ["Needs sign-in", "wait"];
   if (r.asks_consent) return ["Needs your OK", "wait"];
-  if (r.starting || state.trying[r.id]) return ["Starting…", "busy"];
+  if (r.starting) return ["Starting…", "busy"];
   if (r.offline) return ["Reconnecting…", "busy"];
   if (r.state === "running") return endsSoon(r) ? [`Sign in before ${shortDate(r.login_ends_at)}`, "wait"] : ["Ready", "ok"];
   return ["Failing", "bad"];
@@ -500,12 +504,15 @@ function renderRemoteSheet() {
   sheetBody.textContent = "";
 
   const [word, tone] = remoteStatus(r);
-  const waiting = waitsForLogin(r);
+  const doing = doingOf(r);
+  const waiting = !doing && waitsForLogin(r);
   const head = el("div", "state-head");
   head.append(el("span", `status ${tone}`, waiting ? "Waiting for you to sign in" : word));
   sheetBody.append(head);
 
-  if (waiting) {
+  if (doing) {
+    sheetBody.append(el("p", "hint", doing === DOING.start ? "It takes a few seconds." : "It can take half a minute."));
+  } else if (waiting) {
     sheetBody.append(el("p", "hint", sharesLogin(r)
       ? "One sign-in is enough for all agents that see only their project."
       : isolated(r) ? "An agent in a cluster has its own sign-in." : `It uses the ${NAMES[r.harness]} account of the server.`),
@@ -513,8 +520,6 @@ function renderRemoteSheet() {
   } else if (r.asks_consent) {
     sheetBody.append(el("p", "hint", CONSENT),
       actionBtn("Allow Remote Control", "primary wide", () => allow([r])));
-  } else if (state.trying[r.id]) {
-    sheetBody.append(el("p", "hint", "It takes a few seconds."));
   } else if (r.starting) {
     sheetBody.append(el("p", "hint", Date.now() - new Date(r.since) > 30000 ? "This can take a few minutes." : "It takes a few seconds."));
   } else if (r.state === "running") {
@@ -532,17 +537,11 @@ function renderRemoteSheet() {
   } else {
     const log = folded(r.log || []).join("\n");
     if (r.why) sheetBody.append(el("p", "why", capital(r.why)));
-    sheetBody.append(actionBtn("Try now", "primary wide", async () => {
+    sheetBody.append(actionBtn("Try now", "primary wide", () => during(r, DOING.start, async () => {
+        await api(`/api/remotes/${r.id}/restart`);
         // One that fails at once would seem to have done nothing.
-        state.trying[r.id] = true;
-        const shown = setTimeout(() => { delete state.trying[r.id]; refreshRemotes(); }, 1500);
-        try { await turn(r, "restart"); } catch (err) {
-          clearTimeout(shown);
-          delete state.trying[r.id];
-          renderOpen();
-          throw err;
-        }
-      }), el("p", "help", "It also starts again by itself."));
+        await new Promise((done) => setTimeout(done, 1200));
+      })), el("p", "help", "It also starts again by itself."));
     if (log) {
       const shown = state.logOf === r.id;
       const toggle = el("button", "linkish", shown ? "Hide details" : "Show details");
@@ -572,6 +571,7 @@ function renderRemoteSheet() {
     ]));
   }
 
+  if (doing) return;
   const menu = el("div", "menu");
   if (r.harness === "claude" && r.place !== "kubernetes") {
     menu.append(menuItem("Change its settings", onlyPlace(r) ? "Name, whether it asks you first" : "Name, what it sees, whether it asks you first", async () => renderChangeForm(r)));
@@ -597,23 +597,23 @@ function renderRemoteSheet() {
     menu.append(menuItem("Restart", "Stops what it is doing", () => interrupt(r, "restart")));
   }
   if (r.state !== "stopped") menu.append(menuItem("Stop", "Until you start it again", () => interrupt(r, "stop")));
-  menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : "Your project stays", async () => {
+  const stays = r.harness === "claude" ? "Your project stays" : "Your projects stay";
+  menu.append(menuItem("Remove this agent", r.cluster ? "Deletes its copy of the project" : stays, async () => {
     const { claude, sites = [] } = state.remotes.shared || {};
     const kept = sharesLogin(r) && state.remotes.remotes.filter(sharesLogin).length === 1
       ? [...(claude ? ["Claude"] : []), ...sites.map((x) => siteName(x.host))] : [];
     const lost = r.cluster ? "Its copy of the project and its sign-in are deleted from the cluster. Anything not pushed is lost."
-      : isolated(r) && r.place !== "fence" ? "Your project stays. Tools installed for this agent are lost." : "Your project stays.";
+      : isolated(r) && r.place !== "fence" ? `${stays}. Tools installed for this agent are lost.` : `${stays}.`;
     const accounts = kept.length ? `\n\nStill signed in, for your next agent: ${kept.join(", ")}. To sign out, do it first.` : "";
     if (!confirm(`Remove ${name}?\n\n${lost}${accounts}`)) return;
+    const remove = (how) => during(r, DOING.remove, () => api(`/api/remotes/${r.id}/remove`, how));
     try {
-      await api(`/api/remotes/${r.id}/remove`, {});
+      await remove({});
     } catch (err) {
       if (!err.canForce) throw err;
       if (!confirm(`${err.message}\n\nForget ${name} here all the same? What is left of it stays where it is.`)) return;
-      await api(`/api/remotes/${r.id}/remove`, { force: true });
+      await remove({ force: true });
     }
-    closeSheet();
-    await refreshRemotes();
   }, "danger"));
   sheetBody.append(menu);
 }
@@ -635,9 +635,20 @@ async function interrupt(r, verb) {
 }
 
 // turn starts, stops or restarts an agent.
-async function turn(r, verb) {
-  await api(`/api/remotes/${r.id}/${verb}`);
-  await refreshRemotes();
+const turn = (r, verb) => during(r, DOING[verb], () => api(`/api/remotes/${r.id}/${verb}`));
+
+// during runs an action on an agent, and shows it once it lasts long enough to
+// be noticed.
+async function during(r, word, action) {
+  const shown = setTimeout(() => { state.doing[r.id] = word; render(); }, 300);
+  try {
+    await action();
+    await refreshRemotes();
+  } finally {
+    clearTimeout(shown);
+    delete state.doing[r.id];
+    render();
+  }
 }
 
 // talk says how to reach an agent that runs.
