@@ -6,13 +6,14 @@ FROM ${BASE}
 ENV HAUTH_STORE=none \
     HAUTH_LISTEN=0.0.0.0:43117 \
     HAUTH_INSTALL=claude \
-    GIT_CONFIG_SYSTEM=/home/agent/.config/git/hauth/config \
     PATH=/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # `docker run --user 1026:100`: that user gets a name when hauth starts, and can
 # write in a new volume, which takes the permissions of the home directory.
 USER root
 RUN chmod a+w /etc/passwd && chmod -R a+rwX /home/agent
+# For the shells of `docker exec`; hauth gives the same to what it starts.
+RUN printf '[include]\n\tpath = ~/.config/git/hauth/names\n' > /etc/gitconfig
 USER 1000:1000
 
 EXPOSE 43117

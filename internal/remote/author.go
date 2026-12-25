@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,14 +25,17 @@ import (
 // reads in the place of those of the system: whatever the user sets wins,
 // wherever they set it, and hauth never writes in their files.
 //
-// Below a home directory, authorDir has the file that git reads, "config", one
-// with the name for each site, and what "config" needs to choose. The rule is
-// that no repository of a site gets the name of another account. Where hauth
-// is not sure, git has an empty name, with which it refuses to commit.
+// Below a home directory, authorDir has "config", which git reads and which
+// includes "names" and the settings of the system. "names" chooses among the
+// files that have the name of an account, one for each site: in a repository
+// of a site, the account there, and elsewhere the first account.
 const (
 	authorDir = ".config/git/hauth"
 	gitSystem = "GIT_CONFIG_SYSTEM"
-	nobody    = "nobody"
+
+	// nobody is for the repositories of a site that did not tell the name yet:
+	// git refuses to commit with an empty one.
+	nobody = "nobody"
 
 	// authorAge is when a site is asked again: an address can turn private.
 	authorAge = 24 * time.Hour
@@ -46,19 +50,36 @@ func authorConfig(home string) string {
 // their choice.
 func UseAuthors(home string) error {
 	path := authorConfig(home)
-	if at := os.Getenv(gitSystem); at != "" && at != path {
+	if at := os.Getenv(gitSystem); at != "" && !strings.HasSuffix(at, "/"+authorDir+"/config") {
 		return nil
 	}
-	if _, err := os.Stat(path); err != nil {
-		// The settings of the system count from the start.
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			return err
-		}
-		if err := common.WriteFile(path, []byte(includeSystem(systemSettings(context.Background()))), 0o600); err != nil {
-			return err
-		}
+	if err := includeNames(path); err != nil {
+		return err
 	}
 	return os.Setenv(gitSystem, path)
+}
+
+// includeNames writes the file that git reads. What `git config --system` has
+// added to it since stays.
+func includeNames(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	text := string(data)
+	// The settings of the system come last, and win.
+	for _, file := range []string{"names", systemSettings(context.Background())} {
+		if include := "[include]\n\tpath = " + gitQuote(file) + "\n"; !strings.Contains(text, include) {
+			text += include
+		}
+	}
+	if text == string(data) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return common.WriteFile(path, []byte(text), 0o600)
 }
 
 // SetAuthors writes who makes commits, when the accounts or the user's own
@@ -72,11 +93,10 @@ func (m *Manager) SetAuthors(ctx context.Context) (bool, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return false, nil
 	}
-	path := authorConfig(m.cfg.Home)
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := includeNames(authorConfig(m.cfg.Home)); err != nil {
 		return false, err
 	}
+	dir := filepath.Dir(authorConfig(m.cfg.Home))
 	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	unlock, err := common.LockFile(lctx, m.cfg.Home, "authors.lock")
@@ -90,9 +110,8 @@ func (m *Manager) SetAuthors(ctx context.Context) (bool, error) {
 	}
 
 	state := m.authorState() // before the rest: what changes meanwhile is for the next call
-	system := systemSettings(ctx)
 	var sites []Site
-	if !namesThemself(ctx, m.cfg.Home, system) {
+	if len(m.OwnAuthor(ctx)) == 0 {
 		sites = slices.DeleteFunc(m.Sites(), func(s Site) bool {
 			clean, err := adapter.CleanHost(s.Host)
 			return err != nil || clean != s.Host
@@ -103,7 +122,7 @@ func (m *Manager) SetAuthors(ctx context.Context) (bool, error) {
 		errs = append(errs, common.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
 	}
 	files := map[string]string{} // site -> what has its name
-	keep := []string{"config"}
+	var keep []string
 	unanswered := false
 	for _, s := range sites {
 		file := s.Host + ".gitconfig"
@@ -116,35 +135,19 @@ func (m *Manager) SetAuthors(ctx context.Context) (bool, error) {
 	}
 
 	var b strings.Builder
-	include := func(b *strings.Builder, patterns []string, file string) {
-		for _, p := range patterns {
-			fmt.Fprintf(b, "[includeIf \"hasconfig:remote.*.url:%s\"]\n\tpath = %s\n", p, file)
-		}
-	}
 	bySite := choosesBySite(gitOutput(ctx, m.cfg.Home, "", "version"))
 	if first := slices.IndexFunc(sites, func(s Site) bool { return files[s.Host] != nobody }); first >= 0 && (bySite || len(sites) == 1) {
 		fmt.Fprintf(&b, "[include]\n\tpath = %s\n", files[sites[first].Host])
 	}
-	if bySite && len(sites) > 0 {
+	if unanswered {
 		write(nobody, "[user]\n\tname = \"\"\n\temail = \"\"\n")
-		keep = append(keep, nobody)
-		include(&b, []string{"**"}, nobody)
-		for _, s := range sites {
-			include(&b, addressesOn(s), files[s.Host])
-		}
-		// With remotes on two sites, nothing says which one the work is for.
-		for i, s := range sites {
-			var others strings.Builder
-			for j, other := range sites {
-				if i != j {
-					include(&others, addressesOn(other), nobody)
-				}
-			}
-			if others.Len() > 0 {
-				file := s.Host + ".others"
-				write(file, others.String())
-				keep = append(keep, file)
-				include(&b, addressesOn(s), file)
+	}
+	if bySite {
+		// The last one counts for git: with remotes on two sites, the first
+		// account signs, as elsewhere.
+		for _, s := range slices.Backward(sites) {
+			for _, address := range addressesOn(s) {
+				fmt.Fprintf(&b, "[includeIf \"hasconfig:remote.*.url:%s\"]\n\tpath = %s\n", address, files[s.Host])
 			}
 		}
 	}
@@ -156,11 +159,11 @@ func (m *Manager) SetAuthors(ctx context.Context) (bool, error) {
 	if err := errors.Join(errs...); err != nil && !unanswered {
 		return false, err
 	}
-	write("config", fmt.Sprintf(authorHead, state, tries)+b.String()+includeSystem(system))
+	write("names", fmt.Sprintf(authorHead, state, tries)+b.String())
 	entries, err := os.ReadDir(dir)
 	errs = append(errs, err)
 	for _, e := range entries {
-		if !slices.Contains(keep, e.Name()) {
+		if ours := e.Name() == nobody || strings.HasSuffix(e.Name(), ".gitconfig"); ours && !slices.Contains(keep, e.Name()) {
 			errs = append(errs, os.Remove(filepath.Join(dir, e.Name())))
 		}
 	}
@@ -208,8 +211,8 @@ func digest(of ...string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// authorHead starts the file that git reads with what it was made from, and how
-// many times in a row a site did not answer.
+// authorHead starts "names" with what it was made from, and how many times in a
+// row a site did not answer.
 const authorHead = "# hauth %s %d\n# Your own settings come first: git config --global user.name, and user.email\n"
 
 // authorState changes with the accounts, and with the user's own settings.
@@ -218,7 +221,7 @@ func (m *Manager) authorState() string {
 	for _, s := range m.Sites() {
 		of = append(of, m.accountOf(s), s.SSH)
 	}
-	for _, path := range append(ownSettings(m.cfg.Home), "/etc/gitconfig") {
+	for _, path := range ownSettings(m.cfg.Home) {
 		if info, err := os.Stat(path); err == nil {
 			of = append(of, path, info.ModTime().String(), fmt.Sprint(info.Size()))
 		}
@@ -229,7 +232,7 @@ func (m *Manager) authorState() string {
 // authorsDue tells whether SetAuthors has something to do, without running
 // anything, and how many times in a row a site did not answer.
 func (m *Manager) authorsDue() (tries int, due bool) {
-	path := authorConfig(m.cfg.Home)
+	path := filepath.Join(filepath.Dir(authorConfig(m.cfg.Home)), "names")
 	data, err := readSmall(path)
 	if err != nil {
 		return 0, true
@@ -271,12 +274,7 @@ func (m *Manager) Author(ctx context.Context, host string) string {
 	if host != "" {
 		args = append([]string{"-c", "remote.origin.url=https://" + host + "/owner/name"}, args...)
 	}
-	system := cmp.Or(os.Getenv(gitSystem), authorConfig(m.cfg.Home))
-	set := map[string]string{}
-	for line := range strings.Lines(gitOutput(ctx, m.cfg.Home, system, args...)) {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
-		set[k] = v // the last one counts
-	}
+	set := settings(gitOutput(ctx, m.cfg.Home, cmp.Or(os.Getenv(gitSystem), authorConfig(m.cfg.Home)), args...))
 	if set["user.name"] == "" || set["user.email"] == "" {
 		return ""
 	}
@@ -310,16 +308,25 @@ func systemSettings(ctx context.Context) string {
 	return "/etc/gitconfig"
 }
 
-func includeSystem(path string) string { return "[include]\n\tpath = " + gitQuote(path) + "\n" }
-
 func ownSettings(home string) []string {
 	return []string{filepath.Join(home, ".gitconfig"), filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "git", "config")}
 }
 
-// namesThemself tells whether the user, or the system, has something to say
-// about who makes commits. Half a name from hauth would not fit the other half.
-func namesThemself(ctx context.Context, home, system string) bool {
-	return strings.TrimSpace(gitOutput(ctx, home, system, "config", "--get-regexp", `^user\.(name|email|useconfigonly)$`)) != ""
+// OwnAuthor is what the user told git about who makes commits: user.name,
+// user.email and user.useconfigonly. hauth then says nothing: half a name of
+// its own would not fit the other half.
+func (m *Manager) OwnAuthor(ctx context.Context) map[string]string {
+	return settings(gitOutput(ctx, m.cfg.Home, os.DevNull, "config", "--get-regexp", `^user\.(name|email|useconfigonly)$`))
+}
+
+// settings reads what `git config --get-regexp` prints.
+func settings(out string) map[string]string {
+	set := map[string]string{}
+	for line := range strings.Lines(out) {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), " ")
+		set[k] = v // the last one counts
+	}
+	return set
 }
 
 // authorOn asks a site for the name of the account and the address that it
@@ -355,22 +362,30 @@ func (m *Manager) authorOn(ctx context.Context, s Site) (name, email string, err
 }
 
 // addressesOn are the patterns of the addresses that repositories of a site
-// have. Others get no name.
+// have.
 func addressesOn(s Site) []string {
-	name, _, _ := strings.Cut(s.Host, ":")
-	overSSH := []string{name}
-	switch name { // where port 22 is closed
+	name, _, port := strings.Cut(s.Host, ":")
+	web, overSSH := []string{s.Host}, []string{name}
+	if !port {
+		web = append(web, name+":443")
+	}
+	switch name { // also as people write it, and where port 22 is closed
 	case "github.com":
-		overSSH = append(overSSH, "ssh.github.com")
+		web = append(web, "GitHub.com", "gist.github.com")
+		overSSH = append(overSSH, "GitHub.com", "ssh.github.com")
 	case "gitlab.com":
-		overSSH = append(overSSH, "altssh.gitlab.com")
+		web = append(web, "GitLab.com")
+		overSSH = append(overSSH, "GitLab.com", "altssh.gitlab.com")
 	}
 	if clean, err := adapter.CleanHost(s.SSH); err == nil {
 		if clean, _, _ = strings.Cut(clean, ":"); clean != name {
 			overSSH = append(overSSH, clean)
 		}
 	}
-	out := []string{"https://" + s.Host + "/**", "https://*@" + s.Host + "/**"}
+	var out []string
+	for _, h := range web {
+		out = append(out, "https://"+h+"/**", "https://*@"+h+"/**")
+	}
 	for _, h := range overSSH {
 		out = append(out, h+":*/**", "*@"+h+":*/**", "ssh://"+h+"/**", "ssh://*@"+h+"/**", "ssh://"+h+":*/**", "ssh://*@"+h+":*/**")
 	}

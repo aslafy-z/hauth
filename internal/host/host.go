@@ -471,18 +471,26 @@ func (h *Host) Doctor(ctx context.Context) []Check {
 		add(Warn, "volume", "sign-ins, agents and projects are lost with this container", "run it with a volume: -v hauth:"+h.cfg.Home)
 	}
 
-	author := h.cfg.Remotes.Author(ctx, "")
+	author, own := h.cfg.Remotes.Author(ctx, ""), h.cfg.Remotes.OwnAuthor(ctx)
 	sites := h.cfg.Remotes.Sites()
+	const tell = "git config --global user.name <yours>, and user.email"
 	switch {
 	case author != "":
 		add(OK, "git", "commits as "+author, "")
+	case own["user.useconfigonly"] != "":
+		add(OK, "git", "your settings ask for a name in each repository", "")
+	case len(own) > 0:
+		add(Warn, "git", "agents cannot commit: git has only your "+map[bool]string{true: "name", false: "address"}[own["user.name"] != ""], tell)
 	case len(sites) == 0:
-		add(Warn, "git", "agents cannot commit: git does not know who you are", "sign in to GitHub or GitLab from the page, or: git config --global user.email <yours>, and user.name")
+		add(Warn, "git", "agents cannot commit: git does not know who you are", "sign in to GitHub or GitLab from the page, or: "+tell)
 	}
 	for _, s := range sites {
+		if len(own) > 0 {
+			break
+		}
 		switch there := h.cfg.Remotes.Author(ctx, s.Host); there {
 		case "":
-			add(Warn, "git", "agents cannot commit in repositories of "+s.Host+": it did not say who you are", "hauth asks again by itself; or: git config --global user.email <yours>, and user.name")
+			add(Warn, "git", "agents cannot commit in repositories of "+s.Host+": hauth has no name for them", "hauth asks "+s.Host+" again by itself; or: "+tell)
 		case author:
 		default:
 			add(OK, "git", "on "+s.Host+", commits as "+there, "")

@@ -156,15 +156,18 @@ func TestCommitsCarryTheAccountOfTheSite(t *testing.T) {
 		"git@ssh.example.com:a/sub/b.git":               asWork,
 		"ssh://git@gitlab.example.com:2222/a/sub/b.git": asWork,
 		"https://github.com/a/b git@github.com:me/b":    asMe,
-		// No name rather than that of another account.
-		"https://github.com/a/b https://ghe.example.com/a/b": refused,
-		"https://ghe.example.com/a/b https://github.com/a/b": refused,
-		"https://codeberg.org/a/b":                           refused,
-		"gh:a/b":                                             refused,
-		"/srv/git/b.git":                                     refused,
-		"https://gitlab.example.com.evil.example:8443/a":     refused,
+		"https://GitHub.com/a/b":                        asMe,
+		"https://gist.github.com/a.git":                 asMe,
+		// Elsewhere, and between two sites, the first account.
+		"https://codeberg.org/a/b": asMe,
+		"gh:a/b":                   asMe,
+		"/srv/git/b.git":           asMe,
+		"https://gitlab.example.com.evil.example:8443/a":                  asMe,
+		"https://github.com/a/b https://ghe.example.com/a/b":              asMe,
+		"https://ghe.example.com/a/b https://github.com/a/b":              asMe,
+		"https://gitlab.example.com:8443/a/b https://ghe.example.com/a/b": asCorp,
 	})
-	for host, want := range map[string]string{"": asMe, "github.com": asMe, "ghe.example.com": asCorp, "gitlab.example.com:8443": asWork, "codeberg.org": ""} {
+	for host, want := range map[string]string{"": asMe, "github.com": asMe, "ghe.example.com": asCorp, "gitlab.example.com:8443": asWork, "codeberg.org": asMe} {
 		if got := a.m.Author(t.Context(), host); got != want {
 			t.Errorf("Author(%q) = %s, want %s", host, got, want)
 		}
@@ -177,13 +180,13 @@ func TestCommitsCarryTheAccountOfTheSite(t *testing.T) {
 
 	a.signIn("", glabFile)
 	a.set()
-	a.expect("signed out of GitHub", map[string]string{"": asWork, "https://github.com/a/b": refused, "https://gitlab.example.com:8443/a/b": asWork})
+	a.expect("signed out of GitHub", map[string]string{"": asWork, "https://github.com/a/b": asWork, "https://gitlab.example.com:8443/a/b": asWork})
 	a.signIn("", "")
 	a.set()
 	if got := a.m.Author(t.Context(), "gitlab.example.com:8443"); got != "" {
 		t.Errorf("signed out again, commits as %s", got)
 	}
-	if left, _ := os.ReadDir(filepath.Join(a.home, authorDir)); len(left) != 1 {
+	if left, _ := os.ReadDir(filepath.Join(a.home, authorDir)); len(left) != 2 {
 		t.Errorf("left once signed out: %v", left)
 	}
 }
@@ -286,17 +289,32 @@ func TestOwnNameWins(t *testing.T) {
 
 func TestUseAuthors(t *testing.T) {
 	a := newAuthorTest(t)
+	t.Chdir(a.home) // out of any repository
 	if err := UseAuthors(a.home); err != nil || os.Getenv(gitSystem) != authorConfig(a.home) {
 		t.Errorf("git reads %q: %v", os.Getenv(gitSystem), err)
 	}
-	data, err := os.ReadFile(authorConfig(a.home))
-	if err != nil || !strings.Contains(string(data), includeSystem(systemSettings(t.Context()))) {
-		t.Errorf("the settings of the system are left out: %q, %v", data, err)
+	system := "[include]\n\tpath = " + gitQuote(systemSettings(t.Context())) + "\n"
+	if data, err := os.ReadFile(authorConfig(a.home)); err != nil || !strings.HasSuffix(string(data), system) {
+		t.Errorf("the settings of the system do not come last: %q, %v", data, err)
+	}
+	// What a program adds to the settings of the system lasts.
+	if out, err := exec.Command("git", "config", "--system", "hauth.test", "kept").CombinedOutput(); err != nil {
+		t.Fatalf("git config --system: %s", out)
 	}
 	a.signIn(ghFile, "")
 	a.set()
-	if data, _ := os.ReadFile(authorConfig(a.home)); !strings.HasSuffix(string(data), includeSystem(systemSettings(t.Context()))) {
-		t.Errorf("they do not come last: %s", data)
+	if err := UseAuthors(a.home); err != nil {
+		t.Error(err)
+	}
+	if out, _ := exec.Command("git", "config", "hauth.test").Output(); strings.TrimSpace(string(out)) != "kept" {
+		t.Errorf("a setting of the system became %q", out)
+	}
+	if got := a.m.Author(t.Context(), ""); got != asMe {
+		t.Errorf("Author = %s", got)
+	}
+	t.Setenv(gitSystem, "/elsewhere/"+authorDir+"/config")
+	if err := UseAuthors(a.home); err != nil || os.Getenv(gitSystem) != authorConfig(a.home) {
+		t.Errorf("that of another home stays: %q, %v", os.Getenv(gitSystem), err)
 	}
 	t.Setenv(gitSystem, "/srv/gitconfig")
 	if err := UseAuthors(a.home); err != nil || os.Getenv(gitSystem) != "/srv/gitconfig" {
@@ -310,6 +328,24 @@ func TestChoosesBySite(t *testing.T) {
 	} {
 		if got := choosesBySite(version); got != want {
 			t.Errorf("%q: %v", version, got)
+		}
+	}
+}
+
+// git stash has a name of its own for whoever has none, but not for an empty one.
+func TestStashAnywhere(t *testing.T) {
+	a := newAuthorTest(t)
+	a.signIn(ghFile, glabFile)
+	a.set()
+	for _, url := range []string{"https://codeberg.org/a/b", "/srv/git/b.git", "https://github.com/a/b"} {
+		dir := t.TempDir()
+		writeUnder(t, "x", dir, "f")
+		for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", url}, {"commit", "-q", "--allow-empty", "-m", "x"}, {"add", "f"}, {"stash"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+a.home, gitSystem+"="+authorConfig(a.home))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%s: git %s: %s", url, args[0], out)
+			}
 		}
 	}
 }
