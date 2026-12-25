@@ -65,8 +65,13 @@ func (f *fakeSystemd) called(s string) bool {
 
 func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 	t.Helper()
-	home, err := filepath.EvalSymlinks(t.TempDir())
+	// Short, for the path of the socket in it: macOS has a long t.TempDir.
+	home, err := os.MkdirTemp("/tmp", "h")
 	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	if home, err = filepath.EvalSymlinks(home); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(home, ".local", "bin")
@@ -78,6 +83,15 @@ func newTest(t *testing.T) (*Manager, *fakeSystemd, string) {
 			t.Fatal(err)
 		}
 	}
+	// The machine that runs the tests may have neither.
+	old := systemdDir
+	systemdDir = home
+	t.Cleanup(func() { systemdDir = old })
+	stubs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "podman"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", os.Getenv("PATH")+":"+stubs)
 	f := &fakeSystemd{}
 	// Nothing may reach the podman of the machine that runs the tests.
 	stream := func(context.Context, io.Writer, string, string, ...string) error { return nil }

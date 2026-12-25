@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package remote
 
@@ -206,6 +206,7 @@ func TestSupervisorEndsWhatAKilledOneLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	note((&supervisor{home: home}).noted(id), pid)
 	supervise(t, m)
 	var status syscall.WaitStatus
 	eventually(t, "the orphan ends", func() bool {

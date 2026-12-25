@@ -33,9 +33,13 @@ fetch() {
 main() {
   command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || fail "curl or wget is required"
   need tar
-  need sha256sum
 
-  [ "$(uname -s)" = Linux ] || fail "this script is for Linux; see the README for other systems"
+  case "$(uname -s)" in
+    Linux) os=linux check="sha256sum -c -" ;;
+    Darwin) os=darwin check="shasum -a 256 -c -" ;;
+    *) fail "this script is for Linux and macOS" ;;
+  esac
+  need "${check%% *}"
   case "$(uname -m)" in
     x86_64 | amd64) arch=amd64 ;;
     aarch64 | arm64) arch=arm64 ;;
@@ -59,11 +63,11 @@ main() {
     base=https://github.com/$repo/releases/latest/download
   fi
   fetch "$base/checksums.txt" "$tmp/checksums.txt"
-  line=$(grep -E "^[0-9a-f]{64}  hauth_[^ /]+_linux_$arch\\.tar\\.gz\$" "$tmp/checksums.txt") ||
-    fail "this release has no build for linux/$arch"
+  line=$(grep -E "^[0-9a-f]{64}  hauth_[^ /]+_${os}_$arch\\.tar\\.gz\$" "$tmp/checksums.txt") ||
+    fail "this release has no build for $os/$arch"
   archive=${line#*  }
   version=${archive#hauth_}
-  version=${version%"_linux_$arch.tar.gz"}
+  version=${version%"_${os}_$arch.tar.gz"}
   case "$("$bin_dir/hauth" version 2>/dev/null)" in
     "hauth $version "*)
       echo "hauth $version is already in $bin_dir"
@@ -72,7 +76,7 @@ main() {
       ;;
   esac
   fetch "$base/$archive" "$tmp/$archive"
-  (cd "$tmp" && echo "$line" | sha256sum -c - >/dev/null) || fail "the download does not match its checksum"
+  (cd "$tmp" && echo "$line" | $check >/dev/null) || fail "the download does not match its checksum"
 
   tar -xzf "$tmp/$archive" -C "$tmp" hauth
   mkdir -p "$bin_dir"
@@ -88,6 +92,8 @@ main() {
 finish() {
   if [ $# -gt 0 ]; then
     "$bin_dir/hauth" setup "$@"
+  elif [ "$os" = darwin ]; then
+    echo "next: $bin_dir/hauth agent"
   else
     echo "next: $bin_dir/hauth setup"
   fi

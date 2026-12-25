@@ -44,6 +44,10 @@ func killMarked(mark string) {
 	}
 }
 
+// The mark is enough here.
+func note(string, int) {}
+func killNoted(string) {}
+
 func parentOf(pid int) int {
 	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {

@@ -199,6 +199,7 @@ func (s *supervisor) once(id string, j job, r *run) error {
 	if err := c.Start(); err != nil {
 		return err
 	}
+	note(s.noted(id), c.Process.Pid)
 	s.logf("agent %s: started", id)
 	ended := make(chan error, 1)
 	go func() { ended <- c.Wait() }()
@@ -218,6 +219,7 @@ func (s *supervisor) once(id string, j job, r *run) error {
 	}
 	_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 	killMarked(s.mark(id))
+	_ = os.Remove(s.noted(id))
 	_ = out.Close()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		return nil
@@ -226,6 +228,12 @@ func (s *supervisor) once(id string, j job, r *run) error {
 }
 
 func (s *supervisor) mark(id string) string { return s.home + ":" + id }
+
+// noted is where an agent's process is written down on a system that does not
+// show the mark.
+func (s *supervisor) noted(id string) string {
+	return filepath.Join(s.home, ".local", "share", "hauth", "running", id)
+}
 
 func (s *supervisor) do(_ context.Context, v verb, id string) error {
 	if !idPattern.MatchString(id) {
@@ -407,7 +415,9 @@ func (m *Manager) supervise(ctx context.Context, logf func(string, ...any), star
 	logf("agents: no systemd here, hauth runs them itself")
 	_ = os.RemoveAll(m.fenceTmps())
 	for id := range specs {
-		killMarked(s.mark(id)) // a hauth that was killed leaves its agents behind
+		// A hauth that was killed leaves its agents behind.
+		killMarked(s.mark(id))
+		killNoted(s.noted(id))
 		if !s.off(ctx, id) {
 			_ = s.start(id)
 		}
