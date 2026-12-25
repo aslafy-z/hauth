@@ -11,13 +11,20 @@ const sharedListEl = $("#shared-list");
 
 let startingTimer;
 
+// within gives up after a time. iOS 15 has no AbortSignal.timeout.
+function within(ms) {
+  const c = new AbortController();
+  setTimeout(() => c.abort(), ms);
+  return c.signal;
+}
+
 let asked = 0, answered = 0; // how many times the list was, and which one shows
 
 async function refreshRemotes() {
   const turn = ++asked;
   let news;
   try {
-    const res = letIn(await fetch("/api/remotes", { signal: AbortSignal.timeout(30000) }));
+    const res = letIn(await fetch("/api/remotes", { signal: within(30000) }));
     if (res.status === 401) return;
     if (res.ok) news = await res.json();
   } catch { /* the network */ }
@@ -194,7 +201,7 @@ function renderNextStep() {
       el("p", null, forWhom(group)));
     if (twice) text.append(el("p", null, whichLogin(group)));
     const started = group.find((r) => state.sessions[r.id] && state.sessions[r.id].state === "running" && !state.sessions[r.id].tool);
-    const go = actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]), nextStepEl);
+    const go = actionBtn(started ? "Continue" : "Sign in", "primary", () => signInTo(started || group[0]));
     go.dataset.key = `sign-in ${loginOf(group[0])}`;
     box.append(text, go);
     nextStepEl.append(box);
@@ -204,7 +211,7 @@ function renderNextStep() {
     const box = el("div", "callout");
     const text = el("div");
     text.append(el("h2", null, "Allow Remote Control"), el("p", null, CONSENT));
-    box.append(text, actionBtn("Allow", "primary", () => allow(asking), nextStepEl));
+    box.append(text, actionBtn("Allow", "primary", () => allow(asking)));
     nextStepEl.append(box);
   }
   if (!state.remotes.remotes.length && !pendingAgents().length) {
@@ -335,9 +342,10 @@ function renderRemotes() {
       const wait = waitNote("Getting the link…");
       sheetBody.replaceChildren(wait);
       state.goBack = closeSheet;
+      const here = stay();
       let failed;
       try { await remoteSession(first, to ? "site" : "login", to); } catch (err) { failed = err; }
-      if (wait.isConnected) closeSheet();
+      if (here() && wait.isConnected) closeSheet();
       if (failed) toastError(failed);
     };
     const row = el("button", "row");
@@ -380,8 +388,9 @@ function openAccount(r, name, to, signIn, focusOrigin) {
   menu.append(menuItem("Sign in again", "Or with another account. Agents at work use it once restarted.", signIn),
     menuItem("Sign out", to ? "Your agents can no longer push there" : "Your agents stop", async () => {
       if (!confirm(`Sign out of ${name}?\n\n${to ? "These agents can no longer push there" : "These agents stop working"}: ${users}.`)) return;
+      const here = stay();
       await api(`/api/remotes/${r.id}/logout`, to || {});
-      closeSheet();
+      if (here()) closeSheet();
       await refreshRemotes();
     }, "danger"));
   sheetBody.append(head, el("p", "hint", "For your agents that see only their project."),
@@ -404,8 +413,7 @@ async function signInToSite(r, to) {
 }
 
 function ownSite(r, focusOrigin, goBack = null) {
-  openRemote(r.id, focusOrigin);
-  state.remote = "new"; // keeps background refreshes from redrawing the form
+  showSheet("new", focusOrigin);
   addressForm(["glab", "gh"], (to) => { state.goBack = goBack; return signInToSite(r, to); });
 }
 
@@ -427,7 +435,7 @@ async function openAlerts(focusOrigin) {
   sheetBody.replaceChildren(wait);
   let now;
   try {
-    const res = letIn(await fetch("/api/alerts", { signal: AbortSignal.timeout(30000) }));
+    const res = letIn(await fetch("/api/alerts", { signal: within(30000) }));
     if (res.ok) now = (await res.json()).address;
   } catch { /* the network */ }
   if (!wait.isConnected || state.remote !== "new") return;
@@ -474,10 +482,11 @@ async function openAlerts(focusOrigin) {
   go.type = "submit";
   form.append(steps, field("Address of the topic", address, "Anyone who knows it can read your alerts. Your own ntfy server works too."), go);
   const set = async (to) => {
+    const here = stay();
     try {
       await api("/api/alerts", { address: to });
       await refreshRemotes();
-      closeSheet();
+      if (here()) closeSheet();
     } catch (err) { toastError(err); }
   };
   form.addEventListener("submit", async (e) => {
@@ -707,18 +716,17 @@ function talk(r) {
 async function remoteSession(r, kind, to = {}) {
   const open = state.sessions[r.id];
   if (open?.tool === "shell" && open.state === "running" && !confirm(`This closes the terminal of ${nameOfAgent(r)}, and ends what runs in it. Go on?`)) return;
-  const from = sheetBody.firstElementChild;
+  const here = stay();
   const res = await instead(r.id, () => api(`/api/remotes/${r.id}/session/${kind}`, kind === "site" ? to : undefined));
+  if (!res) return;
   const tool = kind === "login" || kind === "site" ? undefined : kind;
   putSession(r.id, {
     id: res.session_id, state: "running", tool, cli: to.cli, method: to.method, site: to.cli && siteHost(to.cli, to.host),
     input: kind === "login" ? "code" : to.method === "token" ? "token" : "none",
   });
   setTimeout(refreshRemotes, 900);
-  if (state.remote === "new") {
-    if (!from.isConnected) return; // another form opened meanwhile
-    state.remote = r.id;
-  }
+  if (!here()) { render(); return; }
+  state.remote = r.id;
   if (tool && tool !== "update") toggleTerm(true); else renderOpen();
 }
 
@@ -1017,9 +1025,7 @@ const RISK_ERROR = "Tick the box first: this agent could change anything on the 
 
 // renderChangeForm changes an agent that exists.
 function renderChangeForm(r) {
-  state.remote = "new"; // keeps background refreshes from redrawing the form
-  sheetName.textContent = r.name;
-  sheetBody.textContent = "";
+  startForm(r.name);
   const req = { place: r.place || "host", access: r.access || "ask", starts_agents: !!r.starts_agents };
   const form = el("form", "remote-form");
   const name = textInput("remote-name", r.name);
@@ -1036,10 +1042,11 @@ function renderChangeForm(r) {
     e.preventDefault();
     if (risky(req) && !risk.ok()) { toastError(RISK_ERROR); return; }
     go.disabled = true;
+    const here = stay();
     try {
       const res = await api("/api/remotes", { change: true, harness: "claude", dir: r.dir, name: name.value.trim(), place: req.place, access: req.access, starts_agents: req.starts_agents, trust_folder: true });
       if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: r.name });
-      state.remote = res.id;
+      if (here()) state.remote = res.id;
       await refreshRemotes();
     } catch (err) { toastError(err); }
     go.disabled = false;
@@ -1057,9 +1064,7 @@ function addressField(value = "") {
 
 // renderAddress sets the address of an opencode that exists.
 function renderAddress(r) {
-  state.remote = "new"; // keeps background refreshes from redrawing the form
-  sheetName.textContent = nameOfAgent(r);
-  sheetBody.textContent = "";
+  startForm(nameOfAgent(r));
   const form = el("form", "remote-form");
   const { url, row } = addressField(r.url);
   url.required = true;
@@ -1069,8 +1074,10 @@ function renderAddress(r) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     go.disabled = true;
+    const here = stay();
     try {
-      state.remote = (await api("/api/remotes", { change: true, harness: r.harness, url: url.value.trim() })).id;
+      const res = await api("/api/remotes", { change: true, harness: r.harness, url: url.value.trim() });
+      if (here()) state.remote = res.id;
       await refreshRemotes();
     } catch (err) { toastError(err); }
     go.disabled = false;
@@ -1096,9 +1103,7 @@ let draft = null;
 
 function renderRemoteForm(from = draft || {}) {
   draft = null;
-  state.remote = "new";
-  sheetName.textContent = "New agent";
-  sheetBody.textContent = "";
+  startForm("New agent");
   const req = from.req || { ...lastSettings(), context: "", namespace: "" };
   const picked = from.picked || new Map();
   let typed = null; // the one project that the typed text leads to
@@ -1163,6 +1168,7 @@ function renderRemoteForm(from = draft || {}) {
     const go = foot.querySelector("[type=submit]");
     go.disabled = true;
     const projects = chosen();
+    const here = stay();
     const failed = [];
     let last = null;
     let there = null; // the agent that a project already has
@@ -1181,13 +1187,11 @@ function renderRemoteForm(from = draft || {}) {
     if (failed.length) {
       await refreshRemotes();
       const open = projects.length === 1 && (state.sessions[there] || state.remotes.remotes.some((r) => r.id === there));
-      if (open) openRemote(there); else show();
+      if (here() && open) openRemote(there); else if (here()) show();
       toastError(failed.join("\n"));
       return;
-    } else if (projects.length > 1) {
-      closeSheet();
-    } else {
-      state.remote = last.id;
+    } else if (here()) {
+      if (projects.length > 1) closeSheet(); else state.remote = last.id;
     }
     await refreshRemotes();
   });
@@ -1196,8 +1200,7 @@ function renderRemoteForm(from = draft || {}) {
 
 // renderOtherForm starts Codex or opencode, which take no project.
 function renderOtherForm(harness) {
-  sheetName.textContent = `Start ${NAMES[harness]}`;
-  sheetBody.textContent = "";
+  startForm(`Start ${NAMES[harness]}`);
   const form = el("form", "remote-form");
   const { url, row } = addressField();
   form.append(el("p", "hint", `${NAMES[harness]} sees the whole server: all your projects, files, tools and accounts.`));
@@ -1212,10 +1215,11 @@ function renderOtherForm(harness) {
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     go.disabled = true;
+    const here = stay();
     try {
       const res = await api("/api/remotes", harness === "opencode" ? { harness, url: url.value.trim() } : { harness });
       if (res.session_id) putSession(res.id, { id: res.session_id, state: "running", tool: "create", input: "none", title: NAMES[harness] });
-      state.remote = res.id;
+      if (here()) state.remote = res.id;
       await refreshRemotes();
     } catch (err) { toastError(err); }
     go.disabled = false;

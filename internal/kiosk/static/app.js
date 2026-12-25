@@ -61,6 +61,8 @@ function letIn(res) {
   return res;
 }
 
+let waiting = new AbortController(); // for what the page waits for
+
 async function api(path, body) {
   let res;
   try {
@@ -68,6 +70,7 @@ async function api(path, body) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: body ? JSON.stringify(body) : null,
+      signal: waiting.signal,
     });
   } catch {
     throw new Error("No answer from hauth. Check your connection."); // each browser has words of its own
@@ -89,7 +92,7 @@ function refreshSoon() {
 
 async function refreshStatus() {
   try {
-    const res = letIn(await fetch("/api/status"));
+    const res = letIn(await fetch("/api/status", { signal: waiting.signal }));
     if (!res.ok) return;
     liveStatuses(await res.json());
   } catch { /* stream reconnect will retry */ }
@@ -256,8 +259,28 @@ function markOpen() {
   }
 }
 
+// What the sheet is on has a number. stay tells whether that is still the same,
+// for an answer that comes after the person may have opened something else.
+let visit = 0;
+function stay() {
+  const from = visit;
+  return () => visit === from;
+}
+
+// startForm empties the sheet for a form, which background refreshes leave as
+// it is.
+function startForm(title) {
+  visit++;
+  state.selected = null;
+  state.remote = "new";
+  sheetName.textContent = title;
+  sheetBody.textContent = "";
+}
+
 // setSheetOpen shows or hides the sheet.
 function setSheetOpen(on) {
+  visit++;
+  if (on) sheetBody.textContent = "";
   document.body.classList.toggle("sheet-open", on);
   settle();
   if (on && !history.state?.sheet) history.pushState({ sheet: true }, "");
@@ -317,6 +340,7 @@ new MutationObserver(() => {
 }).observe(document.body, { childList: true, subtree: true });
 
 $("#sheet-close").addEventListener("click", closeSheet);
+$("#sheet").addEventListener("submit", () => { for (const n of errorsAt()) n.remove(); }, true);
 $("#backdrop").addEventListener("click", closeSheet);
 
 // On a phone, its top can be pulled down.
@@ -353,19 +377,19 @@ function renderSheet() {
 
 /* ---------- sheet: detail ---------- */
 
-function act(b, fn, where) {
+function act(b, fn) {
   b.type = "button";
   b.addEventListener("click", async () => {
     b.disabled = true;
-    for (const n of errorsAt(where)) n.remove(); // they were about an earlier try
-    try { await fn(); } catch (err) { toastError(err, where); }
+    for (const n of errorsAt()) n.remove(); // they were about an earlier try
+    try { await fn(); } catch (err) { toastError(err); }
     b.disabled = false;
   });
   return b;
 }
 
-function actionBtn(label, cls, fn, where) {
-  return act(el("button", `btn ${cls || ""}`, label), fn, where);
+function actionBtn(label, cls, fn) {
+  return act(el("button", `btn ${cls || ""}`, label), fn);
 }
 
 // menuItem is a secondary action, with what it does in a few words.
@@ -396,13 +420,13 @@ const author = (site) => (site.author || "").replace(/ <(.*)>$/, "\n$1");
 
 // errorPlace is where one looks: the sheet, or else the page.
 const errorPlace = () => (document.body.classList.contains("sheet-open") ? sheetBody : $("main"));
-const errorsAt = (where) => [...(where || errorPlace()).querySelectorAll(":scope > .note.error")];
+const errorsAt = () => [...errorPlace().querySelectorAll(":scope > .note.error")];
 
-function toastError(err, where) {
+function toastError(err) {
   const n = el("div", "note error", String(err.message || err));
   n.setAttribute("role", "alert");
-  for (const old of errorsAt(where)) if (old.textContent === n.textContent) old.remove();
-  (where || errorPlace()).prepend(n);
+  for (const old of errorsAt()) if (old.textContent === n.textContent) old.remove();
+  errorPlace().prepend(n);
   n.scrollIntoView({ block: "nearest" });
   setTimeout(() => n.remove(), 9000);
 }
@@ -410,9 +434,9 @@ function toastError(err, where) {
 // follow opens the sheet of a command whose session started, unless the person
 // went elsewhere meanwhile.
 function follow(h) {
-  const from = [state.selected, state.remote].join();
+  const here = stay();
   return () => {
-    if ([state.selected, state.remote].join() !== from) { render(); return false; }
+    if (!here()) { render(); return false; }
     state.remote = null;
     state.selected = h.name;
     renderSheet();
@@ -422,20 +446,26 @@ function follow(h) {
 
 // instead asks for a sign-in that takes the place of the one a slot may have.
 // hauth cancels that one before it answers, and the sheet waits for the next.
+// It returns nothing when the person canceled meanwhile.
 async function instead(slot, ask) {
-  const s = state.sessions[slot];
-  if (s) s.replaced = true;
+  const s = state.sessions[slot] || {};
+  s.replaced = true;
+  let res;
   try {
-    return await ask();
+    res = await ask();
   } catch (err) {
-    if (s) { s.replaced = false; render(); }
-    throw err;
+    s.replaced = false;
+    render();
+    if (!s.unwanted) throw err;
   }
+  if (!s.unwanted) return res;
+  await api(`/api/sessions/${res ? res.session_id : s.id}/cancel`);
 }
 
 function startLogin(h, methodID, host) {
   const show = follow(h);
   return instead(h.name, () => api(`/api/harness/${h.name}/login`, { method: methodID, host })).then((r) => {
+    if (!r) return;
     putSession(h.name, {
       id: r.session_id, state: "running", input: methodInput(h, methodID),
       site: h.default_host && siteHost(h.name, host), method: methodID,
@@ -501,8 +531,7 @@ function signInAt(h, to) {
 // that need no address, as [name, what a tap does].
 function addressForm(clis, start, shortcuts = []) {
   closeTerm();
-  sheetName.textContent = shortcuts.length ? "Add a site" : clis.length > 1 ? "Your own server" : clis[0] === "gh" ? "GitHub Enterprise" : "GitLab Self-Managed";
-  sheetBody.textContent = "";
+  startForm(shortcuts.length ? "Add a site" : clis.length > 1 ? "Your own server" : clis[0] === "gh" ? "GitHub Enterprise" : "GitLab Self-Managed");
   for (const [name, go] of shortcuts) sheetBody.append(actionBtn(name, "wide", go));
   if (shortcuts.length) sheetBody.append(el("p", "k", "Or your own server"));
   const to = { cli: clis[0], host: "", method: "" };
@@ -592,8 +621,6 @@ function renderDetail(h) {
   if ((methods.length || h.can_install) && h.default_host) {
     menu.append(menuItem(h.name === "gh" ? "GitHub Enterprise" : "GitLab Self-Managed", "Sign in to another server", async () => {
       const cli = state.selected;
-      state.selected = null;
-      state.remote = "new"; // keeps background refreshes from redrawing the form
       addressForm([cli], (to) => signInAt(h, to));
     }));
   }
@@ -706,8 +733,10 @@ let drawn;
 
 function renderFlow(h, s) {
   s.shownAt ||= Date.now();
+  // The sheet may open on a session that is about to leave it.
+  const wait = () => { if (!sheetBody.querySelector(":scope > :not(.error)")) sheetBody.append(waitNote("Loading…", "late")); };
   if (s.state === "canceled" && !s.tool) {
-    if (s.replaced) return;
+    if (s.replaced) { wait(); return; }
     // Back to where the sign-in started.
     dropSession(h.name);
     closeTerm();
@@ -718,13 +747,16 @@ function renderFlow(h, s) {
     // Success needs no page of its own: go back to what it was for.
     if (!s.leaving) {
       s.leaving = true;
+      const here = stay();
       (async () => {
         await (state.remote ? refreshRemotes() : refreshStatus());
         if (state.sessions[h.name] === s) dropSession(h.name);
+        if (!here()) { render(); return; }
         closeTerm();
-        if (state.remote || state.selected) s.install ? renderOpen() : goBack(!s.tool);
+        s.install ? renderOpen() : goBack(!s.tool);
       })();
     }
+    wait();
     return;
   }
   const terminal = isTerminal(s);
@@ -825,8 +857,10 @@ function renderFlow(h, s) {
     // It never became an agent: nothing else can take it away.
     const stillborn = again && !state.remotes.remotes.some((r) => r.id === h.name);
     const retry = async () => {
+      const here = stay();
       const res = await api(`/api/remotes/${h.name}/session/retry`);
       putSession(h.name, { id: res.session_id, state: "running", tool: "create", input: "none", title: s.title, from: s.from });
+      if (!here()) { render(); return; }
       closeTerm();
       renderOpen();
     };
@@ -851,17 +885,19 @@ function renderFlow(h, s) {
     const once = !s.tool && s.state === "failed";
     if (once) done.append(actionBtn("Try again", canToken ? "wide" : "primary wide", () => startAgain(h, s)));
     if (stillborn) done.append(actionBtn(s.from ? "Change the link" : "Remove", "wide", async () => {
+      const here = stay();
       await api(`/api/remotes/${h.name}/remove`, {});
       dropSession(h.name);
-      if (s.from) { closeTerm(); renderRemoteForm(s.from); } else closeSheet();
+      if (here() && s.from) { closeTerm(); renderRemoteForm(s.from); } else if (here()) closeSheet();
       await refreshRemotes();
     }));
     else done.append(actionBtn("Back", once || again ? "wide" : "primary wide", async () => {
       if (s.tool === "create" || s.tool === "update") markRead(s.id);
       dropSession(h.name);
       closeTerm();
+      const here = stay();
       if (state.remote) await refreshRemotes(); else await refreshStatus();
-      goBack();
+      if (here()) goBack();
     }));
     sheetBody.append(done);
   }
@@ -883,7 +919,13 @@ function renderFlow(h, s) {
   }
   if (!finished) {
     const label = s.tool === "shell" ? "End this terminal" : terminal ? "Close" : "Cancel";
-    tools.append(act(el("button", "linkish", label), () => api(`/api/sessions/${s.id}/cancel`)));
+    tools.append(act(el("button", "linkish", label), () => {
+      if (!s.replaced) return api(`/api/sessions/${s.id}/cancel`);
+      s.unwanted = true; // hauth is ending it already: the next one is what to cancel
+      dropSession(h.name);
+      closeTerm();
+      return goBack();
+    }));
   }
   sheetBody.append(tools);
 
@@ -976,8 +1018,11 @@ function shownIn(term) {
   for (let y = from; y < active.viewportY + term.rows; y++) {
     const line = active.getLine(y);
     if (!line) break;
-    const goesOn = active.getLine(y + 1)?.isWrapped;
-    text += line.translateToString(!goesOn) + (goesOn ? "" : "\n");
+    const next = active.getLine(y + 1);
+    const goesOn = next?.isWrapped;
+    // A wide character that did not fit left the last column empty.
+    const short = goesOn && next.getCell(0).getWidth() === 2 && !line.getCell(term.cols - 1).getChars();
+    text += line.translateToString(!goesOn, 0, term.cols - (short ? 1 : 0)) + (goesOn ? "" : "\n");
   }
   return text.trimEnd();
 }
@@ -1188,10 +1233,17 @@ async function catchUp() {
   render();
 }
 
-// hauth says something every 25 seconds. A phone that slept or changed network
-// may hold connections that are dead, and nothing tells it.
+// hauth says something at once, then every 25 seconds. A phone that slept or
+// changed network may hold connections that are dead, and nothing tells it. The
+// next tries may get other dead ones, of the six a browser keeps for a site:
+// the first tries are short, the others leave time to a slow network.
+let tries = 0;
+
 function checkStream() {
-  if (document.hidden || Date.now() - heard < 40000) return;
+  if (document.hidden || Date.now() - heard < (tries === 0 ? 40000 : tries < 7 ? 4000 : 20000)) return;
+  tries++;
+  waiting.abort();
+  waiting = new AbortController();
   streamLost();
   connect();
   const t = state.term;
@@ -1216,6 +1268,7 @@ function connect() {
   };
   es.onmessage = (e) => {
     heard = Date.now();
+    tries = 0;
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
     switch (ev.type) {
