@@ -23,18 +23,20 @@ hauth runs coding agents on a server you own. Pick a project on one page and an 
 
 Underneath are the **official** remote control servers of Claude Code, Codex and opencode. hauth starts them, keeps them up, isolates them and signs them in. The conversation stays between you and the vendor's app.
 
-- **One binary.** No database, no web server, no account. Agents are systemd user services that you can read.
+- **One binary, or one container.** No database, no web server, no account. With systemd, agents are user services that you can read. Anywhere else, hauth keeps them up itself.
 - **Sandboxed by default on the page.** Each agent gets a rootless container that sees its project and nothing else of your server.
-- **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you, and can [write to your phone](docs/server.md#day-to-day).
+- **It stays up.** Agents start at boot and come back when they stop. The page says when one needs you, can [write to your phone](docs/server.md#day-to-day), and updates Claude in one tap.
 - **Agents can start agents**, if you allow it: at most five, with no more rights than the one that asks.
 - **Sign in from your phone.** No browser on the server, no port forwarding for a login.
 - **Your projects are already there.** Folders of the server, your GitHub and GitLab repositories, self-hosted ones included, any `https://` repository, or a name for a new one.
 
 ## Get started
 
-You need a Debian, Ubuntu, Fedora or Arch server, and a claude.ai subscription for Claude Code.
+You need a claude.ai subscription for Claude Code, and a machine that stays on.
 
-**1. Install.** As root, on a fresh server:
+### On a server
+
+Debian, Ubuntu, Fedora or Arch. As root, on a fresh one:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sudo sh -s -- --as agent --podman
@@ -42,17 +44,29 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | su
 
 It creates the user `agent`, installs Podman for the sandboxes, and starts the page at boot. There is a [cloud-init file](deploy/cloud-init.yaml) for new servers, and an [install without root](docs/server.md#install) for a machine you already use.
 
-Rather have it all in Docker? [One container](docs/server.md#in-one-container) runs hauth and its agents.
-
-**2. Open the page.** It only listens on the server itself. From your computer:
+The page only listens on the server itself. From your computer, with any login you have there:
 
 ```sh
 ssh -L 43117:127.0.0.1:43117 you@server
 ```
 
-Any login you already have on the server works. Then open <http://localhost:43117>. For your phone, use [Tailscale, or an access key on your home network](docs/server.md#open-the-page).
+Then open <http://localhost:43117>. For your phone, use [Tailscale, an access key on your home network, or your own https proxy](docs/server.md#open-the-page).
 
-**3. Start an agent.** Tap "New agent", pick a project, sign in to Claude, then "Open in Claude".
+### In Docker
+
+On a NAS or any machine at home, hauth and its agents in one container:
+
+```sh
+docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-timeout 30 \
+  -p 43117:43117 -v hauth:/home/agent ghcr.io/aslafy-z/hauth-server
+docker exec hauth hauth link --at <address of this machine>
+```
+
+The second command prints the link that opens the page, on your phone too. The volume keeps your projects and sign-ins. On Linux 6.12 or later, agents can be kept to their project there too; before that, they all see the same home folder. There is a [Compose file](deploy/docker/compose.yaml), and [another way to run it](docs/server.md#in-one-container) on a machine with a public address.
+
+### Start an agent
+
+Tap "New agent", pick a project, sign in to Claude, then "Open in Claude".
 
 <p align="center">
   <img src="docs/screenshots/start-agent.png" alt="The list of agents, the choice of projects, and the choice of what an agent sees and whether it asks first" width="100%" />
@@ -71,7 +85,7 @@ Any login you already have on the server works. Then open <http://localhost:4311
 |---|---|---|
 | **Container** | its project and the internet | everyday work, without being asked at each step |
 | **Micro-VM** (experimental) | the same, behind its own kernel | a stronger wall, on servers with KVM |
-| **Fence** (experimental) | the same, kept there by the kernel alone | hauth itself in one container, or without systemd |
+| **Fence** (experimental) | the same, kept there by the kernel alone | hauth in one container or without systemd, on Linux 6.12 or later |
 | **Kubernetes** (experimental) | its own clone, in a pod | work that goes on when the server is off |
 | **The server** | everything your user can | looking after the server itself |
 
@@ -82,12 +96,12 @@ Each agent also either asks you before sensitive actions, on your phone, or neve
 ```mermaid
 flowchart LR
   you(["You"]) -->|"Claude or ChatGPT app"| vendor["Vendor's service"]
-  you -->|"SSH or Tailscale"| page
+  you -->|"SSH, Tailscale or an access key"| page
   subgraph server["Your server"]
-    page["hauth's page"] --> systemd["systemd user services"]
-    systemd --> shop["shop<br/>container"]
-    systemd --> blog["blog<br/>container"]
-    systemd --> infra["infra<br/>on the server"]
+    page["hauth's page"] --> keeper["systemd, or hauth itself"]
+    keeper --> shop["shop<br/>container"]
+    keeper --> blog["blog<br/>container"]
+    keeper --> infra["infra<br/>on the server"]
   end
   shop & blog & infra <--> vendor
 ```
@@ -100,6 +114,7 @@ Everything on the page is also a command:
 hauth remote add claude https://github.com/you/shop --in container --access full
 hauth remote list
 hauth remote logs <id>
+hauth remote update <id>       # the latest Claude, for this agent
 hauth doctor                   # checks the server and says how to fix it
 ```
 
@@ -109,7 +124,7 @@ hauth doctor                   # checks the server and says how to fix it
 <summary><b>Why not run <code>claude remote-control</code> in tmux?</b></summary>
 <br />
 
-That works, and hauth runs the same command. It adds what you would otherwise do by hand for each project: start it at boot, restart it, put it in a container, clone the repository, sign in without a browser, and see which one is stuck, all from a phone.
+That works, and hauth runs the same command. It adds what you would otherwise do by hand for each project: start it at boot, restart it, put it in a container, clone the repository, sign in without a browser, update Claude, and see which one is stuck, all from a phone.
 </details>
 
 <details>
@@ -139,11 +154,11 @@ Run the install command again to update: settings and agents stay. In a containe
 
 ## In a cloud workspace
 
-hauth began as a way to sign in to `gh`, `glab`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as Coder. It still does that, with ready-made Coder templates: see [docs/workspaces.md](docs/workspaces.md).
+hauth began as a way to sign in to `gh`, `glab`, `claude`, `codex`, `opencode` and `agy` once, and stay signed in across the workspaces of a platform such as Coder. It still does that, with ready-made Coder templates. Workspaces that run at the same time can share their sign-ins: what one renews reaches the others. See [docs/workspaces.md](docs/workspaces.md).
 
 ## Other ways to install
 
-Binaries for Linux and macOS (amd64, arm64) are on the [releases page](https://github.com/aslafy-z/hauth/releases), with checksums. Without systemd, `hauth agent` [keeps the agents up itself](docs/server.md#without-systemd).
+Binaries for Linux and macOS (amd64, arm64) are on the [releases page](https://github.com/aslafy-z/hauth/releases), with checksums. On a system without systemd, or in a container of yours, run [`hauth agent`](docs/server.md#without-systemd).
 
 ```sh
 go install github.com/aslafy-z/hauth/cmd/hauth@latest
