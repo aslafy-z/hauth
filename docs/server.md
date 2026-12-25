@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/aslafy-z/hauth/main/install.sh | sh
 
 Plan for 4 GB of memory, swap included, and 10 GB of free disk. That is for the agents: hauth itself takes about 20 MB.
 
-hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong. To update hauth, run the same commands again: your settings and agents stay. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out then.
+hauth runs as that user. From your own login, its commands start with `sudo -iu agent`: `sudo -iu agent hauth doctor` checks the host and says how to fix what is wrong.
 
 ### In one container
 
@@ -47,7 +47,7 @@ docker run -d --name hauth --hostname hauth --restart unless-stopped --stop-time
 docker exec hauth hauth link   # through ssh -L 43117:127.0.0.1:43117 you@server
 ```
 
-- The volume holds everything: projects, logins, agents and the access key. To update, `docker pull` the image, `docker rm -f hauth`, and run the same command. A folder of the machine mounted there instead has to belong to user 1000: `sudo chown 1000:1000 <folder>`.
+- The volume holds everything: projects, logins, agents and the access key. A folder of the machine mounted there instead has to belong to user 1000: `sudo chown 1000:1000 <folder>`.
 - `--hostname` is the name that the page and the Claude app show for this machine.
 - For Codex too, add `-e HAUTH_INSTALL=claude,codex`.
 - opencode listens on `127.0.0.1:4096` inside the container. To reach it, run the container with `--network host` in place of `-p`, then give that port an address.
@@ -189,6 +189,15 @@ A Claude that a power cut or a full disk has damaged is installed again by itsel
 To hear from them on your phone, tap "Alerts on your phone" at the bottom of the page, which proposes a topic to subscribe to, or run `hauth alerts https://ntfy.sh/<a name nobody can guess>` and subscribe to the same topic in the [ntfy](https://ntfy.sh) app. hauth writes when an agent has waited two minutes for a sign-in, has failed for five, when a setup longer than a minute ends, and five days before the shared Claude sign-in ends. It says each thing once for as long as it lasts, and again if hauth restarts meanwhile. A message holds the agent's name, never its work. Any address that takes a POST will do, such as your own ntfy server; `hauth alerts --off` stops it.
 
 To move an agent to another place, or change what it may do, add it again with the new options.
+
+## Update
+
+At the bottom, the page says when a newer hauth is out, with a link to what it brings. Your settings, projects, sign-ins and agents stay.
+
+- **On a server:** run the install commands again. An `--owner` or a `--listen` given again wins over what you changed since, so leave them out. Agents go on working meanwhile.
+- **In one container:** `docker pull ghcr.io/aslafy-z/hauth-server`, `docker stop hauth`, `docker rm hauth`, then the same `docker run`. With Compose: `docker compose pull && docker compose up -d`. Agents stop and start again.
+
+To know this, a released hauth asks github.com once a day which version is the latest, and sends nothing about you or your server. `HAUTH_CHECK_UPDATES=false`, or `hauth agent --check-updates=false`, turns it off. Claude has its own updates, [per agent](#day-to-day).
 
 ## Uninstall
 

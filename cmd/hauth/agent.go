@@ -19,6 +19,7 @@ import (
 	"github.com/aslafy-z/hauth/internal/installer"
 	"github.com/aslafy-z/hauth/internal/kiosk"
 	"github.com/aslafy-z/hauth/internal/remote"
+	"github.com/aslafy-z/hauth/internal/version"
 )
 
 func newAgentCmd(f *rootFlags) *cobra.Command {
@@ -29,6 +30,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 		install string
 		owner   string
 		local   bool
+		updates bool
 	)
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -59,6 +61,10 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var latest func(context.Context) (string, error)
+			if updates && version.IsRelease(version.Version) {
+				latest = version.Latest
+			}
 			a := app.New(app.Config{
 				User:     e.user,
 				Instance: e.instance,
@@ -68,6 +74,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 				Shared:   e.shared,
 				Remotes:  remotes,
 				Logf:     logf,
+				Latest:   latest,
 				Ready:    func() { sdNotify("READY=1") },
 			})
 			keyFile := ""
@@ -119,6 +126,7 @@ func newAgentCmd(f *rootFlags) *cobra.Command {
 	cmd.Flags().StringVar(&install, "install", os.Getenv("HAUTH_INSTALL"), "CLIs to install at start, comma separated, or \"all\"")
 	cmd.Flags().StringVar(&owner, "owner", os.Getenv("HAUTH_OWNER"), "Tailscale login allowed to open the page through tailscale serve")
 	cmd.Flags().BoolVar(&local, "local-only", os.Getenv("HAUTH_LOCAL_ONLY") == "true", "refuse requests that do not come through localhost or an allowed origin")
+	cmd.Flags().BoolVar(&updates, "check-updates", os.Getenv("HAUTH_CHECK_UPDATES") != "false", "ask GitHub once a day whether a newer hauth is out, to say so on the page")
 	return cmd
 }
 

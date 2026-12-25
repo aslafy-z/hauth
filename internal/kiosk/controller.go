@@ -132,6 +132,8 @@ type RemotesView struct {
 	NoMicroVM string `json:"no_microvm,omitempty"`
 	// Host names this machine.
 	Host string `json:"host,omitempty"`
+	// Newer is the latest release of hauth, when it is newer than this one.
+	Newer string `json:"newer,omitempty"`
 	// Shared are the logins sandboxed agents have in common.
 	Shared remote.SharedLogins `json:"shared"`
 	// Alerts is set when messages go to the owner's phone.

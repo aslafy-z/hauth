@@ -243,6 +243,12 @@ function renderRemotes() {
   $("#accounts-about").textContent = onePlace ? "For your agents and your terminal" : "For your terminal, and for agents that see the whole server";
   const host = (available && state.remotes.host) || "";
   $("#where").textContent = host === "hauth" ? "" : host;
+  const newer = state.remotes.newer;
+  $("#newer").hidden = !newer;
+  if (newer) {
+    $("#newer").textContent = `${newer} is out`;
+    $("#newer").href = `https://github.com/aslafy-z/hauth/releases/tag/v${newer}`;
+  }
   nextStepEl.textContent = "";
   sharedEl.hidden = true;
   if (!available) { accountsEl.open = true; return; }
