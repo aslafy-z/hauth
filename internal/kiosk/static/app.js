@@ -357,6 +357,7 @@ function act(b, fn, where) {
   b.type = "button";
   b.addEventListener("click", async () => {
     b.disabled = true;
+    for (const n of errorsAt(where)) n.remove(); // they were about an earlier try
     try { await fn(); } catch (err) { toastError(err, where); }
     b.disabled = false;
   });
@@ -393,13 +394,15 @@ function waitNote(what, cls) {
 // author puts who makes commits on a site, "name <address>", on two lines.
 const author = (site) => (site.author || "").replace(/ <(.*)>$/, "\n$1");
 
-// toastError shows an error where one looks: in the sheet, or else on the page.
+// errorPlace is where one looks: the sheet, or else the page.
+const errorPlace = () => (document.body.classList.contains("sheet-open") ? sheetBody : $("main"));
+const errorsAt = (where) => [...(where || errorPlace()).querySelectorAll(":scope > .note.error")];
+
 function toastError(err, where) {
-  const at = where || (document.body.classList.contains("sheet-open") ? sheetBody : $("main"));
   const n = el("div", "note error", String(err.message || err));
   n.setAttribute("role", "alert");
-  for (const old of at.querySelectorAll(":scope > .note.error")) if (old.textContent === n.textContent) old.remove();
-  at.prepend(n);
+  for (const old of errorsAt(where)) if (old.textContent === n.textContent) old.remove();
+  (where || errorPlace()).prepend(n);
   n.scrollIntoView({ block: "nearest" });
   setTimeout(() => n.remove(), 9000);
 }
@@ -417,9 +420,22 @@ function follow(h) {
   };
 }
 
+// instead asks for a sign-in that takes the place of the one a slot may have.
+// hauth cancels that one before it answers, and the sheet waits for the next.
+async function instead(slot, ask) {
+  const s = state.sessions[slot];
+  if (s) s.replaced = true;
+  try {
+    return await ask();
+  } catch (err) {
+    if (s) { s.replaced = false; render(); }
+    throw err;
+  }
+}
+
 function startLogin(h, methodID, host) {
   const show = follow(h);
-  return api(`/api/harness/${h.name}/login`, { method: methodID, host }).then((r) => {
+  return instead(h.name, () => api(`/api/harness/${h.name}/login`, { method: methodID, host })).then((r) => {
     putSession(h.name, {
       id: r.session_id, state: "running", input: methodInput(h, methodID),
       site: h.default_host && siteHost(h.name, host), method: methodID,
@@ -684,6 +700,7 @@ let drawn;
 function renderFlow(h, s) {
   s.shownAt ||= Date.now();
   if (s.state === "canceled" && !s.tool) {
+    if (s.replaced) return;
     // Back to where the sign-in started.
     dropSession(h.name);
     closeTerm();
@@ -705,7 +722,7 @@ function renderFlow(h, s) {
   }
   const terminal = isTerminal(s);
   if (terminal) state.termOpen = true; // it is all there is to see
-  const shows = JSON.stringify([h.name, { ...s, typed: "" }, state.termOpen, dockMedia.matches]);
+  const shows = JSON.stringify([h.name, { ...s, typed: "", replaced: undefined }, state.termOpen, dockMedia.matches]);
   if (drawn && drawn.shows === shows && drawn.mark.isConnected) return;
   const typing = state.term && state.term.el.contains(document.activeElement);
   sheetBody.textContent = "";
@@ -850,9 +867,7 @@ function renderFlow(h, s) {
   }
   // A token can have fewer rights than its owner.
   if (s.site && s.method !== "token" && !finished) {
-    const other = el("button", "linkish", "Use an access token");
-    other.addEventListener("click", () => signInWithToken(h, s).catch(toastError));
-    tools.append(other);
+    tools.append(act(el("button", "linkish", "Use an access token"), () => signInWithToken(h, s)));
   }
   if (s.tool === "shell" && !finished) {
     const leave = el("button", "linkish", "Back");
