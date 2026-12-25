@@ -205,6 +205,10 @@ func (s Spec) manifest(pods int) ([]byte, error) {
 	})
 }
 
+// answerSoon bounds the changes in a cluster that does not answer: they hold
+// the lock of all agents.
+const answerSoon = "--request-timeout=10s"
+
 func (m *Manager) deploy(ctx context.Context, s Spec, runs bool, out io.Writer) error {
 	pods := 0
 	if runs {
@@ -214,24 +218,24 @@ func (m *Manager) deploy(ctx context.Context, s Spec, runs bool, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	argv := s.kubectl("apply", "--filename", "-")
+	argv := s.kubectl("apply", answerSoon, "--filename", "-")
 	return m.stream(ctx, out, string(doc), argv[0], argv[1:]...)
 }
 
 func (m *Manager) undeploy(ctx context.Context, s Spec) error {
-	argv := s.kubectl("delete", "statefulset", containerName(s.ID()), "--ignore-not-found", "--timeout=60s")
+	argv := s.kubectl("delete", answerSoon, "statefulset", containerName(s.ID()), "--ignore-not-found", "--timeout=60s")
 	return m.stream(ctx, io.Discard, "", argv[0], argv[1:]...)
 }
 
 // scale stops the pod, or lets it run again. Its volume stays.
 func (m *Manager) scale(ctx context.Context, s Spec, pods int) error {
-	argv := s.kubectl("scale", "statefulset/"+containerName(s.ID()), fmt.Sprintf("--replicas=%d", pods))
+	argv := s.kubectl("scale", answerSoon, "statefulset/"+containerName(s.ID()), fmt.Sprintf("--replicas=%d", pods))
 	return m.stream(ctx, io.Discard, "", argv[0], argv[1:]...)
 }
 
 // restartPod makes the cluster start the pod afresh.
 func (m *Manager) restartPod(ctx context.Context, s Spec) error {
-	argv := s.kubectl("delete", "pod", s.pod(), "--ignore-not-found", "--wait=false")
+	argv := s.kubectl("delete", answerSoon, "pod", s.pod(), "--ignore-not-found", "--wait=false")
 	return m.stream(ctx, io.Discard, "", argv[0], argv[1:]...)
 }
 

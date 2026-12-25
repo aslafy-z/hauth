@@ -3,6 +3,7 @@ package kiosk
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -50,7 +51,7 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 		}
 		id, sessionID, err := s.ctrl.AddRemote(r.Context(), req)
 		if err != nil {
-			writeErr(w, http.StatusConflict, err)
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "id": id})
 			return
 		}
 		s.agentSessions.Store(sessionID, true)
@@ -90,8 +91,16 @@ func (s *Server) remoteRoutes(mux *http.ServeMux) {
 	})
 
 	mux.HandleFunc("POST /api/remotes/{id}/remove", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.ctrl.RemoveRemote(r.Context(), r.PathValue("id")); err != nil {
-			writeErr(w, http.StatusConflict, err)
+		var body struct {
+			Force bool `json:"force"`
+		}
+		if err := decodeBody(r, &body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if err := s.ctrl.RemoveRemote(r.Context(), r.PathValue("id"), body.Force); err != nil {
+			_, kept := errors.AsType[*remote.LeftError](err)
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "can_force": kept && !body.Force})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

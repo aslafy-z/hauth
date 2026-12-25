@@ -16,37 +16,35 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 )
 
 // Overridable in tests: no test may touch the network.
 var (
-	apiBase    = "https://api.github.com"
+	githubBase = "https://github.com"
 	gitlabBase = "https://gitlab.com/api/v4"
 	httpClient = &http.Client{Timeout: 5 * time.Minute, CheckRedirect: staySecure}
 	osArch     = runtime.GOOS + "/" + runtime.GOARCH
 )
 
 func httpGet(ctx context.Context, url string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	return httpDo(ctx, http.MethodGet, url)
+}
+
+func httpDo(ctx context.Context, method, url string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "hauth-installer")
-	if strings.HasPrefix(url, apiBase) {
-		if tok := os.Getenv("GITHUB_TOKEN"); tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("%s %s: %s", method, url, resp.Status)
 	}
 	return resp, nil
 }
@@ -58,8 +56,8 @@ type releaseInstall struct {
 	Repo        string
 	GitLab      bool // on gitlab.com
 	InstallName string
-	// Assets maps "goos/goarch" to a path.Match pattern selecting the
-	// release asset.
+	// Assets maps "goos/goarch" to the name of the release asset, with a * in
+	// place of the version.
 	Assets map[string]string
 }
 
@@ -79,63 +77,60 @@ func (r *releaseInstall) lacks() string {
 
 type releaseAsset struct {
 	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
+	URL  string `json:"direct_asset_url"`
 }
 
-// latest returns the name and the files of the latest release.
-func (r *releaseInstall) latest(ctx context.Context) (string, []releaseAsset, error) {
-	from := apiBase + "/repos/" + r.Repo + "/releases/latest"
+// latest finds the file for this machine in the latest release, and the name
+// of that release.
+func (r *releaseInstall) latest(ctx context.Context) (string, releaseAsset, error) {
 	if r.GitLab {
-		from = gitlabBase + "/projects/" + url.PathEscape(r.Repo) + "/releases/permalink/latest"
+		return r.latestOnGitLab(ctx)
 	}
-	resp, err := httpGet(ctx, from)
+	// The page of the latest release tells its name. GitHub's API would too,
+	// but only 60 times an hour for all who share an address.
+	resp, err := httpDo(ctx, http.MethodHead, githubBase+"/"+r.Repo+"/releases/latest")
 	if err != nil {
-		return "", nil, err
+		return "", releaseAsset{}, err
+	}
+	resp.Body.Close()
+	page := resp.Request.URL.String()
+	repo, tag, ok := strings.Cut(page, "/releases/tag/")
+	if !ok {
+		return "", releaseAsset{}, fmt.Errorf("%s has no release: its page is %s", r.Repo, page)
+	}
+	name := strings.Replace(r.Assets[osArch], "*", strings.TrimPrefix(tag, "v"), 1)
+	return tag, releaseAsset{Name: name, URL: repo + "/releases/download/" + tag + "/" + name}, nil
+}
+
+func (r *releaseInstall) latestOnGitLab(ctx context.Context) (string, releaseAsset, error) {
+	resp, err := httpGet(ctx, gitlabBase+"/projects/"+url.PathEscape(r.Repo)+"/releases/permalink/latest")
+	if err != nil {
+		return "", releaseAsset{}, err
 	}
 	defer resp.Body.Close()
-	if r.GitLab {
-		var release struct {
-			TagName string `json:"tag_name"`
-			Assets  struct {
-				Links []struct {
-					Name string `json:"name"`
-					URL  string `json:"direct_asset_url"`
-				} `json:"links"`
-			} `json:"assets"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-			return "", nil, fmt.Errorf("decode release: %w", err)
-		}
-		var assets []releaseAsset
-		for _, l := range release.Assets.Links {
-			assets = append(assets, releaseAsset{Name: l.Name, URL: l.URL})
-		}
-		return release.TagName, assets, nil
-	}
 	var release struct {
-		TagName string         `json:"tag_name"`
-		Assets  []releaseAsset `json:"assets"`
+		TagName string `json:"tag_name"`
+		Assets  struct {
+			Links []releaseAsset `json:"links"`
+		} `json:"assets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return "", nil, fmt.Errorf("decode release: %w", err)
+		return "", releaseAsset{}, fmt.Errorf("decode release: %w", err)
 	}
-	return release.TagName, release.Assets, nil
+	pattern := r.Assets[osArch]
+	for _, a := range release.Assets.Links {
+		if ok, _ := path.Match(pattern, a.Name); ok {
+			return release.TagName, a, nil
+		}
+	}
+	return "", releaseAsset{}, fmt.Errorf("release %s of %s has no asset matching %q", release.TagName, r.Repo, pattern)
 }
 
 func (r *releaseInstall) run(ctx context.Context, logf func(string, ...any)) error {
-	pattern := r.Assets[osArch]
-	tag, assets, err := r.latest(ctx)
+	tag, asset, err := r.latest(ctx)
 	if err != nil {
 		return err
 	}
-	i := slices.IndexFunc(assets, func(a releaseAsset) bool {
-		ok, _ := path.Match(pattern, a.Name)
-		return ok
-	})
-	if i < 0 {
-		return fmt.Errorf("release %s of %s has no asset matching %q", tag, r.Repo, pattern)
-	}
-	asset := assets[i]
 	logf("downloading %s (%s)", asset.Name, tag)
 	body, err := httpGet(ctx, asset.URL)
 	if err != nil {

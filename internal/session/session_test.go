@@ -370,3 +370,40 @@ func TestSessionUnset(t *testing.T) {
 		t.Errorf("the command saw %q, %v", got, err)
 	}
 }
+
+func TestSessionIdle(t *testing.T) {
+	const limit = 600 * time.Millisecond
+	start := func(script string) *session.Session {
+		m := adapter.Method{ID: "shell", Argv: []string{"sh", "-c", script}, Timeout: limit, Idle: true}
+		s, err := session.Start(t.Context(), "x", m, session.Options{Home: t.TempDir(), StateDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for name, script := range map[string]string{
+		"prints": `for i in $(seq 15); do echo $i; sleep 0.1; done; exit 0`,
+		"typed":  `stty -echo; read a; read b; read c; exit 0`,
+	} {
+		s := start(script)
+		if name == "typed" {
+			for range 3 {
+				time.Sleep(limit / 2)
+				_ = s.Write("x\r")
+			}
+		}
+		<-s.Done()
+		if _, code := s.State(); code != 0 {
+			t.Errorf("%s: closed while in use, after %q", name, s.Ring())
+		}
+	}
+	quiet := start(`echo ready; sleep 60`)
+	select {
+	case <-quiet.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("still open")
+	}
+	if !strings.Contains(string(quiet.Ring()), "nothing happened here for 600ms") {
+		t.Errorf("does not say why: %q", quiet.Ring())
+	}
+}

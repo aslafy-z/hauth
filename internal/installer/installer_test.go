@@ -284,31 +284,19 @@ func TestReleaseInstallEndToEnd(t *testing.T) {
 	asset := makeTarGz(t, map[string]string{"gh_9.9.9_linux_amd64/bin/gh": "gh-binary"})
 
 	mux := http.NewServeMux()
-	var assetURL string
-	mux.HandleFunc("/repos/cli/cli/releases/latest", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
-			t.Errorf("Authorization = %q", got)
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"tag_name": "v9.9.9",
-			"assets": []map[string]string{
-				{"name": "gh_9.9.9_checksums.txt", "browser_download_url": assetURL + "/sums"},
-				{"name": "gh_9.9.9_linux_amd64.tar.gz", "browser_download_url": assetURL + "/gh.tar.gz"},
-			},
-		})
-	})
-	mux.HandleFunc("/dl/gh.tar.gz", func(w http.ResponseWriter, r *http.Request) {
+	// The project has moved since.
+	mux.Handle("/cli/cli/releases/latest", http.RedirectHandler("/gh/cli/releases/latest", http.StatusMovedPermanently))
+	mux.Handle("/gh/cli/releases/latest", http.RedirectHandler("/gh/cli/releases/tag/v9.9.9", http.StatusFound))
+	mux.HandleFunc("/gh/cli/releases/tag/v9.9.9", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("/gh/cli/releases/download/v9.9.9/gh_9.9.9_linux_amd64.tar.gz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(asset)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	assetURL = srv.URL + "/dl"
 
-	origAPI, origArch := apiBase, osArch
-	apiBase = srv.URL
-	osArch = "linux/amd64"
-	t.Setenv("GITHUB_TOKEN", "test-token")
-	t.Cleanup(func() { apiBase, osArch = origAPI, origArch })
+	orig, origArch := githubBase, osArch
+	githubBase, osArch = srv.URL, "linux/amd64"
+	t.Cleanup(func() { githubBase, osArch = orig, origArch })
 
 	r := &releaseInstall{
 		Repo:        "cli/cli",
@@ -336,8 +324,8 @@ func TestReleaseInstallFromGitLab(t *testing.T) {
 	mux := http.NewServeMux()
 	var base string
 	mux.HandleFunc("/projects/{id}/releases/permalink/latest", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("id") != "gitlab-org/cli" || r.Header.Get("Authorization") != "" {
-			t.Errorf("asked for %s with %q", r.URL, r.Header.Get("Authorization"))
+		if r.PathValue("id") != "gitlab-org/cli" {
+			t.Errorf("asked for %s", r.URL)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.9.9", "assets": map[string]any{"links": []map[string]string{
 			{"name": "checksums.txt", "direct_asset_url": base + "/sums"},
@@ -350,7 +338,6 @@ func TestReleaseInstallFromGitLab(t *testing.T) {
 	base = srv.URL
 	orig, origArch := gitlabBase, osArch
 	gitlabBase, osArch = srv.URL, "linux/amd64"
-	t.Setenv("GITHUB_TOKEN", "test-token")
 	t.Cleanup(func() { gitlabBase, osArch = orig, origArch })
 	if err := specs["glab"].Strategies[0].run(context.Background(), t.Logf); err != nil {
 		t.Fatal(err)

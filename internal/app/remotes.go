@@ -18,7 +18,10 @@ import (
 	"github.com/aslafy-z/hauth/internal/session"
 )
 
-var errNoRemotes = errors.New("remote control is not available here")
+var (
+	errNoRemotes = errors.New("remote control is not available here")
+	errHasAgent  = errors.New("it already has an agent")
+)
 
 // containerID is the name Docker gives to a machine that was given none.
 var containerID = regexp.MustCompile(`^[0-9a-f]{12}$`)
@@ -151,6 +154,9 @@ func (a *App) AddRemote(ctx context.Context, req kiosk.RemoteRequest) (string, s
 	if err != nil {
 		return "", "", err
 	}
+	if !req.Change && a.cfg.Remotes.Has(s.ID()) {
+		return s.ID(), "", errHasAgent
+	}
 	beside := s.Place == remote.PlaceHost || s.Place == remote.PlaceFence
 	if s.Place == remote.PlaceKubernetes || (beside && s.Repo == "" && !a.cfg.Remotes.NeedsInstall(s)) {
 		defer a.remotesChanged()
@@ -273,14 +279,40 @@ func (a *App) StartRemote(ctx context.Context, id string) error {
 }
 
 // RemoveRemote implements kiosk.Controller.
-func (a *App) RemoveRemote(ctx context.Context, id string) error {
+func (a *App) RemoveRemote(ctx context.Context, id string, force bool) error {
 	if a.cfg.Remotes == nil {
 		return errNoRemotes
 	}
 	defer a.remotesChanged()
 	ctx, cancel := detached(ctx)
 	defer cancel()
-	return a.cfg.Remotes.Remove(ctx, id, false)
+	err := a.cfg.Remotes.Remove(ctx, id, force)
+	if _, left := errors.AsType[*remote.LeftError](err); left && force {
+		a.cfg.Logf("removed %s: %v", id, err)
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	a.dropSetup(id)
+	return nil
+}
+
+// dropSetup forgets a setup that ended: the page would show it as an agent
+// that failed.
+func (a *App) dropSetup(slot string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := a.byHarness[slot]
+	s := a.sessions[id]
+	if s == nil || s.Method().ID != "create" {
+		return
+	}
+	if state, _ := s.State(); state != session.StateRunning {
+		delete(a.sessions, id)
+		delete(a.byHarness, slot)
+		delete(a.artifacts, slot)
+	}
 }
 
 // answerAgain is how long an agent whose question was answered may ask it

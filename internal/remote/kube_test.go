@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -209,5 +210,30 @@ func TestResolveChangeKeepsWhatThePageOmits(t *testing.T) {
 	s, err = m.ResolveChange(Spec{Harness: "claude", Place: PlaceKubernetes, Access: AccessAsk, Context: "work", Dir: old.Repo})
 	if err != nil || s.Runtime != "" || s.Image != "registry.example/default:1" {
 		t.Errorf("%+v, %v", s, err)
+	}
+}
+
+// A cluster that is gone must not hold the other agents up.
+func TestChangesInAClusterEndSoon(t *testing.T) {
+	m, _, _ := newTest(t)
+	s, err := m.Resolve(kubeSpecForTest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	m.cfg.Stream = func(_ context.Context, _ io.Writer, _, _ string, args ...string) error {
+		calls = append(calls, args)
+		return nil
+	}
+	if err := errors.Join(m.deploy(t.Context(), s, true, io.Discard), m.scale(t.Context(), s, 0), m.restartPod(t.Context(), s), m.undeploy(t.Context(), s)); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range calls {
+		if !slices.Contains(args, answerSoon) {
+			t.Errorf("may wait for minutes: %q", args)
+		}
+	}
+	if len(calls) != 4 {
+		t.Errorf("%d calls", len(calls))
 	}
 }

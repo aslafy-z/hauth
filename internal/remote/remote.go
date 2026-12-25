@@ -245,8 +245,12 @@ func (m *Manager) List(ctx context.Context) ([]Remote, error) {
 				}
 			}
 		} else if r.Harness == "claude" && s.Place != PlaceKubernetes { // the journal has no output of a pod
-			r.Link, r.Offline = m.reach(ctx, r)
-			r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
+			if p.Active == "activating" { // building its container can take minutes
+				r.Starting = true
+			} else {
+				r.Link, r.Offline = m.reach(ctx, r)
+				r.Starting = r.Link == "" && time.Since(r.Since) < startingFor
+			}
 		}
 		remotes = append(remotes, r)
 	}
@@ -825,6 +829,12 @@ func (m *Manager) ResolveChange(want Spec) (Spec, error) {
 	return s, nil
 }
 
+// Has reports whether a remote is on record.
+func (m *Manager) Has(id string) bool {
+	_, err := m.known(id)
+	return err == nil
+}
+
 func (m *Manager) known(id string) (Spec, error) {
 	specs, err := m.specs()
 	if err != nil {
@@ -912,9 +922,15 @@ func (m *Manager) restart(ctx context.Context, id string, evenStopped bool) erro
 	return m.do(ctx, verbRestart, id)
 }
 
-// Remove stops a remote and deletes its unit. The project is untouched. With
-// force it forgets the remote even when its container or pod cannot be
-// removed, and the error only says what was left behind.
+// LeftError says which part of a remote could not be removed.
+type LeftError struct{ Err error }
+
+func (e *LeftError) Error() string { return e.Err.Error() }
+func (e *LeftError) Unwrap() error { return e.Err }
+
+// Remove stops a remote and deletes its unit. The project is untouched. When
+// its container or pod cannot be removed, it stays, unless force is set: the
+// LeftError then only says what was left behind.
 func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 	unlock, err := m.lock(ctx)
 	if err != nil {
@@ -944,7 +960,7 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 		}
 	}
 	if len(left) > 0 && !force {
-		return fmt.Errorf("%w (to forget it anyway: hauth remote remove --force %s)", errors.Join(left...), id)
+		return &LeftError{errors.Join(left...)}
 	}
 	_ = os.RemoveAll(m.DoorDir(id))
 	if home, err := os.OpenRoot(m.sandboxHome()); err == nil {
@@ -957,7 +973,10 @@ func (m *Manager) Remove(ctx context.Context, id string, force bool) error {
 	err = m.reload(ctx)
 	// Fails when the unit left no trace, which is the goal.
 	_ = m.do(ctx, verbForget, id)
-	return errors.Join(append(left, err)...)
+	if len(left) > 0 {
+		err = errors.Join(&LeftError{errors.Join(left...)}, err)
+	}
+	return err
 }
 
 // Wake restarts the matching remotes that wait for their next try, so a fresh

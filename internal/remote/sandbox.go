@@ -394,9 +394,10 @@ func (m *Manager) ensureImage(ctx context.Context, s Spec, out io.Writer) error 
 	if err := m.stream(ctx, out, containerfile, "podman", "build", "--tag", s.image(), "--file", "-"); err != nil {
 		return err
 	}
-	m.removeOldImages(ctx)
 	return nil
 }
+
+var ownImage = regexp.MustCompile(`^` + regexp.QuoteMeta(imageName) + `:[0-9a-f]{12}$`)
 
 // removeOldImages frees the space of the images earlier versions of hauth
 // built. Podman keeps those that a container still uses.
@@ -406,7 +407,7 @@ func (m *Manager) removeOldImages(ctx context.Context) {
 		return
 	}
 	for name := range strings.FieldsSeq(out) {
-		if strings.HasPrefix(name, imageName+":") && name != defaultImage() {
+		if ownImage.MatchString(name) && name != defaultImage() {
 			_ = m.stream(ctx, io.Discard, "", "podman", "image", "rm", name)
 		}
 	}
@@ -473,7 +474,11 @@ func (m *Manager) createContainer(ctx context.Context, s Spec, out io.Writer) er
 	}
 	args := append(s.podman("create", "--replace", "--label", specLabel+"="+s.sum(), "--name", containerName(s.ID())), m.containerArgs(s)...)
 	args = append(append(args, s.image()), s.asUser(s.serveArgs())...)
-	return m.stream(ctx, out, "", args[0], args[1:]...)
+	if err := m.stream(ctx, out, "", args[0], args[1:]...); err != nil {
+		return err
+	}
+	m.removeOldImages(ctx) // the container before may have been the last to need one
+	return nil
 }
 
 // toolInfix marks the temporary containers of sign-ins and terminals. What
@@ -516,7 +521,11 @@ func (m *Manager) removeContainer(ctx context.Context, id string) error {
 	if _, err := exec.LookPath("podman"); err != nil && errors.Is(m.Systemd(ctx), ErrNoSystemd) {
 		return nil // this home came from a server, the container did not
 	}
-	return m.removeContainers(ctx, "10", containerName(id))
+	if err := m.removeContainers(ctx, "10", containerName(id)); err != nil {
+		return err
+	}
+	m.removeOldImages(ctx)
+	return nil
 }
 
 // removeContainers stops first because `podman rm` only takes a delay since
@@ -714,15 +723,17 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 		return adapter.Method{}, err
 	}
 	if s.Place == PlaceKubernetes {
-		return s.kubeMethod("shell", "Terminal", 2*time.Hour,
-			"bash", "-c", `cd "$0" 2>/dev/null; exec bash`, s.Dir), nil
+		am := s.kubeMethod("shell", "Terminal", 2*time.Hour,
+			"bash", "-c", `cd "$0" 2>/dev/null; exec bash`, s.Dir)
+		am.Idle = true
+		return am, nil
 	}
 	if s.Place == PlaceFence {
 		shell := "bash"
 		if _, err := exec.LookPath(shell); err != nil {
 			shell = "sh"
 		}
-		return m.fenceMethod(adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour}, id, shell), nil
+		return m.fenceMethod(adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Idle: true}, id, shell), nil
 	}
 	if !s.sandboxed() {
 		return adapter.Method{}, fmt.Errorf("%s does not run in a sandbox", id)
@@ -730,12 +741,12 @@ func (m *Manager) Shell(ctx context.Context, id string) (adapter.Method, error) 
 	argv := m.runArgs(s, "bash")
 	// Nothing can enter a running micro-VM: its terminal is always a new one.
 	if s.Place == PlaceMicroVM {
-		return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: argv}, nil
+		return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Idle: true, Argv: argv}, nil
 	}
 	if m.active(ctx, id) {
 		argv = []string{"podman", "exec", "--interactive", "--tty", containerName(id), "bash"}
 	}
-	return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Argv: argv}, nil
+	return adapter.Method{ID: "shell", Title: "Terminal", Timeout: 2 * time.Hour, Idle: true, Argv: argv}, nil
 }
 
 // active reports whether an agent's service is up.
