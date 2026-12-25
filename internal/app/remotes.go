@@ -41,7 +41,7 @@ func (a *App) Remotes(ctx context.Context) kiosk.RemotesView {
 	a.mu.Lock()
 	open := maps.Clone(a.byHarness)
 	a.mu.Unlock()
-	list, err := a.cfg.Remotes.List(ctx)
+	list, err := a.listForPage(ctx)
 	if err != nil {
 		a.cfg.Logf("list remotes: %v", err)
 		v.Unavailable = "their list cannot be read: " + err.Error()
@@ -544,6 +544,37 @@ func (a *App) wakeRemotes(match func(remote.Remote) bool) {
 	a.remotesChanged()
 }
 
+// listForPage lists the agents, and keeps how they look for the next check.
+func (a *App) listForPage(ctx context.Context) ([]remote.Remote, error) {
+	list, err := a.cfg.Remotes.List(ctx)
+	if err == nil {
+		a.mu.Lock()
+		a.given[looks(list)] = true
+		a.mu.Unlock()
+	}
+	return list, err
+}
+
+// looks is what pages show of the agents that changes on its own.
+func looks(list []remote.Remote) string {
+	all := make([]string, 0, len(list))
+	for _, r := range list {
+		all = append(all, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.Stopping, r.Offline, r.AsksConsent))
+	}
+	return strings.Join(all, "\n")
+}
+
+// outdated tells whether a page may show something else than now: what the last
+// check found, or what a page got since then, when an agent was away for a moment.
+func (a *App) outdated(last, now string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	given := a.given
+	a.given = map[string]bool{}
+	delete(given, now)
+	return last != now || len(given) > 0
+}
+
 const pollEvery = 15 * time.Second
 
 // pollRemotes tells open pages when a remote changes state on its own.
@@ -571,7 +602,8 @@ func (a *App) pollRemotes(ctx context.Context) {
 		a.openDoors(ctx, list)
 	}
 	var (
-		last    []string
+		last    string
+		checked bool
 		alertTo string
 	)
 	for {
@@ -603,11 +635,11 @@ func (a *App) pollRemotes(ctx context.Context) {
 					a.tell(n, func(arrived bool) { a.needs.settle(key, arrived) })
 				}
 			}
-			now := make([]string, 0, len(list))
-			for _, r := range list {
-				now = append(now, fmt.Sprint(r.ID, r.State, r.Link, r.Starting, r.Stopping, r.Offline, r.AsksConsent))
+			now := looks(list)
+			if !checked {
+				last, checked = now, true
 			}
-			if last != nil && !slices.Equal(last, now) {
+			if a.outdated(last, now) {
 				a.remotesChanged()
 			}
 			last = now

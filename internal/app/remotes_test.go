@@ -315,6 +315,29 @@ func TestNewAgentLeavesTheOneThatExists(t *testing.T) {
 	}
 }
 
+func TestAPageThatSawAnAgentAwayHearsItIsBack(t *testing.T) {
+	m, home := newRemotes(t, func() error { return nil })
+	a := newApp(t, Config{Home: home, StateDir: t.TempDir(), Logf: t.Logf, Remotes: m})
+	if _, _, err := a.AddRemote(t.Context(), kiosk.RemoteRequest{Harness: "claude", Dir: "shop", Place: remote.PlaceHost, Access: remote.AccessAsk, TrustFolder: true}); err != nil {
+		t.Fatal(err)
+	}
+	away := looks(a.Remotes(t.Context()).Remotes)
+	if a.outdated(away, away) {
+		t.Error("a page that shows what is there is told to look again")
+	}
+	const back = "as it was"
+	a.Remotes(t.Context())
+	if !a.outdated(back, back) {
+		t.Error("the page still shows the agent away")
+	}
+	if a.outdated(back, back) {
+		t.Error("told twice")
+	}
+	if !a.outdated(away, back) {
+		t.Error("a change since the last check goes unsaid")
+	}
+}
+
 func TestRemoveForgetsAll(t *testing.T) {
 	broken := error(nil)
 	m, home := newRemotes(t, func() error { return broken })
